@@ -39,7 +39,7 @@
 
     function getFallbackNavTree() {
         return [
-            { nav_key: 'home', label: 'Home', folder: 'home', rel_path: 'pages/home/home.html', children: [] },
+            { nav_key: 'home', label: 'Home', folder: 'home', rel_path: '', children: [] },
             { nav_key: 'relations', label: 'Relations', folder: 'relations', rel_path: 'pages/relations/relations.html', children: [] },
             { nav_key: 'education', label: 'Education', folder: 'education', rel_path: 'pages/education/education.html', children: [] },
             {
@@ -124,7 +124,7 @@
             const children = item.children || [];
             const isChildActive = children.some(c => c.rel_path && c.rel_path.includes(activeSlug));
             const isActive = item.folder === activeSlug || item.nav_key === activeSlug || isChildActive;
-            const href = `${rootPrefix}${item.rel_path}`;
+            const href = (item.nav_key === 'home' || !item.rel_path) ? rootPrefix : `${rootPrefix}${item.rel_path}`;
 
             const activeClass = darkTheme
                 ? 'text-sky-400 font-semibold transition inline-flex items-center gap-1 whitespace-nowrap text-xs'
@@ -179,7 +179,7 @@
         return navTree.map(item => {
             const children = item.children || [];
             const isActive = item.folder === activeSlug || item.nav_key === activeSlug;
-            const href = `${rootPrefix}${item.rel_path}`;
+            const href = (item.nav_key === 'home' || !item.rel_path) ? rootPrefix : `${rootPrefix}${item.rel_path}`;
             const activeClass = 'block px-3 py-2 text-sky-600 font-semibold bg-sky-50 rounded';
             const inactiveClass = 'block px-3 py-2 text-gray-700 hover:bg-sky-50 rounded font-medium';
 
@@ -208,7 +208,7 @@
             ? db.navigation_menu
             : getFallbackNavTree();
 
-        const homeHref = `${rootPrefix}pages/home/home.html`;
+        const homeHref = rootPrefix;
         const portalHref = `${rootPrefix}pages/portal/portal.html`;
         const emblemSrc = `${rootPrefix}images/Islamic-Pattern-08-min.jpg`;
         const arabicNameSrc = `${rootPrefix}images/arabic-name.png`;

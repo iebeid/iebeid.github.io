@@ -75,8 +75,8 @@ def main():
         has_loader_js = "content-loader.js" in text
         has_template_js = "template.js" in text
 
-        # xlpm and talk pages might be specialized sub-applications
-        is_subapp = "xlpm" in str(rel_path) or "talk" in str(rel_path)
+        # xlpm, talk pages, and legacy redirect stubs might not load the full SQLite bundle
+        is_subapp = "xlpm" in str(rel_path) or "talk" in str(rel_path) or 'http-equiv="refresh"' in text
         status = "OK"
         if not is_subapp and not (has_db_js and has_loader_js and has_template_js):
             status = "WARN (missing standard loader scripts)"

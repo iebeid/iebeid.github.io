@@ -108,11 +108,17 @@
                 });
             }
             if (page.head_html && document.head && !document.getElementById('sqlite-head-extra')) {
+                const hasCanonical = Boolean(document.head.querySelector('link[rel="canonical"]'));
                 const headContainer = document.createElement('div');
                 headContainer.id = 'sqlite-head-extra';
                 headContainer.innerHTML = page.head_html;
                 while (headContainer.firstChild) {
-                    document.head.appendChild(headContainer.firstChild);
+                    const node = headContainer.firstChild;
+                    if (hasCanonical && node.nodeType === 1 && node.tagName === 'LINK' && (node.getAttribute('rel') || '').toLowerCase() === 'canonical') {
+                        headContainer.removeChild(node);
+                        continue;
+                    }
+                    document.head.appendChild(node);
                 }
             }
             if (page.body_template_html && document.body && document.querySelectorAll('[data-db-section]').length === 0) {
@@ -131,7 +137,15 @@
             if (targetPage && targetPage.sections) {
                 const section = targetPage.sections.find(s => s.section_key === secKey);
                 if (section && section.content_html) {
-                    el.outerHTML = section.content_html;
+                    let html = section.content_html;
+                    // When the canonical homepage renders directly at root (index.html, data-root="./"),
+                    // normalize legacy pages/home/-relative asset & subpage URLs cleanly to root-relative paths.
+                    if (targetSlug === 'home' && ROOT_PREFIX === './') {
+                        html = html
+                            .replace(/(href|src)="\.\.\/\.\.\//g, '$1="./')
+                            .replace(/(href|src)="\.\.\//g, '$1="./pages/');
+                    }
+                    el.outerHTML = html;
                 }
             }
         });
