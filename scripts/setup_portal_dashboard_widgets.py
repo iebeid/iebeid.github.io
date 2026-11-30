@@ -143,65 +143,75 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
   </section>
 </div>
 
-<!-- Widget 3: Gmail Inbox Internal News Briefing -->
+<!-- Widget 3: Multi-Inbox News Synthesis (2-Stage Email Extraction -> Curated News) -->
 <section id="dashboard-inbox-news-widget" class="bg-slate-900 p-6 rounded-2xl border border-slate-800/80 shadow-sm space-y-4">
   <div class="flex flex-wrap items-start justify-between gap-3">
     <div class="flex items-center gap-2.5 min-w-0">
       <div class="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center text-base flex-shrink-0">
-        <i class="fas fa-inbox"></i>
+        <i class="fas fa-newspaper"></i>
       </div>
       <div class="min-w-0">
         <h2 class="serif-heading text-base font-bold text-white flex flex-wrap items-center gap-2">
-          Inbox Internal News Briefing
-          <span id="inbox-news-badge" class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Gmail Bridge</span>
+          Inbox News Synthesis
+          <span id="inbox-news-badge" class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Multi-Inbox AI</span>
         </h2>
-        <p id="inbox-news-subtitle" class="text-xs text-slate-400 mt-0.5">AI-distilled executive briefing from your Gmail inbox: action items, institutional updates, opportunities &amp; FYI digest.</p>
+        <p id="inbox-news-subtitle" class="text-xs text-slate-400 mt-0.5">Extracts what&apos;s inside every email across your connected inboxes and synthesizes a unified news briefing &mdash; not a raw inbox list.</p>
       </div>
     </div>
     <div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">
-      <button type="button" onclick="toggleInboxBridgeConfigDrawer()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/70 text-[11px] font-semibold transition flex items-center gap-1" title="Configure Gmail Apps Script Bridge">
-        <i class="fas fa-plug text-emerald-400"></i> <span>Connect</span>
+      <button type="button" id="inbox-connect-btn" onclick="toggleInboxBridgeConfigDrawer()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/70 text-[11px] font-semibold transition flex items-center gap-1" title="Manage connected Gmail Apps Script bridges (supports multiple inboxes)">
+        <i class="fas fa-plug text-emerald-400"></i> <span id="inbox-connect-btn-label">Inboxes</span>
       </button>
-      <button type="button" onclick="copyInboxNewsMarkdown()" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/70 text-[11px] font-semibold transition flex items-center gap-1" title="Copy Inbox Internal News briefing as Markdown">
+      <button type="button" onclick="copyInboxNewsMarkdown()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/70 text-[11px] font-semibold transition flex items-center gap-1" title="Copy synthesized Inbox News briefing as Markdown">
         <i class="fas fa-copy text-sky-400"></i> <span>MD</span>
       </button>
-      <button type="button" id="inbox-news-refresh-btn" onclick="refreshDashboardInboxNews(true)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow transition flex items-center gap-1" title="Fetch recent Gmail threads and synthesize Internal News briefing">
-        <i class="fas fa-sync-alt"></i> <span>Scan Inbox</span>
+      <button type="button" id="inbox-news-refresh-btn" onclick="refreshDashboardInboxNews(true)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow transition flex items-center gap-1" title="Extract summaries from every email and synthesize fresh news stories">
+        <i class="fas fa-sync-alt"></i> <span>Synthesize News</span>
       </button>
     </div>
   </div>
 
-  <!-- Collapsible Gmail Apps Script Bridge Configuration Drawer -->
-  <div id="inbox-bridge-config-drawer" class="hidden bg-slate-950/85 border border-emerald-500/30 rounded-xl p-4 space-y-3 text-xs">
+  <!-- Collapsible Multi-Inbox Gmail Apps Script Bridge Manager -->
+  <div id="inbox-bridge-config-drawer" class="hidden bg-slate-950/85 border border-emerald-500/30 rounded-xl p-4 space-y-3.5 text-xs">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <span class="text-[11px] uppercase tracking-wider font-bold text-emerald-300"><i class="fas fa-shield-alt mr-1"></i> Read-Only Gmail Apps Script Bridge</span>
+      <span class="text-[11px] uppercase tracking-wider font-bold text-emerald-300"><i class="fas fa-shield-alt mr-1"></i> Connected Read-Only Gmail Bridges (1 or More Inboxes)</span>
       <button type="button" onclick="copyGmailAppsScriptCode()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/30 text-[11px] font-semibold transition flex items-center gap-1">
         <i class="fas fa-code"></i> Copy Apps Script Code
       </button>
     </div>
     <p class="text-[11px] text-slate-400 leading-relaxed">
-      Paste the bridge code into <a href="https://script.google.com" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-medium">script.google.com</a>, set your <code class="text-emerald-300">BRIDGE_SECRET</code>, deploy as <strong>Web app</strong> (Execute as: <em>Me</em>, Access: <em>Anyone</em>), and save the <code class="text-slate-200">/exec</code> URL &amp; secret token below. Credentials stay strictly in your browser <code class="text-slate-300">localStorage</code>.
+      Deploy the read-only Apps Script at <a href="https://script.google.com" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-medium">script.google.com</a> in each Gmail account you want included (Execute as: <em>Me</em>, Access: <em>Anyone</em>), then add its <code class="text-slate-200">/exec</code> URL &amp; <code class="text-emerald-300">BRIDGE_SECRET</code> below. All credentials stay strictly in browser <code class="text-slate-300">localStorage</code>.
     </p>
-    <form onsubmit="saveInboxBridgeConfig(event)" class="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-      <div class="md:col-span-6">
+
+    <!-- Connected Inboxes List -->
+    <div id="inbox-bridge-list" class="space-y-2"></div>
+
+    <!-- Add / Update Bridge Form -->
+    <form onsubmit="saveInboxBridgeConfig(event)" class="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-slate-800/80">
+      <div class="md:col-span-3">
+        <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Inbox Label</label>
+        <input type="text" id="inbox-bridge-label-input" placeholder="e.g. Personal, TWU, Lab" class="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 outline-none" />
+      </div>
+      <div class="md:col-span-5">
         <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Apps Script Web App URL</label>
         <input type="url" id="inbox-bridge-url-input" placeholder="https://script.google.com/macros/s/.../exec" class="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 outline-none" required />
       </div>
-      <div class="md:col-span-3">
+      <div class="md:col-span-4">
         <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Bridge Secret Token</label>
         <input type="password" id="inbox-bridge-token-input" placeholder="Your BRIDGE_SECRET" class="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 outline-none" required />
       </div>
-      <div class="md:col-span-3 grid grid-cols-2 gap-2">
+      <div class="md:col-span-4 grid grid-cols-2 gap-2">
         <div>
           <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Lookback</label>
           <select id="inbox-bridge-days-select" class="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-lg px-2 py-1.5 text-xs text-slate-100 outline-none">
             <option value="3">3 days</option>
             <option value="7" selected>7 days</option>
             <option value="14">14 days</option>
+            <option value="30">30 days</option>
           </select>
         </div>
         <div>
-          <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Max Threads</label>
+          <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Max Emails</label>
           <select id="inbox-bridge-limit-select" class="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-lg px-2 py-1.5 text-xs text-slate-100 outline-none">
             <option value="15">15</option>
             <option value="25" selected>25</option>
@@ -209,14 +219,14 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
           </select>
         </div>
       </div>
-      <div class="md:col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1">
-        <label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+      <div class="md:col-span-8 flex flex-wrap items-end justify-between gap-2">
+        <label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none pb-1.5">
           <input type="checkbox" id="inbox-bridge-unread-check" class="rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500" />
           Unread emails only
         </label>
         <div class="flex items-center gap-2">
-          <button type="button" onclick="clearInboxBridgeConfig()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/80 text-slate-300 hover:text-white text-[11px] font-semibold transition">Disconnect</button>
-          <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow transition">Save &amp; Scan Inbox</button>
+          <button type="button" onclick="clearInboxBridgeConfig()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/80 text-slate-300 hover:text-white text-[11px] font-semibold transition">Disconnect All</button>
+          <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow transition">Add Inbox &amp; Synthesize</button>
         </div>
       </div>
     </form>
@@ -225,23 +235,25 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
   <!-- Status Banner -->
   <div id="inbox-news-status-banner" class="hidden text-[11px] font-mono bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 rounded-xl px-3.5 py-2"></div>
 
-  <!-- Filter Pills -->
+  <!-- News Desk Filter Pills -->
   <div id="inbox-news-filters" class="hidden flex flex-wrap items-center justify-between gap-2">
     <div class="flex flex-wrap items-center gap-1.5">
-      <button type="button" data-inbox-filter="all" onclick="setInboxNewsFilter('all')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-600 text-white">All Briefing</button>
-      <button type="button" data-inbox-filter="action" onclick="setInboxNewsFilter('action')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Action Required</button>
-      <button type="button" data-inbox-filter="updates" onclick="setInboxNewsFilter('updates')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Work &amp; Research</button>
+      <button type="button" data-inbox-filter="all" onclick="setInboxNewsFilter('all')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-600 text-white">All News</button>
+      <button type="button" data-inbox-filter="lead" onclick="setInboxNewsFilter('lead')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Lead &amp; Urgent</button>
+      <button type="button" data-inbox-filter="academic" onclick="setInboxNewsFilter('academic')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Research &amp; Academic</button>
+      <button type="button" data-inbox-filter="industry" onclick="setInboxNewsFilter('industry')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Industry &amp; Tech</button>
       <button type="button" data-inbox-filter="opportunities" onclick="setInboxNewsFilter('opportunities')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Opportunities &amp; Events</button>
-      <button type="button" data-inbox-filter="raw" onclick="setInboxNewsFilter('raw')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Recent Threads</button>
+      <button type="button" data-inbox-filter="operations" onclick="setInboxNewsFilter('operations')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Operations &amp; Life</button>
+      <button type="button" data-inbox-filter="summaries" onclick="setInboxNewsFilter('summaries')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800/70 text-slate-400 hover:bg-slate-700 border border-slate-700/60" title="Inspect Stage-1 extracted summary for every individual email">Per-Email Summaries</button>
     </div>
     <span id="inbox-news-meta" class="text-[10px] font-mono text-slate-400"></span>
   </div>
 
-  <!-- Inbox Internal News Content -->
+  <!-- Synthesized Inbox News Content -->
   <div id="dashboard-inbox-news-body" class="space-y-3">
     <div class="bg-slate-950/60 border border-slate-800/80 rounded-xl p-5 text-center space-y-2.5">
-      <p class="text-xs text-slate-300">Connect your read-only <strong>Gmail Apps Script Bridge</strong> to generate a daily <strong>Internal News Briefing</strong> directly from your inbox.</p>
-      <button type="button" onclick="toggleInboxBridgeConfigDrawer(true)" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Connect Gmail Bridge</button>
+      <p class="text-xs text-slate-300">Connect one or more read-only <strong>Gmail Apps Script Bridges</strong> to extract summaries from every email and synthesize a unified <strong>Inbox News Briefing</strong>.</p>
+      <button type="button" onclick="toggleInboxBridgeConfigDrawer(true)" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Connect Gmail Inbox</button>
     </div>
   </div>
 </section>

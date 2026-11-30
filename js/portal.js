@@ -8348,19 +8348,74 @@ Return ONLY a JSON object:
     };
 
     // =========================================================================
-    // 20. GMAIL INBOX INTERNAL NEWS BRIEFING WIDGET (APPS SCRIPT + GEMINI)
+    // 20. MULTI-INBOX NEWS SYNTHESIS WIDGET (2-STAGE: EXTRACT SUMMARIES -> SYNTHESIZE NEWS)
     // =========================================================================
     const INBOX_BRIDGE_URL_KEY = 'portal_gmail_bridge_url_v1';
     const INBOX_BRIDGE_TOKEN_KEY = 'portal_gmail_bridge_token_v1';
     const INBOX_BRIDGE_DAYS_KEY = 'portal_gmail_bridge_days_v1';
     const INBOX_BRIDGE_LIMIT_KEY = 'portal_gmail_bridge_limit_v1';
     const INBOX_BRIDGE_UNREAD_KEY = 'portal_gmail_bridge_unread_v1';
-    const INBOX_NEWS_CACHE_KEY = 'portal_inbox_internal_news_cache_v1';
+    const INBOX_BRIDGES_KEY = 'portal_gmail_bridges_v2';
+    const INBOX_NEWS_CACHE_KEY = 'portal_inbox_synthesized_news_cache_v2';
 
     let _inboxNewsBusy = false;
     let _inboxNewsFilter = 'all';
 
+    const INBOX_NEWS_DESKS = {
+        lead: {
+            label: 'Lead & Urgent',
+            badgeCls: 'bg-rose-500/15 text-rose-300 border border-rose-500/35',
+            icon: 'fa-bolt',
+        },
+        academic: {
+            label: 'Research & Academic',
+            badgeCls: 'bg-sky-500/15 text-sky-300 border border-sky-500/35',
+            icon: 'fa-flask',
+        },
+        industry: {
+            label: 'Industry & Tech',
+            badgeCls: 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/35',
+            icon: 'fa-microchip',
+        },
+        opportunities: {
+            label: 'Opportunities & Events',
+            badgeCls: 'bg-amber-500/15 text-amber-300 border border-amber-500/35',
+            icon: 'fa-calendar-alt',
+        },
+        operations: {
+            label: 'Operations & Life',
+            badgeCls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35',
+            icon: 'fa-briefcase',
+        },
+    };
+
     const GMAIL_BRIDGE_APPS_SCRIPT_TEMPLATE = `const BRIDGE_SECRET = 'CHANGE_ME_TO_A_STRONG_SECRET_TOKEN';
+
+function cleanPlainEmailBody_(raw) {
+  var text = String(raw || '')
+    .replace(/\\r/g, '')
+    .replace(/[\\u200B-\\u200F\\uFEFF\\u034F]/g, '')
+    .replace(/https?:\\/\\/\\S{60,}/g, '[link]')
+    .replace(/[ \\t]+/g, ' ')
+    .replace(/\\n{3,}/g, '\\n\\n')
+    .trim();
+  var cutMarkers = [
+    /\\nOn\\s.+?wrote:\\s*\\n/i,
+    /\\n-{3,}\\s*Original Message\\s*-{3,}/i,
+    /\\n_{10,}\\n/,
+    /\\nUnsubscribe\\b/i,
+    /\\nTo unsubscribe\\b/i,
+    /\\nManage (?:your )?(?:email )?preferences\\b/i
+  ];
+  for (var i = 0; i < cutMarkers.length; i++) {
+    var m = text.search(cutMarkers[i]);
+    if (m > 220) text = text.slice(0, m).trim();
+  }
+  var lines = text.split('\\n');
+  var unquoted = lines.filter(function (ln) { return !/^\\s*>/.test(ln); });
+  if (unquoted.join('\\n').trim().length > 100) text = unquoted.join('\\n').trim();
+  return text;
+}
 
 function doGet(e) {
   try {
@@ -8385,10 +8440,18 @@ function doGet(e) {
       const th = threads[i];
       const msgs = th.getMessages();
       if (!msgs || !msgs.length) continue;
+      const first = msgs[0];
       const latest = msgs[msgs.length - 1];
       const isUnread = th.isUnread();
       if (isUnread) unreadCount++;
-      const plainBody = (latest.getPlainBody() || '').replace(/\\r/g, '').replace(/\\n{3,}/g, '\\n\\n').replace(/https?:\\/\\/\\S{80,}/g, '[link]').trim();
+      const latestClean = cleanPlainEmailBody_(latest.getPlainBody());
+      let combinedBody = latestClean;
+      if (msgs.length > 1) {
+        const firstClean = cleanPlainEmailBody_(first.getPlainBody());
+        if (firstClean && latestClean.length < 700) {
+          combinedBody = '[Thread Start] ' + firstClean.slice(0, 900) + '\\n\\n[Latest Reply] ' + latestClean.slice(0, 1400);
+        }
+      }
       const threadId = th.getId();
       items.push({
         id: latest.getId(),
@@ -8400,8 +8463,8 @@ function doGet(e) {
         isStarred: th.hasStarredMessages(),
         messageCount: msgs.length,
         labels: th.getLabels().map(function (lb) { return lb.getName(); }),
-        snippet: plainBody.slice(0, 220).replace(/\\s+/g, ' ').trim(),
-        bodyExcerpt: plainBody.slice(0, 900),
+        snippet: latestClean.slice(0, 260).replace(/\\s+/g, ' ').trim(),
+        bodyExcerpt: combinedBody.slice(0, 2400),
         permalink: 'https://mail.google.com/mail/u/0/#inbox/' + threadId
       });
     }
@@ -8423,28 +8486,101 @@ function jsonOut(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }`;
 
-    function getInboxBridgeConfig() {
-        return {
-            url: (localStorage.getItem(INBOX_BRIDGE_URL_KEY) || '').trim(),
-            token: (localStorage.getItem(INBOX_BRIDGE_TOKEN_KEY) || '').trim(),
-            days: parseInt(localStorage.getItem(INBOX_BRIDGE_DAYS_KEY) || '7', 10) || 7,
-            limit: parseInt(localStorage.getItem(INBOX_BRIDGE_LIMIT_KEY) || '25', 10) || 25,
-            unreadOnly: localStorage.getItem(INBOX_BRIDGE_UNREAD_KEY) === 'true',
-        };
+    function getInboxBridges() {
+        try {
+            const raw = JSON.parse(localStorage.getItem(INBOX_BRIDGES_KEY) || 'null');
+            if (Array.isArray(raw) && raw.length > 0) {
+                return raw.filter(b => b && b.url && b.token).map((b, i) => ({
+                    id: b.id || `inbox-${i + 1}`,
+                    label: (b.label || b.account || `Inbox ${i + 1}`).trim(),
+                    url: String(b.url || '').trim(),
+                    token: String(b.token || '').trim(),
+                    days: Math.max(1, Math.min(30, parseInt(b.days || '7', 10) || 7)),
+                    limit: Math.max(5, Math.min(50, parseInt(b.limit || '25', 10) || 25)),
+                    unreadOnly: Boolean(b.unreadOnly),
+                    enabled: b.enabled !== false,
+                    account: b.account || '',
+                }));
+            }
+        } catch (e) { }
+
+        // Seamless one-time migration from legacy single-inbox v1 config
+        const legacyUrl = (localStorage.getItem(INBOX_BRIDGE_URL_KEY) || '').trim();
+        const legacyTok = (localStorage.getItem(INBOX_BRIDGE_TOKEN_KEY) || '').trim();
+        if (legacyUrl && legacyTok) {
+            const migrated = [{
+                id: 'inbox-primary',
+                label: 'Primary Gmail',
+                url: legacyUrl,
+                token: legacyTok,
+                days: parseInt(localStorage.getItem(INBOX_BRIDGE_DAYS_KEY) || '7', 10) || 7,
+                limit: parseInt(localStorage.getItem(INBOX_BRIDGE_LIMIT_KEY) || '25', 10) || 25,
+                unreadOnly: localStorage.getItem(INBOX_BRIDGE_UNREAD_KEY) === 'true',
+                enabled: true,
+                account: '',
+            }];
+            saveInboxBridges(migrated);
+            return migrated;
+        }
+        return [];
+    }
+
+    function saveInboxBridges(bridges) {
+        const clean = Array.isArray(bridges) ? bridges : [];
+        try { localStorage.setItem(INBOX_BRIDGES_KEY, JSON.stringify(clean)); } catch (e) { }
+        // Keep v1 mirror updated with first bridge for compatibility
+        if (clean.length > 0) {
+            localStorage.setItem(INBOX_BRIDGE_URL_KEY, clean[0].url);
+            localStorage.setItem(INBOX_BRIDGE_TOKEN_KEY, clean[0].token);
+            localStorage.setItem(INBOX_BRIDGE_DAYS_KEY, String(clean[0].days || 7));
+            localStorage.setItem(INBOX_BRIDGE_LIMIT_KEY, String(clean[0].limit || 25));
+            localStorage.setItem(INBOX_BRIDGE_UNREAD_KEY, String(Boolean(clean[0].unreadOnly)));
+        } else {
+            localStorage.removeItem(INBOX_BRIDGE_URL_KEY);
+            localStorage.removeItem(INBOX_BRIDGE_TOKEN_KEY);
+        }
+        updateInboxConnectButtonBadge(clean);
+    }
+
+    function updateInboxConnectButtonBadge(bridges) {
+        const lbl = document.getElementById('inbox-connect-btn-label');
+        const list = Array.isArray(bridges) ? bridges : getInboxBridges();
+        const activeCnt = list.filter(b => b.enabled !== false).length;
+        if (lbl) {
+            lbl.textContent = activeCnt > 0 ? `Inboxes (${activeCnt})` : 'Inboxes';
+        }
+    }
+
+    function renderInboxBridgesList() {
+        const listEl = document.getElementById('inbox-bridge-list');
+        const bridges = getInboxBridges();
+        updateInboxConnectButtonBadge(bridges);
+        if (!listEl) return;
+        if (!bridges.length) {
+            listEl.innerHTML = `<div class="text-[11px] text-slate-500 italic bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2">No inboxes connected yet. Add your first Gmail Apps Script bridge below.</div>`;
+            return;
+        }
+        listEl.innerHTML = bridges.map(b => `
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-2">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <input type="checkbox" ${b.enabled !== false ? 'checked' : ''} onchange="toggleInboxBridgeEnabled('${escapeHtml(b.id)}')" class="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500 cursor-pointer" title="Include this inbox in news synthesis" />
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="text-xs font-bold text-white truncate">${escapeHtml(b.label)}</span>
+                            ${b.account && b.account !== b.label ? `<span class="text-[10px] font-mono text-emerald-300/90 truncate">${escapeHtml(b.account)}</span>` : ''}
+                        </div>
+                        <div class="text-[10px] font-mono text-slate-400 truncate max-w-[340px]">${b.days}d lookback &bull; max ${b.limit} emails${b.unreadOnly ? ' &bull; unread only' : ''}</div>
+                    </div>
+                </div>
+                <button type="button" onclick="removeInboxBridge('${escapeHtml(b.id)}')" class="px-2 py-1 rounded-md bg-slate-800 hover:bg-rose-600/80 text-slate-300 hover:text-white text-[10px] font-semibold transition" title="Remove this inbox bridge">
+                    <i class="fas fa-trash-alt"></i>
+                </button>
+            </div>
+        `).join('');
     }
 
     function hydrateInboxBridgeForm() {
-        const cfg = getInboxBridgeConfig();
-        const urlEl = document.getElementById('inbox-bridge-url-input');
-        const tokEl = document.getElementById('inbox-bridge-token-input');
-        const daysEl = document.getElementById('inbox-bridge-days-select');
-        const limEl = document.getElementById('inbox-bridge-limit-select');
-        const unreadEl = document.getElementById('inbox-bridge-unread-check');
-        if (urlEl) urlEl.value = cfg.url;
-        if (tokEl) tokEl.value = cfg.token;
-        if (daysEl) daysEl.value = String(cfg.days);
-        if (limEl) limEl.value = String(cfg.limit);
-        if (unreadEl) unreadEl.checked = cfg.unreadOnly;
+        renderInboxBridgesList();
     }
 
     function setInboxNewsStatus(msg) {
@@ -8468,10 +8604,23 @@ function jsonOut(obj) {
         else drawer.classList.toggle('hidden');
     };
 
+    window.toggleInboxBridgeEnabled = function (bridgeId) {
+        const bridges = getInboxBridges().map(b => b.id === bridgeId ? { ...b, enabled: !(b.enabled !== false) } : b);
+        saveInboxBridges(bridges);
+        renderInboxBridgesList();
+    };
+
+    window.removeInboxBridge = function (bridgeId) {
+        const bridges = getInboxBridges().filter(b => b.id !== bridgeId);
+        saveInboxBridges(bridges);
+        renderInboxBridgesList();
+        showPortalToast('Removed inbox bridge');
+    };
+
     window.copyGmailAppsScriptCode = async function () {
         try {
             await navigator.clipboard.writeText(GMAIL_BRIDGE_APPS_SCRIPT_TEMPLATE);
-            showPortalToast('Copied Gmail Apps Script bridge code to clipboard!');
+            showPortalToast('Copied upgraded Gmail Apps Script bridge code to clipboard!');
         } catch (e) {
             showPortalToast('See scripts/gmail_inbox_bridge.gs in your repo.', 'warn');
         }
@@ -8479,30 +8628,59 @@ function jsonOut(obj) {
 
     window.saveInboxBridgeConfig = async function (event) {
         if (event) event.preventDefault();
-        const url = (document.getElementById('inbox-bridge-url-input')?.value || '').trim();
-        const token = (document.getElementById('inbox-bridge-token-input')?.value || '').trim();
-        const days = document.getElementById('inbox-bridge-days-select')?.value || '7';
-        const limit = document.getElementById('inbox-bridge-limit-select')?.value || '25';
+        const labelInput = document.getElementById('inbox-bridge-label-input');
+        const urlInput = document.getElementById('inbox-bridge-url-input');
+        const tokInput = document.getElementById('inbox-bridge-token-input');
+        const url = (urlInput?.value || '').trim();
+        const token = (tokInput?.value || '').trim();
+        const days = parseInt(document.getElementById('inbox-bridge-days-select')?.value || '7', 10) || 7;
+        const limit = parseInt(document.getElementById('inbox-bridge-limit-select')?.value || '25', 10) || 25;
         const unreadOnly = Boolean(document.getElementById('inbox-bridge-unread-check')?.checked);
         if (!url || !token) {
             showPortalToast('Enter both the Apps Script Web App URL and secret token.', 'error');
             return;
         }
-        localStorage.setItem(INBOX_BRIDGE_URL_KEY, url);
-        localStorage.setItem(INBOX_BRIDGE_TOKEN_KEY, token);
-        localStorage.setItem(INBOX_BRIDGE_DAYS_KEY, days);
-        localStorage.setItem(INBOX_BRIDGE_LIMIT_KEY, limit);
-        localStorage.setItem(INBOX_BRIDGE_UNREAD_KEY, String(unreadOnly));
+
+        const bridges = getInboxBridges();
+        const label = (labelInput?.value || '').trim() || `Inbox ${bridges.length + 1}`;
+        const existingIdx = bridges.findIndex(b => b.url === url);
+        if (existingIdx >= 0) {
+            bridges[existingIdx] = {
+                ...bridges[existingIdx],
+                label,
+                token,
+                days,
+                limit,
+                unreadOnly,
+                enabled: true,
+            };
+        } else {
+            bridges.push({
+                id: `inbox-${Date.now()}`,
+                label,
+                url,
+                token,
+                days,
+                limit,
+                unreadOnly,
+                enabled: true,
+                account: '',
+            });
+        }
+        saveInboxBridges(bridges);
+        if (labelInput) labelInput.value = '';
+        if (urlInput) urlInput.value = '';
+        if (tokInput) tokInput.value = '';
+        renderInboxBridgesList();
         toggleInboxBridgeConfigDrawer(false);
-        showPortalToast('Gmail Bridge saved — scanning your inbox...');
+        showPortalToast(`Saved "${label}" — extracting email summaries & synthesizing news...`);
         await refreshDashboardInboxNews(true);
     };
 
     window.clearInboxBridgeConfig = function () {
-        localStorage.removeItem(INBOX_BRIDGE_URL_KEY);
-        localStorage.removeItem(INBOX_BRIDGE_TOKEN_KEY);
+        saveInboxBridges([]);
         localStorage.removeItem(INBOX_NEWS_CACHE_KEY);
-        hydrateInboxBridgeForm();
+        renderInboxBridgesList();
         setInboxNewsStatus('');
         const filters = document.getElementById('inbox-news-filters');
         if (filters) filters.classList.add('hidden');
@@ -8510,20 +8688,25 @@ function jsonOut(obj) {
         if (bodyEl) {
             bodyEl.innerHTML = `
                 <div class="bg-slate-950/60 border border-slate-800/80 rounded-xl p-5 text-center space-y-2.5">
-                    <p class="text-xs text-slate-300">Gmail Bridge disconnected. Connect your read-only <strong>Gmail Apps Script Bridge</strong> to generate your Inbox Internal News Briefing.</p>
-                    <button type="button" onclick="toggleInboxBridgeConfigDrawer(true)" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Connect Gmail Bridge</button>
+                    <p class="text-xs text-slate-300">All Gmail Bridges disconnected. Connect one or more read-only <strong>Gmail Apps Script Bridges</strong> to extract summaries from every email and synthesize your Inbox News Briefing.</p>
+                    <button type="button" onclick="toggleInboxBridgeConfigDrawer(true)" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Connect Gmail Inbox</button>
                 </div>`;
         }
-        showPortalToast('Disconnected Gmail Bridge');
+        showPortalToast('Disconnected all Gmail Bridges');
     };
 
     window.setInboxNewsFilter = function (filterKey) {
         _inboxNewsFilter = filterKey || 'all';
         document.querySelectorAll('#inbox-news-filters .inbox-news-pill').forEach(btn => {
-            const active = btn.getAttribute('data-inbox-filter') === _inboxNewsFilter;
-            btn.className = active
-                ? 'inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-600 text-white'
-                : 'inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700';
+            const key = btn.getAttribute('data-inbox-filter');
+            const active = key === _inboxNewsFilter;
+            if (active) {
+                btn.className = 'inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-600 text-white';
+            } else if (key === 'summaries') {
+                btn.className = 'inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800/70 text-slate-400 hover:bg-slate-700 border border-slate-700/60';
+            } else {
+                btn.className = 'inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700';
+            }
         });
         try {
             const cached = JSON.parse(localStorage.getItem(INBOX_NEWS_CACHE_KEY) || 'null');
@@ -8531,65 +8714,668 @@ function jsonOut(obj) {
         } catch (e) { }
     };
 
-    function buildLocalInboxInternalNewsFallback(emails) {
-        const actionRe = /\b(urgent|asap|action required|deadline|due|please reply|confirm|approval|signature|review|submit|reminder|invoice|payment|rsvp)\b/i;
-        const oppRe = /\b(invitation|invite|cfp|call for papers|keynote|seminar|workshop|conference|grant|fellowship|collaboration|meeting|calendar|webinar|opportunity)\b/i;
-        const workRe = /\b(twu|university|department|faculty|student|course|canvas|lab|research|paper|manuscript|journal|nsf|nih|committee|dean|chair|github|project)\b/i;
+    // -------------------------------------------------------------------------
+    // Stage 0 Helper: Clean raw email body & sender metadata for extraction
+    // -------------------------------------------------------------------------
+    function cleanEmailSenderName(rawFrom) {
+        const s = String(rawFrom || '').trim();
+        const beforeAngle = s.replace(/<.*?>/g, '').replace(/"/g, '').trim();
+        if (beforeAngle && beforeAngle.length > 1) return beforeAngle;
+        const emailMatch = s.match(/([a-zA-Z0-9._%+-]+)@([a-zA-Z0-9.-]+)/);
+        return emailMatch ? `${emailMatch[1]} (${emailMatch[2]})` : (s || 'Inbox');
+    }
 
-        const action_items = [];
-        const work_updates = [];
-        const opportunities = [];
-        const fyi_digest = [];
+    function cleanEmailSubject(rawSubj) {
+        return String(rawSubj || '')
+            .replace(/^\s*(?:(?:re|fwd|fw)\s*:\s*)+/i, '')
+            .replace(/^\s*\[(?:ext|external|caution|newsletter|digest|alert)\]\s*/i, '')
+            .replace(/\s+/g, ' ')
+            .trim() || '(No Subject)';
+    }
 
-        emails.forEach(em => {
-            const hay = `${em.subject} ${em.from} ${em.snippet}`;
-            const sender = (em.from || '').replace(/<.*?>/g, '').replace(/"/g, '').trim() || em.from;
-            const entry = {
-                headline: em.subject || '(No Subject)',
-                sender,
-                summary: em.snippet || 'No preview available.',
-                urgency: em.isUnread ? 'high' : 'normal',
-                date: em.date || '',
-                permalink: em.permalink || '',
-            };
-            if (actionRe.test(hay) && action_items.length < 6) {
-                action_items.push(entry);
-            } else if (oppRe.test(hay) && opportunities.length < 6) {
-                opportunities.push(entry);
-            } else if (workRe.test(hay) && work_updates.length < 6) {
-                work_updates.push(entry);
-            } else if (fyi_digest.length < 6) {
-                fyi_digest.push(entry);
-            }
+    function cleanInboxEmailText(rawText) {
+        let text = String(rawText || '')
+            .replace(/\r/g, '')
+            .replace(/[\u200B-\u200F\uFEFF\u034F\u00AD]/g, '')
+            .replace(/<[^>]{1,120}>/g, ' ')
+            .replace(/https?:\/\/\S+/g, ' ')
+            .replace(/\[image:[^\]]*\]/gi, ' ')
+            .replace(/[=_\-*~]{5,}/g, '\n')
+            .replace(/[ \t]+/g, ' ')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+
+        const cutPatterns = [
+            /\nOn\s.+?wrote:\s*/i,
+            /\n-{2,}\s*Original Message\s*-{2,}/i,
+            /\nUnsubscribe\b/i,
+            /\nTo unsubscribe\b/i,
+            /\nYou are receiving this email because\b/i,
+            /\nManage (?:your )?(?:email )?preferences\b/i,
+            /\nSent from my (?:iPhone|iPad|Android|Galaxy)/i,
+            /\nCONFIDENTIALITY NOTICE\b/i,
+        ];
+        for (const pat of cutPatterns) {
+            const idx = text.search(pat);
+            if (idx > 140) text = text.slice(0, idx).trim();
+        }
+        const lines = text.split('\n').filter(ln => !/^\s*>/.test(ln));
+        if (lines.join('\n').trim().length > 80) text = lines.join('\n').trim();
+        return text;
+    }
+
+    const INBOX_STOP_WORDS = new Set([
+        'about','after','again','all','also','and','any','are','because','been','before','being','between',
+        'both','but','can','could','date','dear','does','doing','done','email','emails','for','from','fwd',
+        'get','getting','good','great','has','have','hello','here','hope','into','its','just','know','let',
+        'like','mail','make','may','message','more','most','need','new','not','now','our','out','over',
+        'please','regards','reply','said','see','send','sent','should','some','team','thank','thanks',
+        'that','the','their','them','there','these','they','this','those','time','today','update','use',
+        'very','view','want','was','web','week','well','were','what','when','where','which','while','who',
+        'will','with','would','you','your','yours'
+    ]);
+
+    function tokenizeInboxText(text) {
+        return String(text || '')
+            .toLowerCase()
+            .replace(/[^a-z0-9\s-]/g, ' ')
+            .split(/\s+/)
+            .filter(w => w.length >= 3 && !INBOX_STOP_WORDS.has(w) && !/^\d+$/.test(w));
+    }
+
+    function normalizeInboxCategory(rawCat) {
+        const c = String(rawCat || '').toLowerCase().trim();
+        if (c === 'noise' || c === 'low' || c === 'spam' || c === 'automated') return 'noise';
+        if (c.includes('lead') || c.includes('urgent') || c.includes('action') || c.includes('breaking')) return 'lead';
+        if (c.includes('acad') || c.includes('research') || c.includes('univ') || c.includes('work') || c.includes('lab') || c.includes('teach')) return 'academic';
+        if (c.includes('indus') || c.includes('tech') || c.includes('ai') || c.includes('news') || c.includes('science') || c.includes('world')) return 'industry';
+        if (c.includes('opp') || c.includes('event') || c.includes('grant') || c.includes('conf') || c.includes('invite') || c.includes('cfp')) return 'opportunities';
+        return 'operations';
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 1 Fallback: Local Extractive Summarizer (reads body, not subject)
+    // -------------------------------------------------------------------------
+    function extractEmailSummaryLocally(em) {
+        const cleanSubj = cleanEmailSubject(em.subject);
+        const sender = cleanEmailSenderName(em.from);
+        const body = cleanInboxEmailText(em.bodyExcerpt || em.snippet || '');
+        const hay = `${cleanSubj} ${sender} ${body}`;
+
+        // Detect automated low-signal noise (OTPs, shipping/delivery notices, login alerts, bare receipts)
+        const noiseRe = /\b(verification code|one-time (?:code|passcode|password)|security code|2fa|sign-in attempt|new login|new sign-in|your order (?:has )?shipped|out for delivery|package delivered|tracking number|password reset|confirm your email|receipt for your|auto-reply|automatic reply|out of office)\b/i;
+        const isNoise = noiseRe.test(hay) && body.length < 700;
+
+        // Classify desk category
+        const leadRe = /\b(urgent|asap|action required|deadline|due\s+(?:by|on|date)|approval|signature|please respond|decision needed|critical|final notice|overdue|immediately)\b/i;
+        const academicRe = /\b(twu|university|faculty|department|student|course|canvas|syllabus|lab|research|manuscript|paper|journal|reviewer|nsf|nih|committee|dean|provost|chair|thesis|dissertation|bioinformatics|protein|curriculum|semester)\b/i;
+        const industryRe = /\b(newsletter|digest|briefing|ai\b|openai|google|deepmind|anthropic|nvidia|microsoft|github|release|launch|announcement|market|economy|policy|report|study finds|breakthrough|startup|tech|united nations|un\b|humanitarian)\b/i;
+        const oppRe = /\b(invitation|invited|cfp|call for papers|keynote|seminar|workshop|conference|symposium|grant|fellowship|collaboration|webinar|opportunity|panel|award|funding|nomination)\b/i;
+
+        let category = 'operations';
+        if (isNoise) category = 'noise';
+        else if (leadRe.test(hay)) category = 'lead';
+        else if (academicRe.test(hay)) category = 'academic';
+        else if (oppRe.test(hay)) category = 'opportunities';
+        else if (industryRe.test(hay)) category = 'industry';
+
+        // Extract candidate sentences from body (skip greetings, disclaimers, newsletter preheaders)
+        const greetingRe = /^(?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening)|greetings|hope\s+(?:this|you)|i\s+hope|thank\s+you\s+for|thanks\s+for|view\s+(?:this\s+)?(?:email\s+)?(?:in\s+(?:your\s+)?)?(?:web\s+)?browser|read\s+(?:this\s+)?online|having\s+trouble\s+viewing|trouble\s+reading\s+this|if\s+you\s+(?:can(?:'t|not)|are\s+unable\s+to)\s+(?:see|view|read)|email\s+not\s+displaying|click\s+here|read\s+more|unsubscribe|follow\s+us|copyright|all\s+rights\s+reserved)\b/i;
+        const rawSegments = body
+            .replace(/\[Thread Start\]|\[Latest Reply\]/g, '\n')
+            .split(/(?:\n+|(?<=[.!?])\s+(?=[A-Z0-9"'(]))/)
+            .map(s => s.replace(/^[\s•\-*▪►]+/, '').replace(/\s+/g, ' ').trim())
+            .filter(s => s.length >= 24 && s.length <= 340 && !greetingRe.test(s) && !/^\[link\]$/i.test(s));
+
+        const infoVerbRe = /\b(announced|launched|released|approved|updated|scheduled|deadline|due|invited|submitted|accepted|published|awarded|changed|required|report|new|starting|ends|opens|closes|funding|grant|meeting|version|million|billion|percent)\b/i;
+        const dateNumRe = /\b(?:\d{1,2}\/\d{1,2}|\d+%|\$[\d,]+|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}|\d{1,2}:\d{2}\s*(?:am|pm)?)\b/i;
+
+        const scored = [];
+        const seenNorm = new Set();
+        rawSegments.forEach((seg, idx) => {
+            const norm = seg.toLowerCase().slice(0, 60);
+            if (seenNorm.has(norm)) return;
+            seenNorm.add(norm);
+            let score = 0;
+            if (idx < 6) score += 1.5;
+            if (seg.length >= 45 && seg.length <= 210) score += 2.0;
+            if (infoVerbRe.test(seg)) score += 2.5;
+            if (dateNumRe.test(seg)) score += 2.2;
+            const properNouns = (seg.match(/\b[A-Z][a-z]{2,}\b/g) || []).length;
+            score += Math.min(2.5, properNouns * 0.5);
+            if (seg.toLowerCase() === cleanSubj.toLowerCase()) score -= 2.0;
+            scored.push({ text: seg, score, idx });
         });
+        scored.sort((a, b) => b.score - a.score);
 
-        const unreadCnt = emails.filter(e => e.isUnread).length;
+        const topPicked = scored.slice(0, 3).sort((a, b) => a.idx - b.idx).map(s => s.text);
+        let summary = '';
+        if (topPicked.length >= 2) {
+            summary = `${topPicked[0].replace(/[.!?]*$/, '.')} ${topPicked[1].replace(/[.!?]*$/, '.')}`;
+        } else if (topPicked.length === 1) {
+            summary = topPicked[0].replace(/[.!?]*$/, '.');
+        } else {
+            const fallbackBody = body.replace(/\s+/g, ' ').slice(0, 220).trim();
+            summary = fallbackBody ? `${fallbackBody}${fallbackBody.length >= 220 ? '...' : ''}` : `Message from ${sender} regarding ${cleanSubj}.`;
+        }
+
+        const keyPoints = topPicked.slice(0, 3).map(s => s.length > 150 ? s.slice(0, 147) + '...' : s);
+
+        // Extract clean proper noun entities for clustering (split sentences first so phrases never cross boundaries)
+        const entMatches = `${cleanSubj}. ${summary}`.match(/\b(?:[A-Z]{2,6}(?:\s+[A-Z][a-z]{2,})?|[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){0,2})\b/g) || [];
+        const entities = Array.from(new Set(
+            entMatches
+                .map(e => e.split(/\s+/).filter(w => !INBOX_STOP_WORDS.has(w.toLowerCase())).join(' ').trim())
+                .filter(e => e.length > 2 && !/^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|Meanwhile|Following|Please|Best|Dear|Hello|Thanks)$/i.test(e))
+        )).slice(0, 6);
+
+        const signal = isNoise ? 'low' : (category === 'lead' || em.isUnread || em.isStarred ? 'high' : 'medium');
+        const topic = entities.length ? entities.slice(0, 2).join(' · ') : (INBOX_NEWS_DESKS[category]?.label || 'General Update');
+
         return {
-            executive_headline: `${emails.length} recent inbox threads scanned (${unreadCnt} unread) — ${action_items.length} action items, ${work_updates.length} work/research updates, ${opportunities.length} opportunities.`,
-            action_items,
-            work_updates,
-            opportunities,
-            fyi_digest,
+            uid: em.uid,
+            inbox: em.inboxLabel || em.account || 'Gmail',
+            sender,
+            subject: cleanSubj,
+            date: (em.date || '').slice(0, 10),
+            permalink: em.permalink || '',
+            topic,
+            category,
+            signal,
+            summary,
+            key_points: keyPoints,
+            entities,
         };
     }
 
-    function renderInboxNewsCard(item, accentCls, badgeLabel) {
-        const dt = item.date ? new Date(item.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
-        const linkBtn = item.permalink
-            ? `<a href="${escapeHtml(item.permalink)}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-sky-400 hover:text-sky-300 flex items-center gap-1 flex-shrink-0"><i class="fas fa-external-link-alt text-[10px]"></i> Gmail</a>`
-            : '';
+    // -------------------------------------------------------------------------
+    // Stage 1: Extract a Content Summary from EVERY Email (Batched Gemini + Fallback)
+    // -------------------------------------------------------------------------
+    async function extractAllEmailSummaries(emails, apiKey, onStatus) {
+        if (!emails.length) return { summaries: [], usedGemini: false };
+        if (!apiKey || typeof callGeminiJson !== 'function') {
+            return { summaries: emails.map(extractEmailSummaryLocally), usedGemini: false };
+        }
+
+        const BATCH_SIZE = 12;
+        const byUid = new Map();
+        let usedGemini = false;
+        let geminiUnavailable = false;
+        const totalBatches = Math.ceil(emails.length / BATCH_SIZE);
+
+        for (let b = 0; b < emails.length; b += BATCH_SIZE) {
+            const batchIdx = Math.floor(b / BATCH_SIZE) + 1;
+            const batch = emails.slice(b, b + BATCH_SIZE);
+
+            if (geminiUnavailable) {
+                batch.forEach(em => byUid.set(em.uid, extractEmailSummaryLocally(em)));
+                continue;
+            }
+
+            if (onStatus) {
+                onStatus(`Stage 1/2: Reading & extracting summaries from every email (batch ${batchIdx}/${totalBatches}, ${emails.length} total)...`);
+            }
+
+            const payload = batch.map(em => ({
+                uid: em.uid,
+                inbox: em.inboxLabel || em.account || 'Gmail',
+                from: cleanEmailSenderName(em.from).slice(0, 65),
+                date: (em.date || '').slice(0, 10),
+                unread: Boolean(em.isUnread),
+                subject: cleanEmailSubject(em.subject).slice(0, 140),
+                body: cleanInboxEmailText(em.bodyExcerpt || em.snippet || '').slice(0, 1150),
+            }));
+
+            const extractPrompt = `You are an intelligence analyst extracting the actual substance inside every email for Dr. Islam Akef Ebeid.
+Read the BODY of EVERY email below (do NOT just repeat subject lines or metadata). For EACH email, extract what is actually inside it: concrete facts, developments, announcements, decisions, deadlines, numbers, or newsletter/digest stories.
+
+RULES:
+1. Return an entry for EVERY single email uid in the input (${payload.length} entries).
+2. "summary" must state WHAT IS IN THE EMAIL in 1-2 concrete, information-dense sentences (e.g. if it is a newsletter or announcement, summarize the actual news/content inside it, NOT "X sent a newsletter").
+3. "key_points" must list 1-3 specific extracted facts, dates, figures, updates, or takeaways from the email body.
+4. "category" must be one of:
+   - "lead": urgent actions, decisions, hard deadlines, high-priority developments
+   - "academic": university (TWU), lab, research, papers, students, teaching, grants, academic committees
+   - "industry": AI, science, tech, company/industry/UN/global news & newsletters arriving in the inbox
+   - "opportunities": invitations, talks, CFPs, workshops, collaborations, events, funding calls
+   - "operations": finance, travel, accounts, software services, personal logistics, admin updates
+   - "noise": automated OTP/2FA codes, routine login alerts, shipping/tracking confirmations, bare receipts, marketing spam, or empty auto-replies
+5. "signal" must be "high", "medium", or "low" (use "low" for noise/routine automated alerts).
+
+Return ONLY valid JSON:
+{
+  "summaries": [
+    {
+      "uid": "exact uid",
+      "topic": "2-4 word theme",
+      "category": "lead|academic|industry|opportunities|operations|noise",
+      "signal": "high|medium|low",
+      "summary": "1-2 concrete sentences describing what is actually inside this email.",
+      "key_points": ["concrete fact/date/update 1", "concrete fact 2"],
+      "entities": ["Person", "Org", "Project"]
+    }
+  ]
+}
+
+EMAILS:
+${JSON.stringify(payload)}`;
+
+            try {
+                const res = await callGeminiJson(apiKey, extractPrompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', (st) => {
+                    if (onStatus) onStatus(`Stage 1/2 (Batch ${batchIdx}/${totalBatches}): ${st}`);
+                });
+                const arr = Array.isArray(res?.summaries) ? res.summaries : (Array.isArray(res) ? res : []);
+                if (arr.length) {
+                    usedGemini = true;
+                    const emailMap = new Map(batch.map(em => [em.uid, em]));
+                    arr.forEach(item => {
+                        if (!item || !item.uid || !emailMap.has(String(item.uid))) return;
+                        const orig = emailMap.get(String(item.uid));
+                        const cat = normalizeInboxCategory(item.category);
+                        const sig = ['high', 'medium', 'low'].includes(String(item.signal || '').toLowerCase())
+                            ? String(item.signal).toLowerCase()
+                            : (cat === 'noise' ? 'low' : 'medium');
+                        byUid.set(orig.uid, {
+                            uid: orig.uid,
+                            inbox: orig.inboxLabel || orig.account || 'Gmail',
+                            sender: cleanEmailSenderName(orig.from),
+                            subject: cleanEmailSubject(orig.subject),
+                            date: (orig.date || '').slice(0, 10),
+                            permalink: orig.permalink || '',
+                            topic: String(item.topic || INBOX_NEWS_DESKS[cat]?.label || 'Update').slice(0, 60),
+                            category: cat,
+                            signal: sig,
+                            summary: String(item.summary || '').trim() || extractEmailSummaryLocally(orig).summary,
+                            key_points: Array.isArray(item.key_points)
+                                ? item.key_points.map(k => String(k || '').trim()).filter(Boolean).slice(0, 3)
+                                : [],
+                            entities: Array.isArray(item.entities)
+                                ? item.entities.map(e => String(e || '').trim()).filter(Boolean).slice(0, 6)
+                                : [],
+                        });
+                    });
+                }
+            } catch (err) {
+                console.warn('[Portal Inbox Extract] Gemini batch fallback:', err);
+                if (/quota|429|rate.?limit|billing|api key|401|403/i.test(String(err?.message || ''))) {
+                    geminiUnavailable = true;
+                }
+            }
+
+            // Guarantee 100% coverage: fill any email not returned by Gemini via local extractor
+            batch.forEach(em => {
+                if (!byUid.has(em.uid)) {
+                    byUid.set(em.uid, extractEmailSummaryLocally(em));
+                }
+            });
+        }
+
+        const ordered = emails.map(em => byUid.get(em.uid) || extractEmailSummaryLocally(em));
+        return { summaries: ordered, usedGemini };
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 2 Fallback: Cluster & Synthesize News Stories Locally from Stage-1 Summaries
+    // -------------------------------------------------------------------------
+    function synthesizeNewsLocallyFromSummaries(allSummaries) {
+        const signalItems = allSummaries.filter(s => s.category !== 'noise' && s.signal !== 'low');
+        const working = signalItems.length ? signalItems : allSummaries;
+        const noiseFiltered = Math.max(0, allSummaries.length - working.length);
+
+        // Tokenize each summary + entities for semantic/thematic clustering
+        const enriched = working.map(s => ({
+            ...s,
+            tokens: new Set([
+                ...tokenizeInboxText(`${s.topic} ${s.summary} ${(s.key_points || []).join(' ')}`),
+                ...(s.entities || []).map(e => e.toLowerCase()),
+            ]),
+            entSet: new Set((s.entities || []).map(e => e.toLowerCase())),
+        }));
+
+        const clusters = [];
+        for (const item of enriched) {
+            let bestCluster = null;
+            let bestSim = 0;
+            for (const cl of clusters) {
+                if (cl.category !== item.category && item.category !== 'lead' && cl.category !== 'lead') continue;
+                let inter = 0;
+                item.tokens.forEach(t => { if (cl.tokens.has(t)) inter++; });
+                const union = cl.tokens.size + item.tokens.size - inter || 1;
+                let sim = inter / union;
+                // Boost if sharing a named entity in the same desk
+                let sharedEnt = false;
+                item.entSet.forEach(e => { if (cl.entSet.has(e)) sharedEnt = true; });
+                if (sharedEnt && cl.category === item.category) sim += 0.22;
+                if (sim >= 0.24 && sim > bestSim) {
+                    bestSim = sim;
+                    bestCluster = cl;
+                }
+            }
+            if (bestCluster) {
+                bestCluster.items.push(item);
+                item.tokens.forEach(t => bestCluster.tokens.add(t));
+                item.entSet.forEach(e => bestCluster.entSet.add(e));
+                if (item.signal === 'high') bestCluster.hasHigh = true;
+                if (item.category === 'lead') bestCluster.category = 'lead';
+            } else {
+                clusters.push({
+                    category: item.category === 'noise' ? 'operations' : item.category,
+                    items: [item],
+                    tokens: new Set(item.tokens),
+                    entSet: new Set(item.entSet),
+                    hasHigh: item.signal === 'high',
+                });
+            }
+        }
+
+        // Sort clusters: lead/high first, then multi-email clusters, then recency
+        clusters.sort((a, b) => {
+            const pa = (a.category === 'lead' ? 4 : 0) + (a.hasHigh ? 2 : 0) + Math.min(3, a.items.length);
+            const pb = (b.category === 'lead' ? 4 : 0) + (b.hasHigh ? 2 : 0) + Math.min(3, b.items.length);
+            if (pb !== pa) return pb - pa;
+            const da = a.items.map(x => x.date).sort().pop() || '';
+            const db = b.items.map(x => x.date).sort().pop() || '';
+            return db.localeCompare(da);
+        });
+
+        const stories = clusters.slice(0, 12).map((cl, idx) => {
+            const primary = cl.items[0];
+            const cat = INBOX_NEWS_DESKS[cl.category] ? cl.category : 'operations';
+            const topEnts = Array.from(new Set(cl.items.flatMap(x => x.entities || []))).slice(0, 3);
+            let headline = '';
+            if (cl.items.length > 1) {
+                const deskName = INBOX_NEWS_DESKS[cat]?.label || 'Inbox';
+                const theme = topEnts.length ? topEnts.slice(0, 2).join(' & ') : (primary.topic || deskName);
+                headline = `${theme}: ${cl.items.length} Connected Developments Across ${deskName}`;
+            } else {
+                // Build journalistic headline from extracted summary's first clause rather than raw subject
+                const firstClause = (primary.summary || '').split(/[.!?]/)[0].trim();
+                headline = (firstClause.length >= 25 && firstClause.length <= 110)
+                    ? firstClause
+                    : `${primary.topic}: ${primary.subject}`;
+            }
+
+            // Merge unique extracted summary sentences across cluster emails
+            const summaryParts = [];
+            const seenSent = new Set();
+            cl.items.forEach(it => {
+                const s = (it.summary || '').trim();
+                const key = s.toLowerCase().slice(0, 50);
+                if (s && !seenSent.has(key) && summaryParts.length < 3) {
+                    seenSent.add(key);
+                    summaryParts.push(s.replace(/[.!?]*$/, '.'));
+                }
+            });
+
+            const takeaways = [];
+            const seenTk = new Set();
+            cl.items.forEach(it => {
+                (it.key_points || []).forEach(kp => {
+                    const k = kp.toLowerCase().slice(0, 45);
+                    if (kp && !seenTk.has(k) && takeaways.length < 3) {
+                        seenTk.add(k);
+                        takeaways.push(kp);
+                    }
+                });
+            });
+
+            return {
+                headline,
+                category: cat,
+                priority: idx === 0 ? 'lead' : (cl.hasHigh || cl.items.length > 1 ? 'high' : 'normal'),
+                summary: summaryParts.join(' '),
+                takeaways,
+                source_uids: cl.items.map(it => it.uid),
+            };
+        });
+
+        const topTopics = stories.slice(0, 3).map(s => s.headline.split(':')[0].slice(0, 40));
+        const executive_brief = stories.length
+            ? `Synthesized ${stories.length} news stories from ${working.length} substantive emails (${noiseFiltered} low-signal alerts filtered). Top developments center on ${topTopics.join('; ')}.`
+            : 'No substantive news developments detected in the scanned inbox window.';
+
+        return { executive_brief, stories, noise_filtered_count: noiseFiltered };
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 2: Synthesize Curated News Stories from Stage-1 Email Summaries (Gemini + Fallback)
+    // -------------------------------------------------------------------------
+    async function synthesizeNewsFromSummaries(allSummaries, apiKey, onStatus) {
+        const signalSummaries = allSummaries.filter(s => s.category !== 'noise' && s.signal !== 'low');
+        const working = signalSummaries.length ? signalSummaries : allSummaries;
+        const noiseFiltered = Math.max(0, allSummaries.length - working.length);
+
+        if (!working.length) {
+            return {
+                synthesis: {
+                    executive_brief: 'No emails were returned in this time window.',
+                    stories: [],
+                    noise_filtered_count: 0,
+                },
+                usedGemini: false,
+            };
+        }
+
+        if (!apiKey || typeof callGeminiJson !== 'function') {
+            return {
+                synthesis: synthesizeNewsLocallyFromSummaries(allSummaries),
+                usedGemini: false,
+            };
+        }
+
+        if (onStatus) {
+            onStatus(`Stage 2/2: Synthesizing a unified news briefing from ${working.length} extracted email summaries...`);
+        }
+
+        const compactSummaries = working.map(s => ({
+            uid: s.uid,
+            inbox: s.inbox,
+            date: s.date,
+            topic: s.topic,
+            category: s.category,
+            signal: s.signal,
+            summary: s.summary,
+            key_points: s.key_points,
+            entities: s.entities,
+        }));
+
+        const synthPrompt = `You are the Chief News Editor for Dr. Islam Akef Ebeid's personal executive briefing.
+Below are extracted content summaries from ${working.length} substantive emails across his connected inboxes (${noiseFiltered} low-signal automated alerts have already been filtered out).
+
+YOUR MISSION — DO NOT LIST EMAILS!
+Instead, SYNTHESIZE these extracted email summaries into a clean, compelling, newspaper-style list of NEWS STORIES:
+1. MERGE related email summaries (e.g. multiple emails about the same university initiative, research paper, grant, project, organization, or news topic — even across different inboxes!) into ONE cohesive news story citing all contributing "source_uids".
+2. SPLIT rich multi-topic digests/newsletters into distinct news stories if they contain separate noteworthy developments.
+3. WRITE JOURNALISTIC NEWS HEADLINES stating WHAT HAPPENED / WHAT CHANGED / WHAT'S NEW (NEVER copy raw email subject lines like "Re: Weekly update" or "Newsletter #14" or start with "Email from...").
+4. Write each story's "summary" as 2-3 cohesive, readable news sentences synthesizing the facts from the underlying summary/summaries and why it matters.
+5. Include 2-3 crisp factual "takeaways" (specific dates, deadlines, figures, decisions, or next steps extracted from the emails).
+6. Produce 4 to 12 synthesized news stories (fewer if the inbox has only a few topics; never pad with filler).
+7. Mark the single most important/time-sensitive story as priority "lead", other important ones as "high", and the rest as "normal".
+8. Every story MUST cite 1 or more valid "source_uids" from the input summaries below.
+9. "category" MUST be one of: "lead", "academic", "industry", "opportunities", "operations".
+
+Return ONLY valid JSON:
+{
+  "executive_brief": "2-3 sentence editorial overview synthesizing the biggest news and themes across all connected inboxes right now.",
+  "stories": [
+    {
+      "headline": "Journalistic news headline describing what happened",
+      "category": "lead|academic|industry|opportunities|operations",
+      "priority": "lead|high|normal",
+      "summary": "2-3 cohesive news sentences synthesizing what happened across the source email(s) and why it matters.",
+      "takeaways": ["Specific fact, date, metric, or action 1", "Takeaway 2"],
+      "source_uids": ["uid1", "uid2"]
+    }
+  ]
+}
+
+EXTRACTED EMAIL SUMMARIES:
+${JSON.stringify(compactSummaries)}`;
+
+        try {
+            const parsed = await callGeminiJson(apiKey, synthPrompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', (st) => {
+                if (onStatus) onStatus(`Stage 2/2 (News Synthesis): ${st}`);
+            });
+            const rawStories = Array.isArray(parsed?.stories) ? parsed.stories : [];
+            const validUids = new Set(allSummaries.map(s => s.uid));
+            const cleanStories = rawStories
+                .filter(st => st && st.headline && st.summary)
+                .map((st, idx) => {
+                    const cat = normalizeInboxCategory(st.category);
+                    const safeCat = cat === 'noise' ? 'operations' : cat;
+                    const uids = Array.isArray(st.source_uids)
+                        ? Array.from(new Set(st.source_uids.map(String).filter(u => validUids.has(u))))
+                        : [];
+                    const prio = ['lead', 'high', 'normal'].includes(String(st.priority || '').toLowerCase())
+                        ? String(st.priority).toLowerCase()
+                        : (idx === 0 ? 'lead' : 'normal');
+                    return {
+                        headline: String(st.headline).trim(),
+                        category: safeCat,
+                        priority: prio,
+                        summary: String(st.summary).trim(),
+                        takeaways: Array.isArray(st.takeaways)
+                            ? st.takeaways.map(t => String(t || '').trim()).filter(Boolean).slice(0, 4)
+                            : [],
+                        source_uids: uids,
+                    };
+                });
+
+            if (cleanStories.length > 0) {
+                return {
+                    synthesis: {
+                        executive_brief: String(parsed.executive_brief || '').trim() || `Synthesized ${cleanStories.length} news stories from ${working.length} email summaries.`,
+                        stories: cleanStories,
+                        noise_filtered_count: noiseFiltered,
+                    },
+                    usedGemini: true,
+                };
+            }
+        } catch (err) {
+            console.warn('[Portal Inbox Synthesis] Gemini fallback:', err);
+        }
+
+        return {
+            synthesis: synthesizeNewsLocallyFromSummaries(allSummaries),
+            usedGemini: false,
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // UI Renderers: Synthesized News Stories + Stage-1 Audit Summaries View
+    // -------------------------------------------------------------------------
+    function formatShortInboxDate(rawDate) {
+        if (!rawDate) return '';
+        const dStr = String(rawDate).trim();
+        const d = /^\d{4}-\d{2}-\d{2}$/.test(dStr) ? new Date(dStr + 'T00:00:00') : new Date(dStr);
+        if (Number.isNaN(d.getTime())) return dStr.slice(0, 10);
+        return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+
+    function renderSourceEmailChips(sourceUids, summaryByUid) {
+        const sources = (sourceUids || []).map(u => summaryByUid.get(u)).filter(Boolean);
+        if (!sources.length) return '';
+        const chips = sources.map(src => {
+            const dt = formatShortInboxDate(src.date);
+            const label = `${src.sender.slice(0, 26)}${dt ? ` · ${dt}` : ''}`;
+            const title = `${src.inbox}: ${src.subject}`;
+            return src.permalink
+                ? `<a href="${escapeHtml(src.permalink)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(title)}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/50 text-[10px] text-slate-300 hover:text-sky-300 transition"><i class="fas fa-envelope-open-text text-[9px] text-slate-500"></i><span class="truncate max-w-[160px]">${escapeHtml(label)}</span><i class="fas fa-external-link-alt text-[8px] text-sky-400/80"></i></a>`
+                : `<span title="${escapeHtml(title)}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-[10px] text-slate-400">${escapeHtml(label)}</span>`;
+        }).join('');
         return `
-            <article class="bg-slate-950/75 border border-slate-800 hover:border-slate-700 rounded-xl p-3.5 space-y-1.5 transition">
-                <div class="flex items-start justify-between gap-2">
-                    <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${accentCls}">${escapeHtml(badgeLabel)}</span>
-                        ${item.sender ? `<span class="text-[11px] text-slate-400 truncate max-w-[220px]">${escapeHtml(item.sender)}</span>` : ''}
-                        ${dt ? `<span class="text-[10px] font-mono text-slate-500">&bull; ${escapeHtml(dt)}</span>` : ''}
+            <div class="pt-2 mt-1 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5">
+                <span class="text-[10px] font-mono uppercase tracking-wider text-slate-500 mr-0.5">From ${sources.length} ${sources.length === 1 ? 'email' : 'emails'}:</span>
+                ${chips}
+            </div>`;
+    }
+
+    function renderSynthesizedNewsStoryCard(story, summaryByUid, isHero = false) {
+        const desk = INBOX_NEWS_DESKS[story.category] || INBOX_NEWS_DESKS.operations;
+        const sources = (story.source_uids || []).map(u => summaryByUid.get(u)).filter(Boolean);
+        const inboxes = Array.from(new Set(sources.map(s => s.inbox).filter(Boolean)));
+        const dates = sources.map(s => s.date).filter(Boolean).sort();
+        const latestDate = dates.length ? formatShortInboxDate(dates[dates.length - 1]) : '';
+
+        const takeawaysHtml = Array.isArray(story.takeaways) && story.takeaways.length
+            ? `<ul class="space-y-1 pt-0.5">${story.takeaways.map(tk => `<li class="text-[11px] text-slate-300 flex items-start gap-1.5 leading-snug"><i class="fas fa-angle-right text-emerald-400 mt-0.5 text-[10px] flex-shrink-0"></i><span>${escapeHtml(tk)}</span></li>`).join('')}</ul>`
+            : '';
+
+        const synthBadge = sources.length > 1
+            ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-teal-500/15 text-teal-300 border border-teal-500/30"><i class="fas fa-layer-group mr-1 text-[9px]"></i>${sources.length} emails merged</span>`
+            : '';
+
+        const inboxTags = inboxes.length
+            ? inboxes.slice(0, 2).map(ib => `<span class="px-1.5 py-0.5 rounded text-[9px] font-mono bg-slate-800/90 text-slate-400 border border-slate-700/60">${escapeHtml(ib)}</span>`).join('')
+            : '';
+
+        if (isHero) {
+            return `
+                <article class="bg-gradient-to-br from-emerald-950/50 via-slate-950 to-slate-950 border border-emerald-500/40 rounded-xl p-4 space-y-2.5 shadow">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/40"><i class="fas fa-bolt mr-1"></i>Lead Inbox Story</span>
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${desk.badgeCls}">${escapeHtml(desk.label)}</span>
+                            ${synthBadge}
+                            ${inboxTags}
+                        </div>
+                        ${latestDate ? `<span class="text-[10px] font-mono text-slate-400">${escapeHtml(latestDate)}</span>` : ''}
                     </div>
-                    ${linkBtn}
+                    <h3 class="text-sm font-bold text-white leading-snug">${escapeHtml(story.headline)}</h3>
+                    <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(story.summary)}</p>
+                    ${takeawaysHtml}
+                    ${renderSourceEmailChips(story.source_uids, summaryByUid)}
+                </article>`;
+        }
+
+        return `
+            <article class="bg-slate-950/80 hover:bg-slate-950 border border-slate-800 hover:border-slate-700 rounded-xl p-3.5 flex flex-col justify-between gap-2 transition">
+                <div class="space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-1.5">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${desk.badgeCls}">${escapeHtml(desk.label)}</span>
+                            ${story.priority === 'high' ? `<span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase bg-amber-500/15 text-amber-300 border border-amber-500/30">High</span>` : ''}
+                            ${synthBadge}
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            ${inboxTags}
+                            ${latestDate ? `<span class="text-[10px] font-mono text-slate-500">${escapeHtml(latestDate)}</span>` : ''}
+                        </div>
+                    </div>
+                    <h4 class="text-xs sm:text-[13px] font-bold text-white leading-snug">${escapeHtml(story.headline)}</h4>
+                    <p class="text-[11px] text-slate-300 leading-relaxed">${escapeHtml(story.summary)}</p>
+                    ${takeawaysHtml}
                 </div>
-                <h4 class="text-xs font-bold text-white leading-snug">${escapeHtml(item.headline || '')}</h4>
-                <p class="text-[11px] text-slate-300 leading-relaxed">${escapeHtml(item.summary || '')}</p>
+                ${renderSourceEmailChips(story.source_uids, summaryByUid)}
+            </article>`;
+    }
+
+    function renderStage1EmailSummaryCard(sum) {
+        const isNoise = sum.category === 'noise' || sum.signal === 'low';
+        const sigBadge = isNoise
+            ? 'bg-slate-800 text-slate-400 border border-slate-700'
+            : (sum.signal === 'high'
+                ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30');
+        const sigLabel = isNoise ? 'Filtered Noise' : `${sum.signal.toUpperCase()} Signal`;
+        const dt = formatShortInboxDate(sum.date);
+        const kpHtml = Array.isArray(sum.key_points) && sum.key_points.length
+            ? `<ul class="space-y-0.5 pt-1">${sum.key_points.map(k => `<li class="text-[10px] text-slate-400 flex items-start gap-1.5"><span class="text-emerald-400">&bull;</span><span>${escapeHtml(k)}</span></li>`).join('')}</ul>`
+            : '';
+
+        return `
+            <article class="bg-slate-950/70 border ${isNoise ? 'border-slate-800/60 opacity-75' : 'border-slate-800'} rounded-xl p-3 space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                    <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span class="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${sigBadge}">${escapeHtml(sigLabel)}</span>
+                        <span class="px-1.5 py-0.5 rounded text-[9px] font-mono bg-slate-800 text-sky-300 border border-slate-700/70">${escapeHtml(sum.topic || 'Summary')}</span>
+                        <span class="text-[10px] font-mono text-slate-500">${escapeHtml(sum.inbox)}${dt ? ` &bull; ${escapeHtml(dt)}` : ''}</span>
+                    </div>
+                    ${sum.permalink ? `<a href="${escapeHtml(sum.permalink)}" target="_blank" rel="noopener noreferrer" class="text-[10px] font-semibold text-sky-400 hover:text-sky-300 flex items-center gap-1">Gmail <i class="fas fa-external-link-alt text-[8px]"></i></a>` : ''}
+                </div>
+                <div class="text-[11px] font-semibold text-slate-200 leading-snug">${escapeHtml(sum.summary)}</div>
+                ${kpHtml}
+                <div class="text-[10px] text-slate-500 truncate pt-0.5">Source: ${escapeHtml(sum.sender)} &mdash; <span class="italic">${escapeHtml(sum.subject)}</span></div>
             </article>`;
     }
 
@@ -8598,83 +9384,103 @@ function jsonOut(obj) {
         const filtersEl = document.getElementById('inbox-news-filters');
         const metaEl = document.getElementById('inbox-news-meta');
         const badgeEl = document.getElementById('inbox-news-badge');
-        if (!bodyEl || !bundle || !bundle.briefing) return;
+        if (!bodyEl || !bundle || !bundle.synthesis) return;
+
+        const synthesis = bundle.synthesis;
+        const stories = Array.isArray(synthesis.stories) ? synthesis.stories : [];
+        const summaries = Array.isArray(bundle.emailSummaries) ? bundle.emailSummaries : [];
+        const summaryByUid = new Map(summaries.map(s => [s.uid, s]));
+        const inboxCount = Array.isArray(bundle.inboxes) ? bundle.inboxes.length : 1;
 
         if (filtersEl) filtersEl.classList.remove('hidden');
         if (badgeEl) {
-            badgeEl.textContent = `${bundle.modeLabel || 'Gmail Bridge'} • ${bundle.unreadCount || 0} unread`;
+            badgeEl.textContent = `${stories.length} stories from ${bundle.totalEmails || summaries.length} emails • ${bundle.modeLabel || 'AI Synthesis'}`;
         }
         if (metaEl) {
             const ts = bundle.generatedAt ? new Date(bundle.generatedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : '';
-            metaEl.textContent = `${bundle.totalReturned || 0} threads (${bundle.days || 7}d) • Updated ${ts}`;
+            const noiseNote = synthesis.noise_filtered_count ? ` • ${synthesis.noise_filtered_count} noise filtered` : '';
+            metaEl.textContent = `${inboxCount} ${inboxCount === 1 ? 'inbox' : 'inboxes'}${noiseNote} • Updated ${ts}`;
         }
 
-        const br = bundle.briefing;
         const f = _inboxNewsFilter;
 
-        if (f === 'raw') {
-            const rawEmails = Array.isArray(bundle.emails) ? bundle.emails : [];
-            bodyEl.innerHTML = rawEmails.length
-                ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[380px] overflow-y-auto pr-1">` + rawEmails.map(em =>
-                    renderInboxNewsCard({
-                        headline: em.subject,
-                        sender: (em.from || '').replace(/<.*?>/g, '').replace(/"/g, '').trim(),
-                        summary: em.snippet,
-                        date: em.date,
-                        permalink: em.permalink,
-                    }, em.isUnread ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-slate-800 text-slate-300 border border-slate-700', em.isUnread ? 'UNREAD' : 'READ')
-                ).join('') + `</div>`
-                : `<div class="bg-slate-950/60 border border-slate-800 rounded-xl p-5 text-center text-xs text-slate-400">No recent inbox threads found in this window.</div>`;
+        // Stage-1 Audit View: inspect the extracted summary of every individual email
+        if (f === 'summaries') {
+            bodyEl.innerHTML = summaries.length
+                ? `<div class="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl px-3.5 py-2 flex items-center justify-between gap-2">
+                       <span><i class="fas fa-microscope text-sky-400 mr-1.5"></i><strong>Stage-1 Extracted Email Summaries:</strong> Distilled content extracted from every scanned email before Stage-2 news synthesis.</span>
+                       <span class="font-mono text-[10px] text-slate-500">${summaries.length} emails</span>
+                   </div>
+                   <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[440px] overflow-y-auto pr-1">${summaries.map(renderStage1EmailSummaryCard).join('')}</div>`
+                : `<div class="bg-slate-950/60 border border-slate-800 rounded-xl p-5 text-center text-xs text-slate-400">No extracted email summaries cached yet.</div>`;
             return;
         }
 
-        const sections = [];
-        if (f === 'all' || f === 'action') {
-            (br.action_items || []).forEach(it => sections.push(renderInboxNewsCard(it, 'bg-rose-500/15 text-rose-300 border border-rose-500/30', 'Action')));
-        }
-        if (f === 'all' || f === 'updates') {
-            (br.work_updates || []).forEach(it => sections.push(renderInboxNewsCard(it, 'bg-sky-500/15 text-sky-300 border border-sky-500/30', 'Work & Research')));
-        }
-        if (f === 'all' || f === 'opportunities') {
-            (br.opportunities || []).forEach(it => sections.push(renderInboxNewsCard(it, 'bg-amber-500/15 text-amber-300 border border-amber-500/30', 'Opportunity')));
-        }
-        if (f === 'all') {
-            (br.fyi_digest || []).forEach(it => sections.push(renderInboxNewsCard(it, 'bg-slate-800 text-slate-300 border border-slate-700', 'FYI')));
-        }
+        // Synthesized News View (default)
+        const filteredStories = f === 'all'
+            ? stories
+            : stories.filter(st => st.category === f || (f === 'lead' && st.priority === 'lead'));
 
-        const pulseBanner = br.executive_headline
-            ? `<div class="bg-gradient-to-r from-emerald-950/60 via-slate-950/80 to-sky-950/50 border border-emerald-500/25 rounded-xl px-4 py-3 text-xs text-slate-200 leading-relaxed flex items-start gap-2.5">
-                   <i class="fas fa-bolt text-emerald-400 mt-0.5 flex-shrink-0"></i>
-                   <div><span class="font-bold text-emerald-300 uppercase tracking-wider text-[10px] mr-1.5">Inbox Pulse</span>${escapeHtml(br.executive_headline)}</div>
+        const briefBanner = synthesis.executive_brief
+            ? `<div class="bg-gradient-to-r from-emerald-950/60 via-slate-950/85 to-sky-950/50 border border-emerald-500/25 rounded-xl px-4 py-3 text-xs text-slate-200 leading-relaxed flex items-start gap-2.5">
+                   <i class="fas fa-newspaper text-emerald-400 mt-0.5 flex-shrink-0"></i>
+                   <div><span class="font-bold text-emerald-300 uppercase tracking-wider text-[10px] mr-1.5">Inbox News Brief</span>${escapeHtml(synthesis.executive_brief)}</div>
                </div>`
             : '';
 
-        bodyEl.innerHTML = pulseBanner + (sections.length
-            ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[380px] overflow-y-auto pr-1">${sections.join('')}</div>`
-            : `<div class="bg-slate-950/60 border border-slate-800 rounded-xl p-5 text-center text-xs text-slate-400">No items in this category for the current inbox scan.</div>`);
+        if (!filteredStories.length) {
+            bodyEl.innerHTML = briefBanner + `<div class="bg-slate-950/60 border border-slate-800 rounded-xl p-5 text-center text-xs text-slate-400">No synthesized news stories in this desk for the current inbox scan.</div>`;
+            return;
+        }
+
+        let heroStory = null;
+        let gridStories = filteredStories;
+        if ((f === 'all' || f === 'lead') && filteredStories.length > 0) {
+            const leadIdx = filteredStories.findIndex(st => st.priority === 'lead');
+            const pickIdx = leadIdx >= 0 ? leadIdx : 0;
+            heroStory = filteredStories[pickIdx];
+            gridStories = filteredStories.filter((_, i) => i !== pickIdx);
+        }
+
+        const heroHtml = heroStory ? renderSynthesizedNewsStoryCard(heroStory, summaryByUid, true) : '';
+        const gridHtml = gridStories.length
+            ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[460px] overflow-y-auto pr-1">${gridStories.map(st => renderSynthesizedNewsStoryCard(st, summaryByUid, false)).join('')}</div>`
+            : '';
+
+        bodyEl.innerHTML = briefBanner + heroHtml + gridHtml;
     }
 
     window.copyInboxNewsMarkdown = async function () {
         try {
             const bundle = JSON.parse(localStorage.getItem(INBOX_NEWS_CACHE_KEY) || 'null');
-            if (!bundle || !bundle.briefing) {
-                showPortalToast('Scan your inbox first to generate a briefing.', 'warn');
+            if (!bundle || !bundle.synthesis) {
+                showPortalToast('Synthesize your inbox news first before copying.', 'warn');
                 return;
             }
-            const br = bundle.briefing;
-            const lines = [`# Inbox Internal News Briefing (${(bundle.generatedAt || '').slice(0, 10)})`, '', `> ${br.executive_headline || ''}`, ''];
-            const emit = (title, arr) => {
-                if (!arr || !arr.length) return;
-                lines.push(`## ${title}`);
-                arr.forEach(it => lines.push(`- **${it.headline}** (${it.sender || 'Inbox'}) — ${it.summary}${it.permalink ? ` ([Open](${it.permalink}))` : ''}`));
+            const syn = bundle.synthesis;
+            const summaryByUid = new Map((bundle.emailSummaries || []).map(s => [s.uid, s]));
+            const lines = [
+                `# Inbox News Briefing (${(bundle.generatedAt || '').slice(0, 10)})`,
+                '',
+                `> ${syn.executive_brief || ''}`,
+                '',
+            ];
+            (syn.stories || []).forEach((st, idx) => {
+                const desk = INBOX_NEWS_DESKS[st.category]?.label || st.category;
+                lines.push(`## ${idx + 1}. ${st.headline} [${desk}]`);
+                lines.push(st.summary || '');
+                if (Array.isArray(st.takeaways) && st.takeaways.length) {
+                    st.takeaways.forEach(tk => lines.push(`- ${tk}`));
+                }
+                const srcs = (st.source_uids || []).map(u => summaryByUid.get(u)).filter(Boolean);
+                if (srcs.length) {
+                    const srcLinks = srcs.map(s => s.permalink ? `[${s.sender} (${s.date})](${s.permalink})` : `${s.sender} (${s.date})`).join(', ');
+                    lines.push(`*Synthesized from ${srcs.length} email(s): ${srcLinks}*`);
+                }
                 lines.push('');
-            };
-            emit('Action Required', br.action_items);
-            emit('Work & Research Updates', br.work_updates);
-            emit('Opportunities & Events', br.opportunities);
-            emit('FYI Digest', br.fyi_digest);
+            });
             await navigator.clipboard.writeText(lines.join('\n'));
-            showPortalToast('Copied Inbox Internal News Markdown to clipboard!');
+            showPortalToast('Copied synthesized Inbox News Briefing (Markdown) to clipboard!');
         } catch (e) {
             showPortalToast('Could not copy briefing.', 'error');
         }
@@ -8682,11 +9488,12 @@ function jsonOut(obj) {
 
     window.refreshDashboardInboxNews = async function (forceRefresh = false) {
         if (_inboxNewsBusy) return;
-        const cfg = getInboxBridgeConfig();
-        if (!cfg.url || !cfg.token) {
+        const allBridges = getInboxBridges();
+        const enabledBridges = allBridges.filter(b => b.enabled !== false);
+        if (!enabledBridges.length) {
             if (forceRefresh) {
                 toggleInboxBridgeConfigDrawer(true);
-                showPortalToast('Configure your Gmail Apps Script Bridge URL & token first.', 'warn');
+                showPortalToast('Connect at least one Gmail Apps Script Bridge first.', 'warn');
             }
             return;
         }
@@ -8695,86 +9502,107 @@ function jsonOut(obj) {
         const btn = document.getElementById('inbox-news-refresh-btn');
         if (btn) {
             btn.disabled = true;
-            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Scanning...</span>';
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Synthesizing...</span>';
         }
-        setInboxNewsStatus('Fetching recent Gmail threads via read-only Apps Script bridge...');
+        setInboxNewsStatus(`Fetching emails from ${enabledBridges.length} connected ${enabledBridges.length === 1 ? 'inbox' : 'inboxes'}...`);
 
         try {
-            const sep = cfg.url.includes('?') ? '&' : '?';
-            const fetchUrl = `${cfg.url}${sep}token=${encodeURIComponent(cfg.token)}&days=${cfg.days}&limit=${cfg.limit}&unread=${cfg.unreadOnly}`;
-            const resp = await fetch(fetchUrl, { method: 'GET', cache: 'no-store' });
-            const data = await resp.json();
-            if (!data || !data.ok) {
-                throw new Error((data && data.error) || `Bridge returned HTTP ${resp.status}`);
+            // Fetch all enabled inbox bridges in parallel
+            const results = await Promise.allSettled(enabledBridges.map(async (b) => {
+                const sep = b.url.includes('?') ? '&' : '?';
+                const fetchUrl = `${b.url}${sep}token=${encodeURIComponent(b.token)}&days=${b.days}&limit=${b.limit}&unread=${b.unreadOnly}`;
+                const resp = await fetch(fetchUrl, { method: 'GET', cache: 'no-store' });
+                const data = await resp.json();
+                if (!data || !data.ok) {
+                    throw new Error(`${b.label}: ${(data && data.error) || `HTTP ${resp.status}`}`);
+                }
+                return { bridge: b, data };
+            }));
+
+            const emails = [];
+            const connectedInboxes = [];
+            const fetchErrors = [];
+            let unreadTotal = 0;
+            let bridgesUpdated = false;
+
+            results.forEach((res, idx) => {
+                if (res.status === 'fulfilled') {
+                    const { bridge, data } = res.value;
+                    const acct = data.account || bridge.label;
+                    if (data.account && data.account !== bridge.account) {
+                        bridge.account = data.account;
+                        bridgesUpdated = true;
+                    }
+                    const inboxTag = bridge.label || acct;
+                    connectedInboxes.push({ id: bridge.id, label: inboxTag, account: acct });
+                    const list = Array.isArray(data.emails) ? data.emails : [];
+                    unreadTotal += Number(data.unreadCount || list.filter(e => e.isUnread).length);
+                    list.forEach((em, eIdx) => {
+                        emails.push({
+                            ...em,
+                            uid: `${bridge.id}::${em.threadId || em.id || eIdx}`,
+                            inboxLabel: inboxTag,
+                            account: acct,
+                        });
+                    });
+                } else {
+                    fetchErrors.push(res.reason?.message || `${enabledBridges[idx]?.label || 'Inbox'} failed`);
+                }
+            });
+
+            if (bridgesUpdated) {
+                saveInboxBridges(allBridges);
+                renderInboxBridgesList();
             }
 
-            const emails = Array.isArray(data.emails) ? data.emails : [];
-            let briefing = null;
-            let modeLabel = 'Local Digest';
+            if (!connectedInboxes.length) {
+                throw new Error(fetchErrors.join(' | ') || 'Could not reach any connected Gmail bridge.');
+            }
+
+            // Sort newest first across all inboxes
+            emails.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
             const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
 
-            if (apiKey && emails.length > 0 && typeof callGeminiJson === 'function') {
-                setInboxNewsStatus(`Fetched ${emails.length} threads — synthesizing Internal News Briefing with Gemini...`);
-                const compactThreads = emails.slice(0, 30).map((em, idx) => ({
-                    idx,
-                    subject: em.subject,
-                    from: (em.from || '').slice(0, 80),
-                    date: (em.date || '').slice(0, 10),
-                    unread: Boolean(em.isUnread),
-                    excerpt: (em.bodyExcerpt || em.snippet || '').slice(0, 380),
-                    permalink: em.permalink || '',
-                }));
-                const prompt = `You are Dr. Islam Akef Ebeid's Chief of Staff. Distill the following recent Gmail inbox threads into a crisp executive "Internal News Briefing".
-Group them cleanly into:
-- executive_headline: 1-2 sentence synthesis of the most important internal developments across the inbox right now.
-- action_items: emails requiring a reply, decision, approval, or upcoming deadline (max 6).
-- work_updates: university (TWU), lab/research, students, grants, manuscripts, or engineering/company updates (max 6).
-- opportunities: invitations, speaking requests, CFPs, meetings, collaborations, or events (max 6).
-- fyi_digest: notable informational items worth knowing without immediate action (max 6).
+            // STAGE 1: Extract a concrete content summary from EVERY email
+            const stage1 = await extractAllEmailSummaries(emails, apiKey, setInboxNewsStatus);
 
-Each item MUST have: { "headline": string, "sender": string, "summary": string (1-2 crisp sentences), "date": "YYYY-MM-DD", "permalink": string (preserve exact permalink from input) }.
-Return ONLY valid JSON matching: { "executive_headline": string, "action_items": [], "work_updates": [], "opportunities": [], "fyi_digest": [] }.
+            // STAGE 2: Synthesize a curated list of News Stories from the Stage-1 summaries
+            const stage2 = await synthesizeNewsFromSummaries(stage1.summaries, apiKey, setInboxNewsStatus);
 
-INBOX THREADS:
-${JSON.stringify(compactThreads)}`;
-                try {
-                    const parsed = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-2.5-flash', (st) => setInboxNewsStatus(st));
-                    if (parsed && typeof parsed === 'object' && (parsed.executive_headline || Array.isArray(parsed.action_items))) {
-                        briefing = parsed;
-                        modeLabel = `Gemini (${_stickyWorkingFlashModel || 'Flash'})`;
-                    }
-                } catch (gemErr) {
-                    console.warn('[Portal Inbox News] Gemini fallback:', gemErr);
-                }
-            }
-
-            if (!briefing) {
-                briefing = buildLocalInboxInternalNewsFallback(emails);
-                modeLabel = apiKey ? 'Local Digest (Gemini Fallback)' : 'Local Digest';
-            }
+            const modeLabel = (stage1.usedGemini || stage2.usedGemini)
+                ? `Gemini (${_stickyWorkingFlashModel || 'Flash'})`
+                : (apiKey ? 'Local Synthesis (Quota Fallback)' : 'Local Synthesis');
 
             const bundle = {
+                version: 2,
                 generatedAt: new Date().toISOString(),
-                account: data.account || 'Gmail Inbox',
-                days: cfg.days,
-                totalReturned: emails.length,
-                unreadCount: data.unreadCount || emails.filter(e => e.isUnread).length,
+                inboxes: connectedInboxes,
+                totalEmails: emails.length,
+                unreadCount: unreadTotal,
                 modeLabel,
-                briefing,
-                emails,
+                emailSummaries: stage1.summaries,
+                synthesis: stage2.synthesis,
             };
             try { localStorage.setItem(INBOX_NEWS_CACHE_KEY, JSON.stringify(bundle)); } catch (e) { }
             renderDashboardInboxNews(bundle);
-            setInboxNewsStatus('');
-            showPortalToast(`Inbox Internal News updated (${emails.length} threads via ${modeLabel})`);
+
+            if (fetchErrors.length) {
+                setInboxNewsStatus(`Partial scan notice — ${fetchErrors.join(' | ')}`);
+            } else if (!stage2.usedGemini && apiKey) {
+                setInboxNewsStatus('Gemini quota reached — synthesized news stories locally from extracted email body summaries. Click Synthesize News again once quota resets.');
+            } else {
+                setInboxNewsStatus('');
+            }
+            showPortalToast(`Synthesized ${stage2.synthesis.stories.length} news stories from ${emails.length} emails (${modeLabel})`);
         } catch (err) {
-            setInboxNewsStatus(`Inbox Bridge error: ${err.message}`);
-            showPortalToast(`Inbox scan failed: ${err.message}`, 'error');
+            setInboxNewsStatus(`Inbox Synthesis error: ${err.message}`);
+            showPortalToast(`Inbox news synthesis failed: ${err.message}`, 'error');
         } finally {
             _inboxNewsBusy = false;
             if (btn) {
                 btn.disabled = false;
-                btn.innerHTML = '<i class="fas fa-sync-alt"></i> <span>Scan Inbox</span>';
+                btn.innerHTML = '<i class="fas fa-sync-alt"></i> <span>Synthesize News</span>';
             }
         }
     };
@@ -8783,12 +9611,21 @@ ${JSON.stringify(compactThreads)}`;
         // 1. Weather, Forecast & Location
         detectDashboardWeatherLocation(false);
 
-        // 2. Gmail Inbox Internal News Briefing
+        // 2. Multi-Inbox News Synthesis (2-Stage Email Extraction -> Synthesized News)
         hydrateInboxBridgeForm();
         try {
             const cachedInbox = JSON.parse(localStorage.getItem(INBOX_NEWS_CACHE_KEY) || 'null');
-            if (cachedInbox && cachedInbox.briefing) {
+            if (cachedInbox && cachedInbox.synthesis) {
                 renderDashboardInboxNews(cachedInbox);
+            } else if (getInboxBridges().some(b => b.enabled !== false)) {
+                const bodyEl = document.getElementById('dashboard-inbox-news-body');
+                if (bodyEl) {
+                    bodyEl.innerHTML = `
+                        <div class="bg-slate-950/60 border border-slate-800/80 rounded-xl p-5 text-center space-y-2.5">
+                            <p class="text-xs text-slate-300">Your Gmail inbox bridge is connected. Click <strong>Synthesize News</strong> to extract summaries from every email and generate your synthesized news briefing.</p>
+                            <button type="button" onclick="refreshDashboardInboxNews(true)" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Synthesize Inbox News Now</button>
+                        </div>`;
+                }
             }
         } catch (e) { }
 
