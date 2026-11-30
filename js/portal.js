@@ -6556,8 +6556,10 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
         }
     }
 
-    async function callGeminiJson(apiKey, promptText, model = 'gemini-3.8-flash', onStatus = null) {
+    async function callGeminiJson(apiKey, promptText, model = 'gemini-3.8-flash', onStatus = null, opts = null) {
         const candidates = await discoverGeminiFlashModels(apiKey, model);
+        const timeoutMs = (opts && Number(opts.timeoutMs)) || 26000;
+        const maxOutputTokens = (opts && Number(opts.maxOutputTokens)) || 8192;
         let lastErr = null;
         for (let mIdx = 0; mIdx < candidates.length; mIdx++) {
             const mdl = candidates[mIdx];
@@ -6566,9 +6568,9 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
             let useThinkingCfg = true;
             for (let attempt = 1; attempt <= maxAttempts; attempt++) {
                 const ctrl = new AbortController();
-                const timer = setTimeout(() => ctrl.abort(new Error(`Gemini ${mdl} timed out after 22s`)), 22000);
+                const timer = setTimeout(() => ctrl.abort(new Error(`Gemini ${mdl} timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
                 try {
-                    const genCfg = { responseMimeType: 'application/json', maxOutputTokens: 8192 };
+                    const genCfg = { responseMimeType: 'application/json', maxOutputTokens };
                     if (useThinkingCfg) {
                         if (/^gemini-[34]/i.test(mdl)) {
                             genCfg.thinkingConfig = { thinkingLevel: 'low' };
@@ -8390,12 +8392,13 @@ Return ONLY a JSON object:
     };
 
     const GMAIL_BRIDGE_APPS_SCRIPT_TEMPLATE = `const BRIDGE_SECRET = 'CHANGE_ME_TO_A_STRONG_SECRET_TOKEN';
+const BRIDGE_VERSION = 2;
 
 function cleanPlainEmailBody_(raw) {
   var text = String(raw || '')
     .replace(/\\r/g, '')
-    .replace(/[\\u200B-\\u200F\\uFEFF\\u034F]/g, '')
-    .replace(/https?:\\/\\/\\S{60,}/g, '[link]')
+    .replace(/[\\u200B-\\u200F\\uFEFF\\u034F\\u00AD]/g, '')
+    .replace(/https?:\\/\\/\\S{50,}/g, '[link]')
     .replace(/[ \\t]+/g, ' ')
     .replace(/\\n{3,}/g, '\\n\\n')
     .trim();
@@ -8405,7 +8408,8 @@ function cleanPlainEmailBody_(raw) {
     /\\n_{10,}\\n/,
     /\\nUnsubscribe\\b/i,
     /\\nTo unsubscribe\\b/i,
-    /\\nManage (?:your )?(?:email )?preferences\\b/i
+    /\\nManage (?:your )?(?:email )?preferences\\b/i,
+    /\\nYou are receiving this email because\\b/i
   ];
   for (var i = 0; i < cutMarkers.length; i++) {
     var m = text.search(cutMarkers[i]);
@@ -8418,67 +8422,94 @@ function cleanPlainEmailBody_(raw) {
 }
 
 function doGet(e) {
+  var startMs = Date.now();
   try {
-    const params = (e && e.parameter) || {};
-    const token = String(params.token || '').trim();
-    const expected = PropertiesService.getScriptProperties().getProperty('BRIDGE_SECRET') || BRIDGE_SECRET;
+    var params = (e && e.parameter) || {};
+    var token = String(params.token || '').trim();
+    var expected = PropertiesService.getScriptProperties().getProperty('BRIDGE_SECRET') || BRIDGE_SECRET;
     if (!expected || expected === 'CHANGE_ME_TO_A_STRONG_SECRET_TOKEN') {
-      return jsonOut({ ok: false, error: 'Set BRIDGE_SECRET in your Google Apps Script before deploying.' });
+      return jsonOut({ ok: false, bridgeVersion: BRIDGE_VERSION, error: 'Set BRIDGE_SECRET in your Google Apps Script before deploying.' });
     }
     if (!token || token !== expected) {
-      return jsonOut({ ok: false, error: 'Unauthorized: invalid bridge token.' });
+      return jsonOut({ ok: false, bridgeVersion: BRIDGE_VERSION, error: 'Unauthorized: invalid bridge token.' });
     }
-    const days = Math.max(1, Math.min(30, parseInt(params.days || '7', 10) || 7));
-    const limit = Math.max(1, Math.min(50, parseInt(params.limit || '25', 10) || 25));
-    const unreadOnly = String(params.unread || 'false').toLowerCase() === 'true';
-    const queryParts = ['in:inbox', 'newer_than:' + days + 'd', '-category:promotions', '-category:social'];
-    if (unreadOnly) queryParts.push('is:unread');
-    const threads = GmailApp.search(queryParts.join(' '), 0, limit);
-    const items = [];
-    let unreadCount = 0;
-    for (let i = 0; i < threads.length; i++) {
-      const th = threads[i];
-      const msgs = th.getMessages();
-      if (!msgs || !msgs.length) continue;
-      const first = msgs[0];
-      const latest = msgs[msgs.length - 1];
-      const isUnread = th.isUnread();
-      if (isUnread) unreadCount++;
-      const latestClean = cleanPlainEmailBody_(latest.getPlainBody());
-      let combinedBody = latestClean;
-      if (msgs.length > 1) {
-        const firstClean = cleanPlainEmailBody_(first.getPlainBody());
-        if (firstClean && latestClean.length < 700) {
-          combinedBody = '[Thread Start] ' + firstClean.slice(0, 900) + '\\n\\n[Latest Reply] ' + latestClean.slice(0, 1400);
-        }
+    var rawDays = parseInt(params.days, 10);
+    var days = isNaN(rawDays) ? 30 : Math.max(0, Math.min(365, rawDays));
+    var limit = Math.max(1, Math.min(200, parseInt(params.limit || '60', 10) || 60));
+    var unreadOnly = String(params.unread || 'false').toLowerCase() === 'true';
+    var primaryOnly = String(params.primaryOnly || 'false').toLowerCase() === 'true';
+
+    var threads = [];
+    var query = 'in:inbox';
+    if (days === 0 && !unreadOnly && !primaryOnly) {
+      threads = GmailApp.getInboxThreads(0, limit);
+      query = 'in:inbox (all tabs, no date cutoff)';
+    } else {
+      var queryParts = ['in:inbox'];
+      if (days > 0) queryParts.push('newer_than:' + days + 'd');
+      if (unreadOnly) queryParts.push('is:unread');
+      if (primaryOnly) queryParts.push('category:primary');
+      query = queryParts.join(' ');
+      threads = GmailApp.search(query, 0, limit);
+    }
+
+    var items = [];
+    var unreadCount = 0;
+    var truncatedByTime = false;
+    for (var i = 0; i < threads.length; i++) {
+      if (i > 0 && (Date.now() - startMs) > 24000) {
+        truncatedByTime = true;
+        break;
       }
-      const threadId = th.getId();
-      items.push({
-        id: latest.getId(),
-        threadId: threadId,
-        subject: th.getFirstMessageSubject() || '(No Subject)',
-        from: latest.getFrom() || '',
-        date: latest.getDate() ? latest.getDate().toISOString() : '',
-        isUnread: isUnread,
-        isStarred: th.hasStarredMessages(),
-        messageCount: msgs.length,
-        labels: th.getLabels().map(function (lb) { return lb.getName(); }),
-        snippet: latestClean.slice(0, 260).replace(/\\s+/g, ' ').trim(),
-        bodyExcerpt: combinedBody.slice(0, 2400),
-        permalink: 'https://mail.google.com/mail/u/0/#inbox/' + threadId
-      });
+      try {
+        var th = threads[i];
+        var msgs = th.getMessages();
+        if (!msgs || !msgs.length) continue;
+        var latest = msgs[msgs.length - 1];
+        var isUnread = th.isUnread();
+        if (isUnread) unreadCount++;
+        var latestClean = cleanPlainEmailBody_(latest.getPlainBody());
+        var combinedBody = latestClean;
+        if (msgs.length > 1 && latestClean.length < 300) {
+          var firstClean = cleanPlainEmailBody_(msgs[0].getPlainBody());
+          if (firstClean) {
+            combinedBody = '[Thread Start] ' + firstClean.slice(0, 800) + '\\n\\n[Latest Reply] ' + latestClean.slice(0, 1200);
+          }
+        }
+        var threadId = th.getId();
+        items.push({
+          id: latest.getId(),
+          threadId: threadId,
+          subject: th.getFirstMessageSubject() || '(No Subject)',
+          from: latest.getFrom() || '',
+          date: latest.getDate() ? latest.getDate().toISOString() : '',
+          isUnread: isUnread,
+          isStarred: th.hasStarredMessages(),
+          messageCount: msgs.length,
+          labels: th.getLabels().map(function (lb) { return lb.getName(); }),
+          snippet: latestClean.slice(0, 260).replace(/\\s+/g, ' ').trim(),
+          bodyExcerpt: combinedBody.slice(0, 2200),
+          permalink: 'https://mail.google.com/mail/u/0/#inbox/' + threadId
+        });
+      } catch (threadErr) {}
     }
     return jsonOut({
       ok: true,
+      bridgeVersion: BRIDGE_VERSION,
       account: Session.getActiveUser().getEmail() || 'Gmail Inbox',
       fetchedAt: new Date().toISOString(),
+      query: query,
       days: days,
+      limit: limit,
+      primaryOnly: primaryOnly,
+      truncatedByTime: truncatedByTime,
+      totalMatched: threads.length,
       totalReturned: items.length,
       unreadCount: unreadCount,
       emails: items
     });
   } catch (err) {
-    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+    return jsonOut({ ok: false, bridgeVersion: BRIDGE_VERSION, error: String(err && err.message ? err.message : err) });
   }
 }
 
@@ -8486,25 +8517,56 @@ function jsonOut(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }`;
 
+    function normalizeInboxDays(raw) {
+        const n = parseInt(raw, 10);
+        if (Number.isNaN(n)) return 30;
+        return Math.max(0, Math.min(365, n));
+    }
+
+    function normalizeInboxLimit(raw) {
+        const n = parseInt(raw, 10);
+        if (Number.isNaN(n)) return 60;
+        return Math.max(5, Math.min(200, n));
+    }
+
     function getInboxBridges() {
         try {
             const raw = JSON.parse(localStorage.getItem(INBOX_BRIDGES_KEY) || 'null');
             if (Array.isArray(raw) && raw.length > 0) {
-                return raw.filter(b => b && b.url && b.token).map((b, i) => ({
-                    id: b.id || `inbox-${i + 1}`,
-                    label: (b.label || b.account || `Inbox ${i + 1}`).trim(),
-                    url: String(b.url || '').trim(),
-                    token: String(b.token || '').trim(),
-                    days: Math.max(1, Math.min(30, parseInt(b.days || '7', 10) || 7)),
-                    limit: Math.max(5, Math.min(50, parseInt(b.limit || '25', 10) || 25)),
-                    unreadOnly: Boolean(b.unreadOnly),
-                    enabled: b.enabled !== false,
-                    account: b.account || '',
-                }));
+                const widenedFlag = 'portal_gmail_bridges_widened_v2';
+                const shouldWidenLegacyDefault = !localStorage.getItem(widenedFlag);
+                let didWiden = false;
+                const mapped = raw.filter(b => b && b.url && b.token).map((b, i) => {
+                    let days = normalizeInboxDays(b.days);
+                    let limit = normalizeInboxLimit(b.limit);
+                    if (shouldWidenLegacyDefault && days === 7 && limit === 25) {
+                        days = 30;
+                        limit = 60;
+                        didWiden = true;
+                    }
+                    return {
+                        id: b.id || `inbox-${i + 1}`,
+                        label: (b.label || b.account || `Inbox ${i + 1}`).trim(),
+                        url: String(b.url || '').trim(),
+                        token: String(b.token || '').trim(),
+                        days,
+                        limit,
+                        unreadOnly: Boolean(b.unreadOnly),
+                        primaryOnly: Boolean(b.primaryOnly),
+                        enabled: b.enabled !== false,
+                        account: b.account || '',
+                        bridgeVersion: Number(b.bridgeVersion || 0) || 0,
+                    };
+                });
+                if (shouldWidenLegacyDefault) {
+                    try { localStorage.setItem(widenedFlag, '1'); } catch (e) { }
+                    if (didWiden) saveInboxBridges(mapped);
+                }
+                return mapped;
             }
         } catch (e) { }
 
-        // Seamless one-time migration from legacy single-inbox v1 config
+        // Seamless one-time migration from legacy single-inbox v1 config (widen to 30d / 60 emails / all tabs)
         const legacyUrl = (localStorage.getItem(INBOX_BRIDGE_URL_KEY) || '').trim();
         const legacyTok = (localStorage.getItem(INBOX_BRIDGE_TOKEN_KEY) || '').trim();
         if (legacyUrl && legacyTok) {
@@ -8513,11 +8575,13 @@ function jsonOut(obj) {
                 label: 'Primary Gmail',
                 url: legacyUrl,
                 token: legacyTok,
-                days: parseInt(localStorage.getItem(INBOX_BRIDGE_DAYS_KEY) || '7', 10) || 7,
-                limit: parseInt(localStorage.getItem(INBOX_BRIDGE_LIMIT_KEY) || '25', 10) || 25,
-                unreadOnly: localStorage.getItem(INBOX_BRIDGE_UNREAD_KEY) === 'true',
+                days: 30,
+                limit: 60,
+                unreadOnly: false,
+                primaryOnly: false,
                 enabled: true,
                 account: '',
+                bridgeVersion: 0,
             }];
             saveInboxBridges(migrated);
             return migrated;
@@ -8532,8 +8596,8 @@ function jsonOut(obj) {
         if (clean.length > 0) {
             localStorage.setItem(INBOX_BRIDGE_URL_KEY, clean[0].url);
             localStorage.setItem(INBOX_BRIDGE_TOKEN_KEY, clean[0].token);
-            localStorage.setItem(INBOX_BRIDGE_DAYS_KEY, String(clean[0].days || 7));
-            localStorage.setItem(INBOX_BRIDGE_LIMIT_KEY, String(clean[0].limit || 25));
+            localStorage.setItem(INBOX_BRIDGE_DAYS_KEY, String(clean[0].days));
+            localStorage.setItem(INBOX_BRIDGE_LIMIT_KEY, String(clean[0].limit));
             localStorage.setItem(INBOX_BRIDGE_UNREAD_KEY, String(Boolean(clean[0].unreadOnly)));
         } else {
             localStorage.removeItem(INBOX_BRIDGE_URL_KEY);
@@ -8560,23 +8624,56 @@ function jsonOut(obj) {
             listEl.innerHTML = `<div class="text-[11px] text-slate-500 italic bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2">No inboxes connected yet. Add your first Gmail Apps Script bridge below.</div>`;
             return;
         }
-        listEl.innerHTML = bridges.map(b => `
-            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-2">
-                <div class="flex items-center gap-2.5 min-w-0">
-                    <input type="checkbox" ${b.enabled !== false ? 'checked' : ''} onchange="toggleInboxBridgeEnabled('${escapeHtml(b.id)}')" class="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500 cursor-pointer" title="Include this inbox in news synthesis" />
-                    <div class="min-w-0">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            <span class="text-xs font-bold text-white truncate">${escapeHtml(b.label)}</span>
-                            ${b.account && b.account !== b.label ? `<span class="text-[10px] font-mono text-emerald-300/90 truncate">${escapeHtml(b.account)}</span>` : ''}
-                        </div>
-                        <div class="text-[10px] font-mono text-slate-400 truncate max-w-[340px]">${b.days}d lookback &bull; max ${b.limit} emails${b.unreadOnly ? ' &bull; unread only' : ''}</div>
+        const dayOpts = [
+            { v: 7, l: '7 days' },
+            { v: 14, l: '14 days' },
+            { v: 30, l: '30 days' },
+            { v: 90, l: '90 days' },
+            { v: 0, l: 'All Inbox' },
+        ];
+        const limOpts = [25, 60, 100, 150, 200];
+
+        listEl.innerHTML = bridges.map(b => {
+            const verBadge = b.bridgeVersion >= 2
+                ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">v${b.bridgeVersion}</span>`
+                : (b.account ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/35" title="Older v1 Apps Script excludes Promotions/Social and caps at 50 emails">v1 (update recommended)</span>` : '');
+            return `
+            <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-3 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <input type="checkbox" ${b.enabled !== false ? 'checked' : ''} onchange="toggleInboxBridgeEnabled('${escapeHtml(b.id)}')" class="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500 cursor-pointer" title="Include this inbox in news synthesis" />
+                        <span class="text-xs font-bold text-white truncate">${escapeHtml(b.label)}</span>
+                        ${b.account && b.account !== b.label ? `<span class="text-[10px] font-mono text-emerald-300/90 truncate">${escapeHtml(b.account)}</span>` : ''}
+                        ${verBadge}
                     </div>
+                    <button type="button" onclick="removeInboxBridge('${escapeHtml(b.id)}')" class="px-2 py-1 rounded-md bg-slate-800 hover:bg-rose-600/80 text-slate-300 hover:text-white text-[10px] font-semibold transition" title="Remove this inbox bridge">
+                        <i class="fas fa-trash-alt"></i>
+                    </button>
                 </div>
-                <button type="button" onclick="removeInboxBridge('${escapeHtml(b.id)}')" class="px-2 py-1 rounded-md bg-slate-800 hover:bg-rose-600/80 text-slate-300 hover:text-white text-[10px] font-semibold transition" title="Remove this inbox bridge">
-                    <i class="fas fa-trash-alt"></i>
-                </button>
-            </div>
-        `).join('');
+                <div class="flex flex-wrap items-center gap-2.5 text-[11px] pl-5">
+                    <label class="flex items-center gap-1.5 text-slate-400">
+                        <span>Window:</span>
+                        <select onchange="updateInboxBridgeField('${escapeHtml(b.id)}', 'days', this.value)" class="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[11px] text-slate-200 outline-none">
+                            ${dayOpts.map(o => `<option value="${o.v}" ${Number(b.days) === o.v ? 'selected' : ''}>${o.l}</option>`).join('')}
+                        </select>
+                    </label>
+                    <label class="flex items-center gap-1.5 text-slate-400">
+                        <span>Max:</span>
+                        <select onchange="updateInboxBridgeField('${escapeHtml(b.id)}', 'limit', this.value)" class="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[11px] text-slate-200 outline-none">
+                            ${limOpts.map(v => `<option value="${v}" ${Number(b.limit) === v ? 'selected' : ''}>${v} emails</option>`).join('')}
+                        </select>
+                    </label>
+                    <label class="flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+                        <input type="checkbox" ${b.unreadOnly ? 'checked' : ''} onchange="updateInboxBridgeField('${escapeHtml(b.id)}', 'unreadOnly', this.checked)" class="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500" />
+                        Unread only
+                    </label>
+                    <label class="flex items-center gap-1.5 text-slate-300 cursor-pointer select-none" title="Leave unchecked to include newsletters, digests, Promotions & Social tabs">
+                        <input type="checkbox" ${b.primaryOnly ? 'checked' : ''} onchange="updateInboxBridgeField('${escapeHtml(b.id)}', 'primaryOnly', this.checked)" class="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500" />
+                        Primary only
+                    </label>
+                </div>
+            </div>`;
+        }).join('');
     }
 
     function hydrateInboxBridgeForm() {
@@ -8610,6 +8707,40 @@ function jsonOut(obj) {
         renderInboxBridgesList();
     };
 
+    window.updateInboxBridgeField = function (bridgeId, field, value) {
+        const bridges = getInboxBridges().map(b => {
+            if (b.id !== bridgeId) return b;
+            if (field === 'days') return { ...b, days: normalizeInboxDays(value) };
+            if (field === 'limit') return { ...b, limit: normalizeInboxLimit(value) };
+            if (field === 'unreadOnly') return { ...b, unreadOnly: Boolean(value) };
+            if (field === 'primaryOnly') return { ...b, primaryOnly: Boolean(value) };
+            return b;
+        });
+        saveInboxBridges(bridges);
+        showPortalToast('Inbox scan settings saved — click Synthesize News to refresh.', 'info');
+    };
+
+    window.applyDeepScanPresetToInboxes = async function () {
+        const bridges = getInboxBridges();
+        if (!bridges.length) {
+            showPortalToast('Connect at least one inbox bridge first.', 'warn');
+            return;
+        }
+        const updated = bridges.map(b => ({
+            ...b,
+            days: 0,
+            limit: 100,
+            unreadOnly: false,
+            primaryOnly: false,
+            enabled: true,
+        }));
+        saveInboxBridges(updated);
+        renderInboxBridgesList();
+        toggleInboxBridgeConfigDrawer(false);
+        showPortalToast('Set all inboxes to Deep Scan (All Inbox, 100 emails, all tabs) — synthesizing...');
+        await refreshDashboardInboxNews(true);
+    };
+
     window.removeInboxBridge = function (bridgeId) {
         const bridges = getInboxBridges().filter(b => b.id !== bridgeId);
         saveInboxBridges(bridges);
@@ -8620,7 +8751,7 @@ function jsonOut(obj) {
     window.copyGmailAppsScriptCode = async function () {
         try {
             await navigator.clipboard.writeText(GMAIL_BRIDGE_APPS_SCRIPT_TEMPLATE);
-            showPortalToast('Copied upgraded Gmail Apps Script bridge code to clipboard!');
+            showPortalToast('Copied v2 Gmail Apps Script (All Tabs + up to 200 emails) to clipboard!');
         } catch (e) {
             showPortalToast('See scripts/gmail_inbox_bridge.gs in your repo.', 'warn');
         }
@@ -8633,9 +8764,10 @@ function jsonOut(obj) {
         const tokInput = document.getElementById('inbox-bridge-token-input');
         const url = (urlInput?.value || '').trim();
         const token = (tokInput?.value || '').trim();
-        const days = parseInt(document.getElementById('inbox-bridge-days-select')?.value || '7', 10) || 7;
-        const limit = parseInt(document.getElementById('inbox-bridge-limit-select')?.value || '25', 10) || 25;
+        const days = normalizeInboxDays(document.getElementById('inbox-bridge-days-select')?.value);
+        const limit = normalizeInboxLimit(document.getElementById('inbox-bridge-limit-select')?.value);
         const unreadOnly = Boolean(document.getElementById('inbox-bridge-unread-check')?.checked);
+        const primaryOnly = Boolean(document.getElementById('inbox-bridge-primary-check')?.checked);
         if (!url || !token) {
             showPortalToast('Enter both the Apps Script Web App URL and secret token.', 'error');
             return;
@@ -8652,6 +8784,7 @@ function jsonOut(obj) {
                 days,
                 limit,
                 unreadOnly,
+                primaryOnly,
                 enabled: true,
             };
         } else {
@@ -8663,8 +8796,10 @@ function jsonOut(obj) {
                 days,
                 limit,
                 unreadOnly,
+                primaryOnly,
                 enabled: true,
                 account: '',
+                bridgeVersion: 0,
             });
         }
         saveInboxBridges(bridges);
@@ -8802,9 +8937,11 @@ function jsonOut(obj) {
         const body = cleanInboxEmailText(em.bodyExcerpt || em.snippet || '');
         const hay = `${cleanSubj} ${sender} ${body}`;
 
-        // Detect automated low-signal noise (OTPs, shipping/delivery notices, login alerts, bare receipts)
-        const noiseRe = /\b(verification code|one-time (?:code|passcode|password)|security code|2fa|sign-in attempt|new login|new sign-in|your order (?:has )?shipped|out for delivery|package delivered|tracking number|password reset|confirm your email|receipt for your|auto-reply|automatic reply|out of office)\b/i;
-        const isNoise = noiseRe.test(hay) && body.length < 700;
+        // Detect strictly contentless automated machine noise (OTPs, login alerts, bare shipping notices)
+        // Never mark newsletters, briefings, digests, or announcements as noise!
+        const newsletterSignalRe = /\b(newsletter|digest|briefing|issue\s*#?\d+|weekly|daily|roundup|journal|report|announcement|conference|webinar|seminar|research|grant|policy|article)\b/i;
+        const noiseRe = /\b(verification code|one-time (?:code|passcode|password)|security code|2fa|sign-in attempt|new login|new sign-in|your order (?:has )?shipped|out for delivery|package delivered|tracking number|password reset|confirm your email|auto-reply|automatic reply|out of office)\b/i;
+        const isNoise = noiseRe.test(hay) && !newsletterSignalRe.test(hay) && body.length < 550;
 
         // Classify desk category
         const leadRe = /\b(urgent|asap|action required|deadline|due\s+(?:by|on|date)|approval|signature|please respond|decision needed|critical|final notice|overdue|immediately)\b/i;
@@ -8897,7 +9034,7 @@ function jsonOut(obj) {
             return { summaries: emails.map(extractEmailSummaryLocally), usedGemini: false };
         }
 
-        const BATCH_SIZE = 12;
+        const BATCH_SIZE = 35;
         const byUid = new Map();
         let usedGemini = false;
         let geminiUnavailable = false;
@@ -8923,24 +9060,20 @@ function jsonOut(obj) {
                 date: (em.date || '').slice(0, 10),
                 unread: Boolean(em.isUnread),
                 subject: cleanEmailSubject(em.subject).slice(0, 140),
-                body: cleanInboxEmailText(em.bodyExcerpt || em.snippet || '').slice(0, 1150),
+                body: cleanInboxEmailText(em.bodyExcerpt || em.snippet || '').slice(0, 850),
             }));
 
             const extractPrompt = `You are an intelligence analyst extracting the actual substance inside every email for Dr. Islam Akef Ebeid.
-Read the BODY of EVERY email below (do NOT just repeat subject lines or metadata). For EACH email, extract what is actually inside it: concrete facts, developments, announcements, decisions, deadlines, numbers, or newsletter/digest stories.
+Read the BODY of EVERY email below (do NOT just repeat subject lines or metadata). For EACH email, extract what is actually inside it: concrete facts, developments, announcements, decisions, deadlines, numbers, or newsletter/digest news items.
 
 RULES:
 1. Return an entry for EVERY single email uid in the input (${payload.length} entries).
-2. "summary" must state WHAT IS IN THE EMAIL in 1-2 concrete, information-dense sentences (e.g. if it is a newsletter or announcement, summarize the actual news/content inside it, NOT "X sent a newsletter").
+2. "summary" must state WHAT IS IN THE EMAIL in 1-2 concrete, information-dense sentences (e.g. if it is a newsletter, briefing, or digest, summarize the actual news stories/developments INSIDE it — NEVER say "X sent a newsletter").
 3. "key_points" must list 1-3 specific extracted facts, dates, figures, updates, or takeaways from the email body.
-4. "category" must be one of:
-   - "lead": urgent actions, decisions, hard deadlines, high-priority developments
-   - "academic": university (TWU), lab, research, papers, students, teaching, grants, academic committees
-   - "industry": AI, science, tech, company/industry/UN/global news & newsletters arriving in the inbox
-   - "opportunities": invitations, talks, CFPs, workshops, collaborations, events, funding calls
-   - "operations": finance, travel, accounts, software services, personal logistics, admin updates
-   - "noise": automated OTP/2FA codes, routine login alerts, shipping/tracking confirmations, bare receipts, marketing spam, or empty auto-replies
-5. "signal" must be "high", "medium", or "low" (use "low" for noise/routine automated alerts).
+4. IMPORTANT: Newsletters, daily/weekly briefings, research digests, tech/AI/industry bulletins, UN/humanitarian alerts, university announcements, event/CFP notices, and product updates are VALUABLE NEWS — classify them under "industry", "academic", "opportunities", or "operations" with signal "high" or "medium", NEVER as "noise"!
+5. ONLY classify as "noise" (signal "low") truly contentless machine artifacts: 6-digit OTP/2FA codes, password resets, routine login alerts, bare package tracking/shipping notices, automated receipts with no policy change, or empty out-of-office replies.
+6. "category" must be one of: "lead" | "academic" | "industry" | "opportunities" | "operations" | "noise".
+7. "signal" must be "high" | "medium" | "low".
 
 Return ONLY valid JSON:
 {
@@ -8963,7 +9096,7 @@ ${JSON.stringify(payload)}`;
             try {
                 const res = await callGeminiJson(apiKey, extractPrompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', (st) => {
                     if (onStatus) onStatus(`Stage 1/2 (Batch ${batchIdx}/${totalBatches}): ${st}`);
-                });
+                }, { timeoutMs: 45000, maxOutputTokens: 16384 });
                 const arr = Array.isArray(res?.summaries) ? res.summaries : (Array.isArray(res) ? res : []);
                 if (arr.length) {
                     usedGemini = true;
@@ -9078,7 +9211,7 @@ ${JSON.stringify(payload)}`;
             return db.localeCompare(da);
         });
 
-        const stories = clusters.slice(0, 12).map((cl, idx) => {
+        const stories = clusters.slice(0, 24).map((cl, idx) => {
             const primary = cl.items[0];
             const cat = INBOX_NEWS_DESKS[cl.category] ? cl.category : 'operations';
             const topEnts = Array.from(new Set(cl.items.flatMap(x => x.entities || []))).slice(0, 3);
@@ -9090,9 +9223,15 @@ ${JSON.stringify(payload)}`;
             } else {
                 // Build journalistic headline from extracted summary's first clause rather than raw subject
                 const firstClause = (primary.summary || '').split(/[.!?]/)[0].trim();
-                headline = (firstClause.length >= 25 && firstClause.length <= 110)
-                    ? firstClause
-                    : `${primary.topic}: ${primary.subject}`;
+                if (firstClause.length >= 25 && firstClause.length <= 120) {
+                    headline = firstClause;
+                } else {
+                    const subj = primary.subject || '';
+                    const topicClean = (primary.topic || '').split('·')[0].trim();
+                    headline = (topicClean && !subj.toLowerCase().includes(topicClean.toLowerCase()))
+                        ? `${topicClean}: ${subj}`
+                        : subj;
+                }
             }
 
             // Merge unique extracted summary sentences across cluster emails
@@ -9179,17 +9318,20 @@ ${JSON.stringify(payload)}`;
             entities: s.entities,
         }));
 
+        const targetMin = Math.min(working.length, Math.max(4, Math.round(working.length / 4)));
+        const targetMax = Math.min(25, Math.max(10, Math.round(working.length * 0.75)));
+
         const synthPrompt = `You are the Chief News Editor for Dr. Islam Akef Ebeid's personal executive briefing.
-Below are extracted content summaries from ${working.length} substantive emails across his connected inboxes (${noiseFiltered} low-signal automated alerts have already been filtered out).
+Below are extracted content summaries from ${working.length} substantive emails across his connected inboxes (${noiseFiltered} machine-noise alerts have already been filtered out).
 
 YOUR MISSION — DO NOT LIST EMAILS!
-Instead, SYNTHESIZE these extracted email summaries into a clean, compelling, newspaper-style list of NEWS STORIES:
-1. MERGE related email summaries (e.g. multiple emails about the same university initiative, research paper, grant, project, organization, or news topic — even across different inboxes!) into ONE cohesive news story citing all contributing "source_uids".
-2. SPLIT rich multi-topic digests/newsletters into distinct news stories if they contain separate noteworthy developments.
-3. WRITE JOURNALISTIC NEWS HEADLINES stating WHAT HAPPENED / WHAT CHANGED / WHAT'S NEW (NEVER copy raw email subject lines like "Re: Weekly update" or "Newsletter #14" or start with "Email from...").
-4. Write each story's "summary" as 2-3 cohesive, readable news sentences synthesizing the facts from the underlying summary/summaries and why it matters.
-5. Include 2-3 crisp factual "takeaways" (specific dates, deadlines, figures, decisions, or next steps extracted from the emails).
-6. Produce 4 to 12 synthesized news stories (fewer if the inbox has only a few topics; never pad with filler).
+Instead, SYNTHESIZE ALL ${working.length} extracted email summaries into a comprehensive, newspaper-style list of NEWS STORIES covering the full breadth of what is happening across his inboxes:
+1. BROAD COVERAGE: Represent all meaningful themes, developments, newsletters, university/research updates, opportunities, and industry news present in the summaries — produce roughly ${targetMin} to ${targetMax} distinct synthesized news stories (never collapse a rich inbox into just 2-3 vague blurbs!).
+2. MERGE related email summaries (multiple emails about the same university initiative, research paper, grant, project, company, or news topic — even across different inboxes!) into ONE cohesive news story citing all contributing "source_uids".
+3. EXTRACT NEWS FROM NEWSLETTERS: When an email is a newsletter or digest containing multiple notable developments, surface the concrete news stories inside it (NOT "Newsletter X arrived").
+4. WRITE JOURNALISTIC NEWS HEADLINES stating WHAT HAPPENED / WHAT CHANGED / WHAT'S NEW (NEVER copy raw email subject lines like "Re: Weekly update" or "Digest #14" or start with "Email from...").
+5. Write each story's "summary" as 2-3 cohesive, readable news sentences synthesizing the facts from the underlying summary/summaries and why it matters.
+6. Include 2-3 crisp factual "takeaways" (specific dates, deadlines, figures, decisions, or next steps extracted from the emails).
 7. Mark the single most important/time-sensitive story as priority "lead", other important ones as "high", and the rest as "normal".
 8. Every story MUST cite 1 or more valid "source_uids" from the input summaries below.
 9. "category" MUST be one of: "lead", "academic", "industry", "opportunities", "operations".
@@ -9215,7 +9357,7 @@ ${JSON.stringify(compactSummaries)}`;
         try {
             const parsed = await callGeminiJson(apiKey, synthPrompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', (st) => {
                 if (onStatus) onStatus(`Stage 2/2 (News Synthesis): ${st}`);
-            });
+            }, { timeoutMs: 45000, maxOutputTokens: 16384 });
             const rawStories = Array.isArray(parsed?.stories) ? parsed.stories : [];
             const validUids = new Set(allSummaries.map(s => s.uid));
             const cleanStories = rawStories
@@ -9379,12 +9521,21 @@ ${JSON.stringify(compactSummaries)}`;
             </article>`;
     }
 
+    function updateInboxUpgradeBannerVisibility(hasLegacyV1) {
+        const el = document.getElementById('inbox-bridge-upgrade-banner');
+        if (!el) return;
+        if (hasLegacyV1) el.classList.remove('hidden');
+        else el.classList.add('hidden');
+    }
+
     function renderDashboardInboxNews(bundle) {
         const bodyEl = document.getElementById('dashboard-inbox-news-body');
         const filtersEl = document.getElementById('inbox-news-filters');
         const metaEl = document.getElementById('inbox-news-meta');
         const badgeEl = document.getElementById('inbox-news-badge');
         if (!bodyEl || !bundle || !bundle.synthesis) return;
+
+        updateInboxUpgradeBannerVisibility(Boolean(bundle.hasLegacyV1Bridge));
 
         const synthesis = bundle.synthesis;
         const stories = Array.isArray(synthesis.stories) ? synthesis.stories : [];
@@ -9411,7 +9562,7 @@ ${JSON.stringify(compactSummaries)}`;
                        <span><i class="fas fa-microscope text-sky-400 mr-1.5"></i><strong>Stage-1 Extracted Email Summaries:</strong> Distilled content extracted from every scanned email before Stage-2 news synthesis.</span>
                        <span class="font-mono text-[10px] text-slate-500">${summaries.length} emails</span>
                    </div>
-                   <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[440px] overflow-y-auto pr-1">${summaries.map(renderStage1EmailSummaryCard).join('')}</div>`
+                   <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[640px] overflow-y-auto pr-1">${summaries.map(renderStage1EmailSummaryCard).join('')}</div>`
                 : `<div class="bg-slate-950/60 border border-slate-800 rounded-xl p-5 text-center text-xs text-slate-400">No extracted email summaries cached yet.</div>`;
             return;
         }
@@ -9422,9 +9573,12 @@ ${JSON.stringify(compactSummaries)}`;
             : stories.filter(st => st.category === f || (f === 'lead' && st.priority === 'lead'));
 
         const briefBanner = synthesis.executive_brief
-            ? `<div class="bg-gradient-to-r from-emerald-950/60 via-slate-950/85 to-sky-950/50 border border-emerald-500/25 rounded-xl px-4 py-3 text-xs text-slate-200 leading-relaxed flex items-start gap-2.5">
-                   <i class="fas fa-newspaper text-emerald-400 mt-0.5 flex-shrink-0"></i>
-                   <div><span class="font-bold text-emerald-300 uppercase tracking-wider text-[10px] mr-1.5">Inbox News Brief</span>${escapeHtml(synthesis.executive_brief)}</div>
+            ? `<div class="bg-gradient-to-r from-emerald-950/60 via-slate-950/85 to-sky-950/50 border border-emerald-500/25 rounded-xl px-4 py-3 text-xs text-slate-200 leading-relaxed flex flex-wrap items-start justify-between gap-3">
+                   <div class="flex items-start gap-2.5 min-w-0 flex-1">
+                       <i class="fas fa-newspaper text-emerald-400 mt-0.5 flex-shrink-0"></i>
+                       <div><span class="font-bold text-emerald-300 uppercase tracking-wider text-[10px] mr-1.5">Inbox News Brief</span>${escapeHtml(synthesis.executive_brief)}</div>
+                   </div>
+                   ${(bundle.totalEmails || 0) < 25 ? `<button type="button" onclick="applyDeepScanPresetToInboxes()" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 text-[10px] font-bold flex-shrink-0 transition" title="Widen lookback to All Inbox and scan up to 100 emails across all tabs"><i class="fas fa-layer-group mr-1"></i>Scan Deeper (100)</button>` : ''}
                </div>`
             : '';
 
@@ -9444,7 +9598,7 @@ ${JSON.stringify(compactSummaries)}`;
 
         const heroHtml = heroStory ? renderSynthesizedNewsStoryCard(heroStory, summaryByUid, true) : '';
         const gridHtml = gridStories.length
-            ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[460px] overflow-y-auto pr-1">${gridStories.map(st => renderSynthesizedNewsStoryCard(st, summaryByUid, false)).join('')}</div>`
+            ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[640px] overflow-y-auto pr-1">${gridStories.map(st => renderSynthesizedNewsStoryCard(st, summaryByUid, false)).join('')}</div>`
             : '';
 
         bodyEl.innerHTML = briefBanner + heroHtml + gridHtml;
@@ -9510,7 +9664,7 @@ ${JSON.stringify(compactSummaries)}`;
             // Fetch all enabled inbox bridges in parallel
             const results = await Promise.allSettled(enabledBridges.map(async (b) => {
                 const sep = b.url.includes('?') ? '&' : '?';
-                const fetchUrl = `${b.url}${sep}token=${encodeURIComponent(b.token)}&days=${b.days}&limit=${b.limit}&unread=${b.unreadOnly}`;
+                const fetchUrl = `${b.url}${sep}token=${encodeURIComponent(b.token)}&days=${b.days}&limit=${b.limit}&unread=${b.unreadOnly}&primaryOnly=${Boolean(b.primaryOnly)}`;
                 const resp = await fetch(fetchUrl, { method: 'GET', cache: 'no-store' });
                 const data = await resp.json();
                 if (!data || !data.ok) {
@@ -9524,17 +9678,24 @@ ${JSON.stringify(compactSummaries)}`;
             const fetchErrors = [];
             let unreadTotal = 0;
             let bridgesUpdated = false;
+            let hasLegacyV1Bridge = false;
 
             results.forEach((res, idx) => {
                 if (res.status === 'fulfilled') {
                     const { bridge, data } = res.value;
                     const acct = data.account || bridge.label;
+                    const ver = Number(data.bridgeVersion || 1);
+                    if (ver < 2) hasLegacyV1Bridge = true;
                     if (data.account && data.account !== bridge.account) {
                         bridge.account = data.account;
                         bridgesUpdated = true;
                     }
+                    if (ver !== Number(bridge.bridgeVersion || 0)) {
+                        bridge.bridgeVersion = ver;
+                        bridgesUpdated = true;
+                    }
                     const inboxTag = bridge.label || acct;
-                    connectedInboxes.push({ id: bridge.id, label: inboxTag, account: acct });
+                    connectedInboxes.push({ id: bridge.id, label: inboxTag, account: acct, bridgeVersion: ver });
                     const list = Array.isArray(data.emails) ? data.emails : [];
                     unreadTotal += Number(data.unreadCount || list.filter(e => e.isUnread).length);
                     list.forEach((em, eIdx) => {
@@ -9554,6 +9715,7 @@ ${JSON.stringify(compactSummaries)}`;
                 saveInboxBridges(allBridges);
                 renderInboxBridgesList();
             }
+            updateInboxUpgradeBannerVisibility(hasLegacyV1Bridge);
 
             if (!connectedInboxes.length) {
                 throw new Error(fetchErrors.join(' | ') || 'Could not reach any connected Gmail bridge.');
@@ -9578,6 +9740,7 @@ ${JSON.stringify(compactSummaries)}`;
                 version: 2,
                 generatedAt: new Date().toISOString(),
                 inboxes: connectedInboxes,
+                hasLegacyV1Bridge,
                 totalEmails: emails.length,
                 unreadCount: unreadTotal,
                 modeLabel,

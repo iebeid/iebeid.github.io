@@ -174,16 +174,21 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
   <!-- Collapsible Multi-Inbox Gmail Apps Script Bridge Manager -->
   <div id="inbox-bridge-config-drawer" class="hidden bg-slate-950/85 border border-emerald-500/30 rounded-xl p-4 space-y-3.5 text-xs">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <span class="text-[11px] uppercase tracking-wider font-bold text-emerald-300"><i class="fas fa-shield-alt mr-1"></i> Connected Read-Only Gmail Bridges (1 or More Inboxes)</span>
-      <button type="button" onclick="copyGmailAppsScriptCode()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/30 text-[11px] font-semibold transition flex items-center gap-1">
-        <i class="fas fa-code"></i> Copy Apps Script Code
-      </button>
+      <span class="text-[11px] uppercase tracking-wider font-bold text-emerald-300"><i class="fas fa-shield-alt mr-1"></i> Connected Read-Only Gmail Bridges v2 (All Inbox Tabs &bull; Up to 200 Emails)</span>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button type="button" onclick="applyDeepScanPresetToInboxes()" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 text-[11px] font-semibold transition flex items-center gap-1" title="Set all connected inboxes to All Inbox (no date cutoff), 100 emails, all tabs, and re-synthesize">
+          <i class="fas fa-layer-group"></i> Deep Scan All (100)
+        </button>
+        <button type="button" onclick="copyGmailAppsScriptCode()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/30 text-[11px] font-semibold transition flex items-center gap-1">
+          <i class="fas fa-code"></i> Copy v2 Apps Script
+        </button>
+      </div>
     </div>
     <p class="text-[11px] text-slate-400 leading-relaxed">
-      Deploy the read-only Apps Script at <a href="https://script.google.com" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-medium">script.google.com</a> in each Gmail account you want included (Execute as: <em>Me</em>, Access: <em>Anyone</em>), then add its <code class="text-slate-200">/exec</code> URL &amp; <code class="text-emerald-300">BRIDGE_SECRET</code> below. All credentials stay strictly in browser <code class="text-slate-300">localStorage</code>.
+      Deploy the read-only <strong>v2</strong> Apps Script at <a href="https://script.google.com" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-medium">script.google.com</a> in each Gmail account (First time: <em>Deploy &rarr; New deployment &rarr; Web app</em>; Updating v1: <em>Deploy &rarr; Manage deployments &rarr; Edit &rarr; Version: New version &rarr; Deploy</em>). Credentials stay strictly in browser <code class="text-slate-300">localStorage</code>.
     </p>
 
-    <!-- Connected Inboxes List -->
+    <!-- Connected Inboxes List (with inline lookback / limit / tab controls) -->
     <div id="inbox-bridge-list" class="space-y-2"></div>
 
     <!-- Add / Update Bridge Form -->
@@ -200,36 +205,56 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
         <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Bridge Secret Token</label>
         <input type="password" id="inbox-bridge-token-input" placeholder="Your BRIDGE_SECRET" class="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 outline-none" required />
       </div>
-      <div class="md:col-span-4 grid grid-cols-2 gap-2">
+      <div class="md:col-span-5 grid grid-cols-2 gap-2">
         <div>
           <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Lookback</label>
           <select id="inbox-bridge-days-select" class="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-lg px-2 py-1.5 text-xs text-slate-100 outline-none">
-            <option value="3">3 days</option>
-            <option value="7" selected>7 days</option>
+            <option value="7">7 days</option>
             <option value="14">14 days</option>
-            <option value="30">30 days</option>
+            <option value="30" selected>30 days</option>
+            <option value="90">90 days</option>
+            <option value="0">All Inbox (no cutoff)</option>
           </select>
         </div>
         <div>
           <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Max Emails</label>
           <select id="inbox-bridge-limit-select" class="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-lg px-2 py-1.5 text-xs text-slate-100 outline-none">
-            <option value="15">15</option>
-            <option value="25" selected>25</option>
-            <option value="40">40</option>
+            <option value="25">25</option>
+            <option value="60" selected>60</option>
+            <option value="100">100</option>
+            <option value="150">150</option>
+            <option value="200">200</option>
           </select>
         </div>
       </div>
-      <div class="md:col-span-8 flex flex-wrap items-end justify-between gap-2">
-        <label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none pb-1.5">
-          <input type="checkbox" id="inbox-bridge-unread-check" class="rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500" />
-          Unread emails only
-        </label>
+      <div class="md:col-span-7 flex flex-wrap items-end justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-3 pb-1.5">
+          <label class="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+            <input type="checkbox" id="inbox-bridge-unread-check" class="rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500" />
+            Unread only
+          </label>
+          <label class="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none" title="Unchecked includes newsletters, digests, updates, Promotions &amp; Social tabs">
+            <input type="checkbox" id="inbox-bridge-primary-check" class="rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500" />
+            Primary tab only
+          </label>
+        </div>
         <div class="flex items-center gap-2">
           <button type="button" onclick="clearInboxBridgeConfig()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/80 text-slate-300 hover:text-white text-[11px] font-semibold transition">Disconnect All</button>
           <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow transition">Add Inbox &amp; Synthesize</button>
         </div>
       </div>
     </form>
+  </div>
+
+  <!-- Optional v1 Bridge Upgrade Banner (shown automatically if deployed Apps Script is still v1) -->
+  <div id="inbox-bridge-upgrade-banner" class="hidden bg-amber-500/10 border border-amber-500/35 rounded-xl px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-3">
+    <div class="space-y-0.5 min-w-0 flex-1">
+      <div class="font-bold text-amber-300 text-[11px] uppercase tracking-wider"><i class="fas fa-exclamation-triangle mr-1"></i> Older v1 Gmail Bridge Detected</div>
+      <p class="text-[11px] text-amber-100/90 leading-relaxed">Your deployed Google Apps Script is still <strong>v1</strong>, which excludes <em>Promotions/Social</em> (hiding most newsletters &amp; digests) and caps scans at 50 emails / 30 days. Copy the <strong>v2</strong> script, paste into <a href="https://script.google.com" target="_blank" rel="noopener noreferrer" class="underline text-sky-300">script.google.com</a>, and click <em>Deploy &rarr; Manage deployments &rarr; Edit &rarr; New version &rarr; Deploy</em>.</p>
+    </div>
+    <button type="button" onclick="copyGmailAppsScriptCode()" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] flex items-center gap-1.5 flex-shrink-0 transition">
+      <i class="fas fa-code"></i> Copy v2 Apps Script
+    </button>
   </div>
 
   <!-- Status Banner -->
