@@ -155,7 +155,7 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
           Inbox News Synthesis
           <span id="inbox-news-badge" class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Multi-Inbox AI</span>
         </h2>
-        <p id="inbox-news-subtitle" class="text-xs text-slate-400 mt-0.5">Extracts what&apos;s inside every email across your connected inboxes and synthesizes a unified news briefing &mdash; not a raw inbox list.</p>
+        <p id="inbox-news-subtitle" class="text-xs text-slate-400 mt-0.5">Extracts what&apos;s inside every email across your connected inboxes, synthesizes a unified news briefing, and pulls your action items into Scratchpad tasks.</p>
       </div>
     </div>
     <div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">
@@ -164,6 +164,9 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
       </button>
       <button type="button" onclick="copyInboxNewsMarkdown()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/70 text-[11px] font-semibold transition flex items-center gap-1" title="Copy synthesized Inbox News briefing as Markdown">
         <i class="fas fa-copy text-sky-400"></i> <span>MD</span>
+      </button>
+      <button type="button" data-inbox-todo-btn="1" onclick="extractInboxActionItemsToTasks()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 text-[11px] font-semibold transition flex items-center gap-1" title="Extract action items from your emails and add them to Scratchpad &rarr; Immediate Tasks">
+        <i class="fas fa-tasks"></i> <span>To-Dos</span>
       </button>
       <button type="button" id="inbox-news-refresh-btn" onclick="refreshDashboardInboxNews(true)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow transition flex items-center gap-1" title="Extract summaries from every email and synthesize fresh news stories">
         <i class="fas fa-sync-alt"></i> <span>Synthesize News</span>
@@ -269,6 +272,7 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
       <button type="button" data-inbox-filter="industry" onclick="setInboxNewsFilter('industry')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Industry &amp; Tech</button>
       <button type="button" data-inbox-filter="opportunities" onclick="setInboxNewsFilter('opportunities')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Opportunities &amp; Events</button>
       <button type="button" data-inbox-filter="operations" onclick="setInboxNewsFilter('operations')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Operations &amp; Life</button>
+      <button type="button" data-inbox-filter="actions" onclick="setInboxNewsFilter('actions')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 border border-amber-500/40" title="Action items extracted from your emails (synced to Scratchpad tasks)"><i class="fas fa-tasks mr-1"></i>Action Items</button>
       <button type="button" data-inbox-filter="summaries" onclick="setInboxNewsFilter('summaries')" class="inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800/70 text-slate-400 hover:bg-slate-700 border border-slate-700/60" title="Inspect Stage-1 extracted summary for every individual email">Per-Email Summaries</button>
     </div>
     <span id="inbox-news-meta" class="text-[10px] font-mono text-slate-400"></span>
@@ -311,6 +315,49 @@ def main():
     conn.commit()
     conn.close()
     print("[OK] Injected Weather & Gemini Semantic Curated News widgets into portal.portal_app.")
+    inject_tasks_inbox_tools()
+
+
+TASKS_TOOLS_START = "<!-- PORTAL_TASKS_INBOX_TOOLS_START -->"
+TASKS_TOOLS_END = "<!-- PORTAL_TASKS_INBOX_TOOLS_END -->"
+
+TASKS_TOOLS_HTML = f"""{TASKS_TOOLS_START}
+<div class="flex flex-wrap items-center gap-1.5" id="task-filter-pills">
+<button class="task-filter-pill active px-3 py-1 rounded-lg text-xs font-semibold bg-emerald-600 text-white transition" data-filter="all" onclick="setTaskFilter('all')">All</button>
+<button class="task-filter-pill px-3 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition" data-filter="active" onclick="setTaskFilter('active')">Active</button>
+<button class="task-filter-pill px-3 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition" data-filter="completed" onclick="setTaskFilter('completed')">Completed</button>
+<button class="task-filter-pill px-3 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition" data-filter="inbox" onclick="setTaskFilter('inbox')">From Inbox</button>
+<button type="button" data-inbox-todo-btn="1" onclick="extractInboxActionItemsToTasks()" class="px-3 py-1 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 transition flex items-center gap-1.5" title="Extract action items from your connected Gmail inboxes and add them here"><i class="fas fa-envelope-open-text"></i> <span>Pull To-Dos from Inbox</span></button>
+</div>
+{TASKS_TOOLS_END}"""
+
+
+def inject_tasks_inbox_tools():
+    """Idempotently replaces the Scratchpad task filter pills with the inbox-aware version."""
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    sid, html = cur.execute(
+        "SELECT id, content_html FROM page_sections WHERE page_slug='portal' AND section_key='portal_app'"
+    ).fetchone()
+
+    marker_re = re.compile(re.escape(TASKS_TOOLS_START) + r".*?" + re.escape(TASKS_TOOLS_END), re.S)
+    legacy_re = re.compile(r'<!-- Filter Pills -->\s*<div class="flex items-center gap-1\.5" id="task-filter-pills">.*?</div>', re.S)
+    if marker_re.search(html):
+        new_html = marker_re.sub(lambda _: TASKS_TOOLS_HTML, html, count=1)
+    elif legacy_re.search(html):
+        new_html = legacy_re.sub(lambda _: "<!-- Filter Pills -->\n" + TASKS_TOOLS_HTML, html, count=1)
+    else:
+        conn.close()
+        raise SystemExit("[ERROR] Task filter pills not found in portal.portal_app")
+
+    new_html = new_html.replace(
+        "Organize action items, research goals, and deadlines with persistent local storage",
+        "Organize action items, research goals, and deadlines • Email action items are auto-extracted from your connected inboxes",
+    )
+    cur.execute("UPDATE page_sections SET content_html = ? WHERE id = ?", (new_html, sid))
+    conn.commit()
+    conn.close()
+    print("[OK] Injected inbox To-Do tools into Scratchpad Immediate Tasks card.")
 
 
 if __name__ == "__main__":

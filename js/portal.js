@@ -3310,13 +3310,15 @@
         const tasks = getStoredTasks();
 
         const activeCount = tasks.filter(t => !t.done).length;
+        const inboxActive = tasks.filter(t => !t.done && t.source === 'inbox').length;
         if (statsLabel) {
-            statsLabel.textContent = `${activeCount} active of ${tasks.length} total tasks`;
+            statsLabel.textContent = `${activeCount} active of ${tasks.length} total tasks${inboxActive ? ` \u2022 ${inboxActive} from inbox` : ''}`;
         }
 
         const filtered = tasks.filter(t => {
             if (activeTaskFilter === 'active') return !t.done;
             if (activeTaskFilter === 'completed') return t.done;
+            if (activeTaskFilter === 'inbox') return t.source === 'inbox';
             return true;
         });
 
@@ -3333,9 +3335,18 @@
                 priorityBadge = '<span class="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-300 border border-rose-500/30 flex-shrink-0">High 🔥</span>';
             }
 
+            const isInbox = t.source === 'inbox';
+            const inboxTitle = isInbox ? `From ${t.sender || t.inbox || 'email'}${t.email_subject ? ` \u2014 ${t.email_subject}` : ''}` : '';
+            const inboxChip = isInbox
+                ? (t.permalink
+                    ? `<a href="${escapeHtml(t.permalink)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(inboxTitle)}" class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 flex-shrink-0 flex items-center gap-1"><i class="fas fa-envelope text-[9px]"></i>Inbox</a>`
+                    : `<span title="${escapeHtml(inboxTitle)}" class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/30 flex-shrink-0 flex items-center gap-1"><i class="fas fa-envelope text-[9px]"></i>Inbox</span>`)
+                : '';
+            const dueChip = t.done ? '' : renderTaskDueChip(t.due);
+
             return `
                 <li class="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/60 gap-3 group">
-                    <label class="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0">
+                    <label class="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0" title="${escapeHtml(isInbox ? `${t.text}\n${inboxTitle}` : (t.text || ''))}">
                         <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTask(${t.id})" 
                             class="rounded border-slate-700 bg-slate-900 text-emerald-600 focus:ring-emerald-500 h-4 w-4">
                         <span class="text-xs text-slate-200 truncate ${t.done ? 'line-through text-slate-500' : ''}">
@@ -3343,6 +3354,8 @@
                         </span>
                     </label>
                     <div class="flex items-center gap-2">
+                        ${dueChip}
+                        ${inboxChip}
                         ${priorityBadge}
                         <button onclick="deleteTask(${t.id})" class="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-rose-400 text-xs transition">
                             <i class="fas fa-times"></i>
@@ -3378,14 +3391,42 @@
     };
 
     window.deleteTask = function (id) {
-        const tasks = getStoredTasks().filter(t => t.id !== id);
+        const all = getStoredTasks();
+        // Remember dismissed inbox to-dos so the next inbox scan doesn't re-add them
+        rememberDismissedInboxTasks(all.filter(t => t.id === id));
+        const tasks = all.filter(t => t.id !== id);
         saveTasks(tasks);
     };
 
     window.clearCompletedTasks = function () {
-        const tasks = getStoredTasks().filter(t => !t.done);
+        const all = getStoredTasks();
+        rememberDismissedInboxTasks(all.filter(t => t.done));
+        const tasks = all.filter(t => !t.done);
         saveTasks(tasks);
     };
+
+    function renderTaskDueChip(due) {
+        if (!due || !/^\d{4}-\d{2}-\d{2}$/.test(String(due))) return '';
+        const d = new Date(due + 'T00:00:00');
+        if (Number.isNaN(d.getTime())) return '';
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const days = Math.round((d - today) / 86400000);
+        const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        let cls = 'bg-slate-700/60 text-slate-300 border border-slate-600/60';
+        let text = `Due ${label}`;
+        if (days < 0) {
+            cls = 'bg-rose-500/15 text-rose-300 border border-rose-500/40';
+            text = `Overdue \u00b7 ${label}`;
+        } else if (days === 0) {
+            cls = 'bg-rose-500/15 text-rose-300 border border-rose-500/40';
+            text = 'Due today';
+        } else if (days <= 2) {
+            cls = 'bg-amber-500/15 text-amber-300 border border-amber-500/40';
+            text = days === 1 ? 'Due tomorrow' : `Due ${label}`;
+        }
+        return `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded flex-shrink-0 ${cls}"><i class="far fa-clock mr-1 text-[9px]"></i>${text}</span>`;
+    }
 
     // -------------------------------------------------------------------------
     // 12. EXPORT & RESET DATA
@@ -5797,6 +5838,7 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
             const baseSite = window.__SITE_DATABASE || {};
             const liveTasks = (typeof getStoredTasks === 'function' ? getStoredTasks() : (baseSite.portal_tasks || []))
                 .map((t, idx) => ({
+                    ...t,
                     id: t.id || (idx + 1),
                     task_id: t.task_id || `task-${t.id || (idx + 1)}`,
                     text: t.text || t.title || '',
@@ -8837,6 +8879,8 @@ function jsonOut(obj) {
             const active = key === _inboxNewsFilter;
             if (active) {
                 btn.className = 'inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-600 text-white';
+            } else if (key === 'actions') {
+                btn.className = 'inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 border border-amber-500/40';
             } else if (key === 'summaries') {
                 btn.className = 'inbox-news-pill px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800/70 text-slate-400 hover:bg-slate-700 border border-slate-700/60';
             } else {
@@ -9008,6 +9052,7 @@ function jsonOut(obj) {
 
         const signal = isNoise ? 'low' : (category === 'lead' || em.isUnread || em.isStarred ? 'high' : 'medium');
         const topic = entities.length ? entities.slice(0, 2).join(' · ') : (INBOX_NEWS_DESKS[category]?.label || 'General Update');
+        const action_items = isNoise ? [] : extractActionItemsLocally(rawSegments, cleanSubj, sender, category === 'lead');
 
         return {
             uid: em.uid,
@@ -9022,6 +9067,7 @@ function jsonOut(obj) {
             summary,
             key_points: keyPoints,
             entities,
+            action_items,
         };
     }
 
@@ -9074,6 +9120,7 @@ RULES:
 5. ONLY classify as "noise" (signal "low") truly contentless machine artifacts: 6-digit OTP/2FA codes, password resets, routine login alerts, bare package tracking/shipping notices, automated receipts with no policy change, or empty out-of-office replies.
 6. "category" must be one of: "lead" | "academic" | "industry" | "opportunities" | "operations" | "noise".
 7. "signal" must be "high" | "medium" | "low".
+8. "action_items": list 0-3 concrete TO-DO actions that Dr. Ebeid PERSONALLY needs to take because of this email (e.g. reply/confirm, submit, review, sign, register, pay, schedule, attend, upload, grade, approve). Start each "task" with an imperative verb and include the key object/person (e.g. "Reply to Dr. Smith confirming the Dec 12 committee slot"). Set "due" to an ISO date (YYYY-MM-DD) if a deadline/date is stated, else "". Set "priority" to "high" for explicit deadlines within ~7 days, urgent requests, or direct asks from people; otherwise "normal". Use an EMPTY array for pure FYI emails, newsletters with no required action, marketing, and noise. Never invent actions.
 
 Return ONLY valid JSON:
 {
@@ -9085,7 +9132,8 @@ Return ONLY valid JSON:
       "signal": "high|medium|low",
       "summary": "1-2 concrete sentences describing what is actually inside this email.",
       "key_points": ["concrete fact/date/update 1", "concrete fact 2"],
-      "entities": ["Person", "Org", "Project"]
+      "entities": ["Person", "Org", "Project"],
+      "action_items": [{ "task": "Imperative to-do for Dr. Ebeid", "due": "YYYY-MM-DD or empty", "priority": "high|normal" }]
     }
   ]
 }
@@ -9125,6 +9173,7 @@ ${JSON.stringify(payload)}`;
                             entities: Array.isArray(item.entities)
                                 ? item.entities.map(e => String(e || '').trim()).filter(Boolean).slice(0, 6)
                                 : [],
+                            action_items: cat === 'noise' ? [] : normalizeInboxActionItemList(item.action_items),
                         });
                     });
                 }
@@ -9404,6 +9453,453 @@ ${JSON.stringify(compactSummaries)}`;
     }
 
     // -------------------------------------------------------------------------
+    // Stage 3: Inbox Action Items -> To-Do List (Scratchpad Tasks)
+    // -------------------------------------------------------------------------
+    const INBOX_TASK_DISMISSED_KEY = 'portal_inbox_task_dismissed_v1';
+    const INBOX_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+    function toIsoDateLocal(d) {
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    }
+
+    function normalizeInboxDueDate(raw) {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+        const parsed = parseLooseInboxDate(s);
+        return parsed || '';
+    }
+
+    // Parse loose dates in email text ("Dec 12", "December 12, 2026", "12/15", "2026-12-15")
+    function parseLooseInboxDate(text) {
+        const s = String(text || '');
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const resolveYear = (month, day, explicitYear) => {
+            if (explicitYear) {
+                const y = Number(explicitYear) < 100 ? 2000 + Number(explicitYear) : Number(explicitYear);
+                return new Date(y, month, day);
+            }
+            let d = new Date(today.getFullYear(), month, day);
+            // Dates more than ~2 months in the past most likely refer to next year
+            if ((today - d) / 86400000 > 60) d = new Date(today.getFullYear() + 1, month, day);
+            return d;
+        };
+        let m = s.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+        if (m) {
+            const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+            return Number.isNaN(d.getTime()) ? '' : toIsoDateLocal(d);
+        }
+        m = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/i);
+        if (m) {
+            const mon = INBOX_MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
+            const day = Number(m[2]);
+            if (mon >= 0 && day >= 1 && day <= 31) return toIsoDateLocal(resolveYear(mon, day, m[3]));
+        }
+        m = s.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4}))?\b/i);
+        if (m) {
+            const mon = INBOX_MONTHS.indexOf(m[2].slice(0, 3).toLowerCase());
+            const day = Number(m[1]);
+            if (mon >= 0 && day >= 1 && day <= 31) return toIsoDateLocal(resolveYear(mon, day, m[3]));
+        }
+        m = s.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
+        if (m) {
+            const mon = Number(m[1]) - 1;
+            const day = Number(m[2]);
+            if (mon >= 0 && mon <= 11 && day >= 1 && day <= 31) return toIsoDateLocal(resolveYear(mon, day, m[3]));
+        }
+        return '';
+    }
+
+    function normalizeInboxActionItemList(rawList) {
+        if (!Array.isArray(rawList)) return [];
+        return rawList
+            .map(a => (typeof a === 'string' ? { task: a } : (a || {})))
+            .map(a => ({
+                task: String(a.task || a.text || a.title || '').replace(/\s+/g, ' ').trim().slice(0, 220),
+                due: normalizeInboxDueDate(a.due || a.deadline || ''),
+                priority: String(a.priority || '').toLowerCase() === 'high' ? 'high' : 'normal',
+            }))
+            .filter(a => a.task.length >= 6)
+            .slice(0, 3);
+    }
+
+    // Local fallback: detect explicit asks / deadlines inside the email body
+    function extractActionItemsLocally(segments, subject, sender, isLead) {
+        const askRe = /\b(?:please|kindly|could you|can you|would you|you (?:need|are required|must|should|will need) to|action required|required to|reminder to|don'?t forget to|make sure to|be sure to|rsvp|register by|submit by|respond by|reply by|complete by|due (?:by|on)|deadline|no later than|awaiting your|pending your|needs? your (?:approval|signature|review|input|response))\b/i;
+        const junkRe = /\b(?:unsubscribe|view (?:this )?(?:email )?in (?:your )?browser|click here|privacy policy|terms of (?:service|use)|add us to your address book|shop now|buy now|limited time|% off|free trial|follow us)\b/i;
+        const verbStartRe = /^(?:reply|respond|confirm|submit|review|complete|sign|register|rsvp|upload|send|fill|return|approve|schedule|book|attend|join|update|pay|renew|grade|read|prepare|share|provide|check|finalize|verify|accept|decline|let)\b/i;
+        const out = [];
+        const seen = new Set();
+        for (const seg of segments || []) {
+            if (out.length >= 2) break;
+            if (!askRe.test(seg) || junkRe.test(seg)) continue;
+            let task = seg
+                .replace(/^(?:hi|hello|dear)[^,]{0,40},\s*/i, '')
+                .replace(/^(?:reminder|action required|important|urgent)\s*[:\-–]\s*/i, '')
+                .replace(/^(?:please|kindly)\s+/i, '')
+                .replace(/^(?:could|can|would) you(?: please)?\s+/i, '')
+                .replace(/^you (?:need|are required|must|should|will need) to\s+/i, '')
+                .replace(/[?]+$/, '')
+                .trim();
+            if (!task) continue;
+            task = task.charAt(0).toUpperCase() + task.slice(1);
+            if (!verbStartRe.test(task)) task = `Follow up on "${subject.slice(0, 70)}": ${task}`;
+            if (task.length > 180) task = task.slice(0, 177).trim() + '...';
+            const key = task.toLowerCase().slice(0, 60);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const due = parseLooseInboxDate(seg);
+            let priority = isLead ? 'high' : 'normal';
+            if (due) {
+                const days = (new Date(due + 'T00:00:00') - new Date(new Date().toDateString())) / 86400000;
+                if (days <= 7) priority = 'high';
+            }
+            out.push({ task, due, priority });
+        }
+        return out;
+    }
+
+    function inboxTaskKey(text) {
+        return String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 90);
+    }
+
+    function inboxTaskSimilarity(aText, bText) {
+        const a = new Set(tokenizeInboxText(aText));
+        const b = new Set(tokenizeInboxText(bText));
+        if (!a.size || !b.size) return 0;
+        let inter = 0;
+        a.forEach(t => { if (b.has(t)) inter++; });
+        return inter / (a.size + b.size - inter);
+    }
+
+    function getDismissedInboxTaskKeys() {
+        try {
+            const arr = JSON.parse(localStorage.getItem(INBOX_TASK_DISMISSED_KEY) || '[]');
+            return Array.isArray(arr) ? arr : [];
+        } catch (e) { return []; }
+    }
+
+    function rememberDismissedInboxTasks(taskList) {
+        const inboxOnes = (taskList || []).filter(t => t && t.source === 'inbox');
+        if (!inboxOnes.length) return;
+        const keys = getDismissedInboxTaskKeys();
+        inboxOnes.forEach(t => {
+            const k = inboxTaskKey(t.text);
+            if (k && !keys.includes(k)) keys.push(k);
+        });
+        try { localStorage.setItem(INBOX_TASK_DISMISSED_KEY, JSON.stringify(keys.slice(-600))); } catch (e) { }
+    }
+
+    function forgetDismissedInboxTask(text) {
+        const k = inboxTaskKey(text);
+        const keys = getDismissedInboxTaskKeys().filter(x => x !== k && inboxTaskSimilarity(x, text) < 0.6);
+        try { localStorage.setItem(INBOX_TASK_DISMISSED_KEY, JSON.stringify(keys)); } catch (e) { }
+    }
+
+    function findMatchingTask(tasks, text) {
+        const k = inboxTaskKey(text);
+        return (tasks || []).find(t => {
+            const tt = t.text || t.title || '';
+            return inboxTaskKey(tt) === k || inboxTaskSimilarity(tt, text) >= 0.6;
+        }) || null;
+    }
+
+    function isInboxTaskDismissed(text) {
+        const k = inboxTaskKey(text);
+        return getDismissedInboxTaskKeys().some(x => x === k || inboxTaskSimilarity(x, text) >= 0.6);
+    }
+
+    function getInboxActionItemStatus(item) {
+        const match = findMatchingTask(getStoredTasks(), item.task);
+        if (match) return match.done ? 'done' : 'added';
+        if (isInboxTaskDismissed(item.task)) return 'dismissed';
+        return 'new';
+    }
+
+    function localConsolidateInboxActionItems(allSummaries) {
+        const items = [];
+        allSummaries.forEach(s => {
+            if (s.category === 'noise') return;
+            let acts = Array.isArray(s.action_items) ? s.action_items : null;
+            if (!acts) {
+                // Legacy cached summary (no action_items field): scan summary + key points
+                const segs = [s.summary, ...(s.key_points || [])].filter(Boolean);
+                acts = extractActionItemsLocally(segs, s.subject || '', s.sender || '', s.category === 'lead');
+            }
+            acts.forEach(a => {
+                const dup = items.find(it => inboxTaskSimilarity(it.task, a.task) >= 0.6);
+                if (dup) {
+                    if (!dup.source_uids.includes(s.uid)) dup.source_uids.push(s.uid);
+                    if (a.priority === 'high') dup.priority = 'high';
+                    if (!dup.due && a.due) dup.due = a.due;
+                } else {
+                    items.push({ task: a.task, due: a.due || '', priority: a.priority || 'normal', context: s.topic || '', source_uids: [s.uid] });
+                }
+            });
+        });
+        return sortInboxActionItems(items).slice(0, 40);
+    }
+
+    function sortInboxActionItems(items) {
+        return items.sort((a, b) => {
+            const pa = a.priority === 'high' ? 0 : 1;
+            const pb = b.priority === 'high' ? 0 : 1;
+            if (pa !== pb) return pa - pb;
+            if (a.due && b.due) return a.due.localeCompare(b.due);
+            if (a.due) return -1;
+            if (b.due) return 1;
+            return 0;
+        });
+    }
+
+    async function consolidateInboxActionItems(allSummaries, apiKey, onStatus) {
+        const working = (allSummaries || []).filter(s => s && s.category !== 'noise');
+        if (!working.length) return { items: [], usedGemini: false };
+        if (!apiKey || typeof callGeminiJson !== 'function') {
+            return { items: localConsolidateInboxActionItems(working), usedGemini: false };
+        }
+
+        if (onStatus) onStatus(`Stage 3/3: Extracting your to-do list from ${working.length} email summaries...`);
+        const todayIso = toIsoDateLocal(new Date());
+        const compact = working.map(s => ({
+            uid: s.uid,
+            inbox: s.inbox,
+            from: (s.sender || '').slice(0, 60),
+            date: s.date,
+            subject: (s.subject || '').slice(0, 120),
+            summary: (s.summary || '').slice(0, 320),
+            key_points: (s.key_points || []).slice(0, 3),
+            candidate_actions: Array.isArray(s.action_items) ? s.action_items : undefined,
+        }));
+
+        const prompt = `You are the executive assistant of Dr. Islam Akef Ebeid. Today is ${todayIso}.
+Below are extracted summaries of emails across his connected inboxes, some with "candidate_actions" detected per email.
+
+Build his consolidated, de-duplicated TO-DO LIST of concrete action items he personally must do:
+1. Use candidate_actions when present, and ALSO scan summaries/key_points (especially emails without candidate_actions) for explicit asks, deadlines, requests for replies/reviews/signatures/submissions/registrations/payments, meetings to schedule or attend.
+2. MERGE duplicates (same action mentioned in several emails/inboxes) into ONE item citing all "source_uids".
+3. Each "task" starts with an imperative verb and is specific and self-contained (who/what), max ~18 words.
+4. DROP: marketing/promotional calls-to-action, generic newsletter "read more"/"register now" for things he never signed up for, FYI-only updates, and events/deadlines that have clearly already passed.
+5. "due": ISO date YYYY-MM-DD if stated or clearly implied, else "".
+6. "priority": "high" for deadlines within 7 days, overdue items, or direct personal requests from colleagues/students/administration; otherwise "normal".
+7. "context": 2-5 word label of the topic (e.g. "NSF grant report", "CSCI 4350 grading").
+8. Never invent actions that are not supported by the emails. Return at most 30 items, most important first.
+
+Return ONLY valid JSON:
+{
+  "action_items": [
+    { "task": "Imperative action", "due": "YYYY-MM-DD or empty", "priority": "high|normal", "context": "short topic", "source_uids": ["uid1"] }
+  ]
+}
+
+EMAIL SUMMARIES:
+${JSON.stringify(compact)}`;
+
+        try {
+            const res = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', (st) => {
+                if (onStatus) onStatus(`Stage 3/3 (To-Do Extraction): ${st}`);
+            }, { timeoutMs: 45000, maxOutputTokens: 8192 });
+            const arr = Array.isArray(res?.action_items) ? res.action_items : (Array.isArray(res) ? res : null);
+            if (arr) {
+                const validUids = new Set(working.map(s => s.uid));
+                const items = arr
+                    .map(a => ({
+                        task: String(a?.task || '').replace(/\s+/g, ' ').trim().slice(0, 220),
+                        due: normalizeInboxDueDate(a?.due),
+                        priority: String(a?.priority || '').toLowerCase() === 'high' ? 'high' : 'normal',
+                        context: String(a?.context || '').trim().slice(0, 60),
+                        source_uids: Array.isArray(a?.source_uids)
+                            ? Array.from(new Set(a.source_uids.map(String).filter(u => validUids.has(u))))
+                            : [],
+                    }))
+                    .filter(a => a.task.length >= 6);
+                return { items: sortInboxActionItems(items).slice(0, 40), usedGemini: true };
+            }
+        } catch (err) {
+            console.warn('[Portal Inbox To-Dos] Gemini fallback:', err);
+        }
+        return { items: localConsolidateInboxActionItems(working), usedGemini: false };
+    }
+
+    function buildTaskFromInboxActionItem(item, summaryByUid, idOffset = 0) {
+        const sources = (item.source_uids || []).map(u => summaryByUid.get(u)).filter(Boolean);
+        const primary = sources[0] || {};
+        const id = Date.now() + idOffset;
+        return {
+            id,
+            task_id: `inbox-task-${id}`,
+            text: item.task,
+            priority: item.priority === 'high' ? 'high' : 'normal',
+            done: false,
+            source: 'inbox',
+            due: item.due || '',
+            context: item.context || '',
+            permalink: primary.permalink || '',
+            sender: primary.sender || '',
+            inbox: primary.inbox || '',
+            email_subject: primary.subject || '',
+            source_uids: item.source_uids || [],
+            created_at: new Date().toISOString(),
+        };
+    }
+
+    // Adds new inbox action items to the Scratchpad task list (skips duplicates & previously dismissed)
+    function mergeInboxActionItemsIntoTasks(items, summaryByUid, opts = {}) {
+        const tasks = getStoredTasks().slice();
+        let added = 0;
+        let duplicates = 0;
+        let dismissed = 0;
+        (items || []).forEach((item, idx) => {
+            if (!item || !item.task) return;
+            const existing = findMatchingTask(tasks, item.task);
+            if (existing) {
+                duplicates++;
+                // Enrich an existing inbox task with a newly discovered due date / higher priority
+                if (existing.source === 'inbox' && !existing.done) {
+                    if (!existing.due && item.due) existing.due = item.due;
+                    if (item.priority === 'high' && existing.priority === 'normal') existing.priority = 'high';
+                }
+                return;
+            }
+            if (!opts.force && isInboxTaskDismissed(item.task)) {
+                dismissed++;
+                return;
+            }
+            if (opts.force) forgetDismissedInboxTask(item.task);
+            tasks.unshift(buildTaskFromInboxActionItem(item, summaryByUid, idx));
+            added++;
+        });
+        saveTasks(tasks);
+        return { added, duplicates, dismissed };
+    }
+
+    function getCachedInboxBundle() {
+        try {
+            const b = JSON.parse(localStorage.getItem(INBOX_NEWS_CACHE_KEY) || 'null');
+            return b && b.synthesis ? b : null;
+        } catch (e) { return null; }
+    }
+
+    function renderInboxActionItemsView(bundle, summaryByUid) {
+        const items = Array.isArray(bundle.actionItems) ? bundle.actionItems : null;
+        if (!items) {
+            return `
+                <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-5 text-center space-y-2.5">
+                    <p class="text-xs text-slate-300">No to-do list extracted for this inbox scan yet.</p>
+                    <button type="button" onclick="extractInboxActionItemsToTasks()" class="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold"><i class="fas fa-tasks mr-1"></i>Extract To-Dos Now</button>
+                </div>`;
+        }
+        if (!items.length) {
+            return `<div class="bg-slate-950/60 border border-slate-800 rounded-xl p-5 text-center text-xs text-slate-400">No action items found in the scanned emails. Inbox zero on to-dos!</div>`;
+        }
+        const statusMeta = {
+            added: { label: 'In Tasks', cls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30', icon: 'fa-check' },
+            done: { label: 'Completed', cls: 'bg-slate-800 text-slate-400 border border-slate-700', icon: 'fa-check-double' },
+            dismissed: { label: 'Dismissed', cls: 'bg-slate-800 text-slate-500 border border-slate-700', icon: 'fa-eye-slash' },
+        };
+        const rows = items.map((it, idx) => {
+            const st = getInboxActionItemStatus(it);
+            const meta = statusMeta[st];
+            const srcs = (it.source_uids || []).map(u => summaryByUid.get(u)).filter(Boolean);
+            const srcHtml = srcs.slice(0, 3).map(s => s.permalink
+                ? `<a href="${escapeHtml(s.permalink)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(`${s.inbox}: ${s.subject}`)}" class="text-[10px] text-sky-400 hover:text-sky-300 hover:underline truncate max-w-[180px]">${escapeHtml(s.sender.slice(0, 28))}</a>`
+                : `<span class="text-[10px] text-slate-500 truncate max-w-[180px]">${escapeHtml(s.sender.slice(0, 28))}</span>`).join('<span class="text-slate-600">·</span>');
+            const actionBtn = meta
+                ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1 ${meta.cls}"><i class="fas ${meta.icon} text-[9px]"></i>${meta.label}</span>`
+                : `<button type="button" onclick="addInboxActionItemToTasks(${idx})" class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 text-[10px] font-bold transition"><i class="fas fa-plus mr-1"></i>Add</button>`;
+            const restoreBtn = st === 'dismissed'
+                ? `<button type="button" onclick="addInboxActionItemToTasks(${idx}, true)" class="text-[10px] text-slate-400 hover:text-amber-300 underline">Re-add</button>`
+                : '';
+            return `
+                <li class="flex items-start justify-between gap-3 p-3 rounded-xl bg-slate-950/70 border ${it.priority === 'high' ? 'border-rose-500/30' : 'border-slate-800'}">
+                    <div class="min-w-0 flex-1 space-y-1">
+                        <div class="text-xs text-slate-100 font-semibold leading-snug ${st === 'done' ? 'line-through text-slate-500' : ''}">${escapeHtml(it.task)}</div>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            ${it.priority === 'high' ? '<span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-rose-500/15 text-rose-300 border border-rose-500/30">High</span>' : ''}
+                            ${renderTaskDueChip(it.due)}
+                            ${it.context ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-mono bg-slate-800 text-slate-400 border border-slate-700/60">${escapeHtml(it.context)}</span>` : ''}
+                            ${srcHtml}
+                        </div>
+                    </div>
+                    <div class="flex flex-col items-end gap-1 flex-shrink-0">${actionBtn}${restoreBtn}</div>
+                </li>`;
+        }).join('');
+        const newCount = items.filter(it => getInboxActionItemStatus(it) === 'new').length;
+        return `
+            <div class="text-[11px] text-slate-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <span><i class="fas fa-tasks text-amber-400 mr-1.5"></i><strong>${items.length} action items</strong> extracted from your emails &mdash; new ones are added automatically to <strong>Scratchpad &rarr; Immediate Tasks</strong>.</span>
+                <div class="flex items-center gap-1.5">
+                    ${newCount ? `<button type="button" onclick="addAllInboxActionItemsToTasks()" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-bold transition"><i class="fas fa-plus mr-1"></i>Add ${newCount} to Tasks</button>` : ''}
+                    <button type="button" onclick="switchTab('tab-scratchpad')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] font-semibold transition">Open Tasks <i class="fas fa-arrow-right ml-1 text-[9px]"></i></button>
+                </div>
+            </div>
+            <ul class="space-y-2 max-h-[640px] overflow-y-auto pr-1">${rows}</ul>`;
+    }
+
+    window.addInboxActionItemToTasks = function (idx, force = false) {
+        const bundle = getCachedInboxBundle();
+        const item = bundle && Array.isArray(bundle.actionItems) ? bundle.actionItems[idx] : null;
+        if (!item) return;
+        const summaryByUid = new Map((bundle.emailSummaries || []).map(s => [s.uid, s]));
+        const res = mergeInboxActionItemsIntoTasks([item], summaryByUid, { force: true });
+        showPortalToast(res.added ? 'Added to Scratchpad tasks' : 'Already in your task list', res.added ? 'success' : 'info');
+        renderDashboardInboxNews(bundle);
+    };
+
+    window.addAllInboxActionItemsToTasks = function () {
+        const bundle = getCachedInboxBundle();
+        if (!bundle || !Array.isArray(bundle.actionItems)) return;
+        const summaryByUid = new Map((bundle.emailSummaries || []).map(s => [s.uid, s]));
+        const fresh = bundle.actionItems.filter(it => getInboxActionItemStatus(it) === 'new');
+        const res = mergeInboxActionItemsIntoTasks(fresh, summaryByUid);
+        showPortalToast(`Added ${res.added} inbox to-do${res.added === 1 ? '' : 's'} to Scratchpad tasks`);
+        renderDashboardInboxNews(bundle);
+    };
+
+    // Re-runs Stage 3 on the cached inbox scan (or performs a full scan if none is cached)
+    window.extractInboxActionItemsToTasks = async function () {
+        const bundle = getCachedInboxBundle();
+        if (!bundle || !Array.isArray(bundle.emailSummaries) || !bundle.emailSummaries.length) {
+            if (!getInboxBridges().some(b => b.enabled !== false)) {
+                switchTab('tab-dashboard');
+                toggleInboxBridgeConfigDrawer(true);
+                showPortalToast('Connect a Gmail inbox bridge first to extract to-dos from your email.', 'warn');
+                return;
+            }
+            showPortalToast('Scanning your inboxes to extract news & to-dos...', 'info');
+            await refreshDashboardInboxNews(true);
+            return;
+        }
+        if (_inboxNewsBusy) return;
+        _inboxNewsBusy = true;
+        const btns = Array.from(document.querySelectorAll('[data-inbox-todo-btn]'));
+        btns.forEach(b => { b.disabled = true; b.dataset.prevHtml = b.innerHTML; b.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Extracting...</span>'; });
+        try {
+            const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+            const stage3 = await consolidateInboxActionItems(bundle.emailSummaries, apiKey, setInboxNewsStatus);
+            bundle.actionItems = stage3.items;
+            bundle.actionItemsAt = new Date().toISOString();
+            try { localStorage.setItem(INBOX_NEWS_CACHE_KEY, JSON.stringify(bundle)); } catch (e) { }
+            const summaryByUid = new Map(bundle.emailSummaries.map(s => [s.uid, s]));
+            const res = mergeInboxActionItemsIntoTasks(stage3.items, summaryByUid);
+            setInboxNewsStatus('');
+            renderDashboardInboxNews(bundle);
+            showPortalToast(`Extracted ${stage3.items.length} action items — added ${res.added} new to-do${res.added === 1 ? '' : 's'} to Scratchpad tasks${stage3.usedGemini ? '' : ' (local)'}`);
+        } catch (err) {
+            setInboxNewsStatus(`To-do extraction error: ${err.message}`);
+            showPortalToast(`To-do extraction failed: ${err.message}`, 'error');
+        } finally {
+            _inboxNewsBusy = false;
+            btns.forEach(b => { b.disabled = false; if (b.dataset.prevHtml) b.innerHTML = b.dataset.prevHtml; });
+        }
+    };
+
+    // -------------------------------------------------------------------------
     // UI Renderers: Synthesized News Stories + Stage-1 Audit Summaries View
     // -------------------------------------------------------------------------
     function formatShortInboxDate(rawDate) {
@@ -9545,7 +10041,8 @@ ${JSON.stringify(compactSummaries)}`;
 
         if (filtersEl) filtersEl.classList.remove('hidden');
         if (badgeEl) {
-            badgeEl.textContent = `${stories.length} stories from ${bundle.totalEmails || summaries.length} emails • ${bundle.modeLabel || 'AI Synthesis'}`;
+            const todoCount = Array.isArray(bundle.actionItems) ? ` • ${bundle.actionItems.length} to-dos` : '';
+            badgeEl.textContent = `${stories.length} stories${todoCount} from ${bundle.totalEmails || summaries.length} emails • ${bundle.modeLabel || 'AI Synthesis'}`;
         }
         if (metaEl) {
             const ts = bundle.generatedAt ? new Date(bundle.generatedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : '';
@@ -9554,6 +10051,12 @@ ${JSON.stringify(compactSummaries)}`;
         }
 
         const f = _inboxNewsFilter;
+
+        // Stage-3 To-Do View: action items extracted from emails (synced into Scratchpad tasks)
+        if (f === 'actions') {
+            bodyEl.innerHTML = renderInboxActionItemsView(bundle, summaryByUid);
+            return;
+        }
 
         // Stage-1 Audit View: inspect the extracted summary of every individual email
         if (f === 'summaries') {
@@ -9633,6 +10136,17 @@ ${JSON.stringify(compactSummaries)}`;
                 }
                 lines.push('');
             });
+            if (Array.isArray(bundle.actionItems) && bundle.actionItems.length) {
+                lines.push('## Action Items (To-Do)');
+                bundle.actionItems.forEach(it => {
+                    const src = (it.source_uids || []).map(u => summaryByUid.get(u)).filter(Boolean)[0];
+                    const due = it.due ? ` (due ${it.due})` : '';
+                    const prio = it.priority === 'high' ? ' **[HIGH]**' : '';
+                    const from = src ? ` — ${src.permalink ? `[${src.sender}](${src.permalink})` : src.sender}` : '';
+                    lines.push(`- [ ] ${it.task}${due}${prio}${from}`);
+                });
+                lines.push('');
+            }
             await navigator.clipboard.writeText(lines.join('\n'));
             showPortalToast('Copied synthesized Inbox News Briefing (Markdown) to clipboard!');
         } catch (e) {
@@ -9732,6 +10246,14 @@ ${JSON.stringify(compactSummaries)}`;
             // STAGE 2: Synthesize a curated list of News Stories from the Stage-1 summaries
             const stage2 = await synthesizeNewsFromSummaries(stage1.summaries, apiKey, setInboxNewsStatus);
 
+            // STAGE 3: Consolidate action items into a de-duplicated to-do list
+            let stage3 = { items: [], usedGemini: false };
+            try {
+                stage3 = await consolidateInboxActionItems(stage1.summaries, apiKey, setInboxNewsStatus);
+            } catch (e) {
+                console.warn('[Portal Inbox To-Dos] Stage 3 failed:', e);
+            }
+
             const modeLabel = (stage1.usedGemini || stage2.usedGemini)
                 ? `Gemini (${_stickyWorkingFlashModel || 'Flash'})`
                 : (apiKey ? 'Local Synthesis (Quota Fallback)' : 'Local Synthesis');
@@ -9746,8 +10268,11 @@ ${JSON.stringify(compactSummaries)}`;
                 modeLabel,
                 emailSummaries: stage1.summaries,
                 synthesis: stage2.synthesis,
+                actionItems: stage3.items,
+                actionItemsAt: new Date().toISOString(),
             };
             try { localStorage.setItem(INBOX_NEWS_CACHE_KEY, JSON.stringify(bundle)); } catch (e) { }
+            const todoMerge = mergeInboxActionItemsIntoTasks(stage3.items, new Map(stage1.summaries.map(s => [s.uid, s])));
             renderDashboardInboxNews(bundle);
 
             if (fetchErrors.length) {
@@ -9757,7 +10282,8 @@ ${JSON.stringify(compactSummaries)}`;
             } else {
                 setInboxNewsStatus('');
             }
-            showPortalToast(`Synthesized ${stage2.synthesis.stories.length} news stories from ${emails.length} emails (${modeLabel})`);
+            const todoNote = todoMerge.added ? ` • ${todoMerge.added} new to-do${todoMerge.added === 1 ? '' : 's'} added to Scratchpad tasks` : '';
+            showPortalToast(`Synthesized ${stage2.synthesis.stories.length} news stories from ${emails.length} emails (${modeLabel})${todoNote}`);
         } catch (err) {
             setInboxNewsStatus(`Inbox Synthesis error: ${err.message}`);
             showPortalToast(`Inbox news synthesis failed: ${err.message}`, 'error');
