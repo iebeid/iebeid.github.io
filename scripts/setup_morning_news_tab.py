@@ -47,21 +47,19 @@ NAV_HTML = f"""{NAV_START}
 # Newspaper stylesheet (scoped to #tab-news so nothing else in the portal changes)
 # ---------------------------------------------------------------------------
 NEWS_CSS = r"""
-@import url('https://fonts.googleapis.com/css2?family=UnifrakturMaguntia&family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&display=swap');
-
 #tab-news { --np-paper:#fbf9f3; --np-ink:#121212; --np-ink-2:#363636; --np-ink-3:#6b6b6b; --np-rule:#cfc8b6; --np-rule-dark:#121212; --np-link:#326891;
-  --np-serif:'Libre Baskerville',Georgia,'Times New Roman',serif; --np-display:'Playfair Display',Georgia,'Times New Roman',serif; --np-black:'UnifrakturMaguntia','Old English Text MT','Playfair Display',Georgia,serif; }
-#tab-news .np-sheet { background:var(--np-paper); color:var(--np-ink); font-family:var(--np-serif); padding:22px 34px 38px; box-shadow:0 0 0 1px #0002,0 18px 50px #0007; border-radius:2px; }
-@media (max-width:640px){ #tab-news .np-sheet{ padding:14px 14px 28px; } }
+  --np-serif:'Libre Baskerville',Georgia,'Times New Roman',serif; --np-display:'Playfair Display',Georgia,'Times New Roman',serif; --np-black:'UnifrakturMaguntia','Old English Text MT','Playfair Display',Georgia,serif; --np-ar:'Amiri','Noto Naskh Arabic','Traditional Arabic',Tahoma,serif; }
+#tab-news .np-sheet { background:var(--np-paper); color:var(--np-ink); font-family:var(--np-serif); max-width:1240px; margin:0 auto; padding:26px 42px 44px; box-shadow:0 0 0 1px #0002,0 18px 50px #0007; border-radius:2px; }
+@media (max-width:768px){ #tab-news .np-sheet{ padding:16px 16px 30px; } }
 
 /* ---- Masthead ---- */
 #tab-news .np-masthead { text-align:center; padding-bottom:6px; }
-#tab-news .np-strip { display:flex; justify-content:space-between; align-items:flex-end; gap:12px; font-size:.68rem; letter-spacing:.08em; text-transform:uppercase; color:var(--np-ink-2); font-family:var(--np-display); border-bottom:1px solid var(--np-rule-dark); padding-bottom:5px; }
+#tab-news .np-strip { display:flex; justify-content:space-between; align-items:flex-end; gap:12px; font-size:.66rem; letter-spacing:.09em; text-transform:uppercase; color:var(--np-ink-2); font-family:var(--np-display); border-bottom:1px solid var(--np-rule-dark); padding-bottom:6px; }
 #tab-news .np-strip > div { flex:1; }
 #tab-news .np-strip > div:first-child { text-align:left; }
 #tab-news .np-strip > div:last-child { text-align:right; }
-#tab-news .np-title { font-family:var(--np-black); font-weight:400; font-size:clamp(2.6rem,7.2vw,5.4rem); line-height:1.02; margin:10px 0 4px; letter-spacing:.01em; color:var(--np-ink); }
-#tab-news .np-dateline { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; border-top:3px double var(--np-rule-dark); border-bottom:1px solid var(--np-rule-dark); padding:6px 2px; font-family:var(--np-display); font-size:.78rem; letter-spacing:.04em; color:var(--np-ink); }
+#tab-news .np-title { font-family:var(--np-black); font-weight:400; font-size:clamp(2.6rem,7.2vw,5.4rem); line-height:1.02; margin:12px 0 6px; letter-spacing:.01em; color:var(--np-ink); }
+#tab-news .np-dateline { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px 16px; border-top:3px double var(--np-rule-dark); border-bottom:1px solid var(--np-rule-dark); padding:7px 4px; font-family:var(--np-display); font-size:.78rem; letter-spacing:.04em; color:var(--np-ink); }
 #tab-news .np-dateline strong { font-weight:900; }
 #tab-news .np-sections { display:flex; flex-wrap:wrap; gap:4px 18px; }
 #tab-news .np-sections a { color:var(--np-ink); text-decoration:none; text-transform:uppercase; font-size:.68rem; letter-spacing:.12em; font-weight:700; border-bottom:1px solid transparent; padding-bottom:1px; cursor:pointer; }
@@ -69,12 +67,16 @@ NEWS_CSS = r"""
 #tab-news .np-motto { font-family:var(--np-display); font-style:italic; font-size:.8rem; color:var(--np-ink-3); }
 
 /* ---- Section chrome ---- */
-#tab-news .np-stack > * + * { margin-top:30px; }
-#tab-news .np-sheet section.np-section, #tab-news .np-sheet section.np-desk { background:transparent; border:0; border-top:4px solid var(--np-rule-dark); border-radius:0; box-shadow:none; padding:12px 0 0; }
-#tab-news .np-sheet h2 { font-family:var(--np-display); font-weight:900; font-size:1.55rem; line-height:1.15; color:var(--np-ink); letter-spacing:-.005em; }
+#tab-news .np-stack > * + * { margin-top:32px; }
+#tab-news .np-sheet section.np-section, #tab-news .np-sheet section.np-desk { background:transparent; border:0; border-top:4px solid var(--np-rule-dark); border-radius:0; box-shadow:none; padding:14px 0 0; }
+#tab-news .np-sheet h2 { font-family:var(--np-display); font-weight:900; font-size:1.6rem; line-height:1.15; color:var(--np-ink); letter-spacing:-.01em; }
 #tab-news .np-sheet h3 { font-family:var(--np-display); font-weight:900; color:var(--np-ink); line-height:1.2; }
 #tab-news .np-sheet h4 { font-family:var(--np-display); font-weight:700; color:var(--np-ink); line-height:1.25; }
-@media (min-width:1024px){ #tab-news #dashboard-weather-widget { border-left:1px solid var(--np-rule); padding-left:24px; margin-left:0; } #tab-news #dashboard-intel-row { column-gap:24px; } }
+#tab-news #dashboard-intel-row { align-items:start; row-gap:24px; }
+@media (min-width:1024px){
+  #tab-news #dashboard-intel-row { column-gap:28px; }
+  #tab-news #dashboard-weather-widget { border:1px solid var(--np-rule); border-top:4px solid var(--np-rule-dark); background:#f5f0e4; padding:14px 16px; align-self:start; height:auto; }
+}
 
 /* ---- Tailwind (dark) -> newsprint remapping for every widget and JS-rendered card ---- */
 #tab-news .np-sheet [class*="bg-slate-9"], #tab-news .np-sheet [class*="bg-gradient"] { background:transparent; background-image:none; }
@@ -129,11 +131,23 @@ NEWS_CSS = r"""
 @media (max-width:1023px){ #tab-news #dashboard-inbox-news-body > .grid { column-count:2; } }
 @media (max-width:640px){ #tab-news #dashboard-inbox-news-body > .grid { column-count:1; } }
 
-/* ---- Weather ---- */
-#tab-news #weather-current-box { background:transparent; border:0; border-top:1px solid var(--np-rule-dark); border-bottom:1px solid var(--np-rule-dark); border-radius:0; }
-#tab-news #weather-current-temp { font-family:var(--np-display); font-weight:900; font-size:2.6rem; color:var(--np-ink); }
-#tab-news #weather-forecast-grid > * { background:transparent; border:0; border-left:1px solid var(--np-rule); border-radius:0; }
+/* ---- Weather (compact NYT sidebar, never stretched) ---- */
+#tab-news #weather-current-box { background:transparent; border:0; border-top:1px solid var(--np-rule-dark); border-bottom:1px solid var(--np-rule-dark); border-radius:0; padding:10px 0; }
+#tab-news #weather-current-temp { font-family:var(--np-display); font-weight:900; font-size:2.35rem; color:var(--np-ink); }
+#tab-news #weather-forecast-grid { gap:4px; }
+#tab-news #weather-forecast-grid > * { background:transparent; border:0; border-left:1px solid var(--np-rule); border-radius:0; padding:4px 2px; }
 #tab-news #weather-forecast-grid > *:first-child { border-left:0; }
+
+/* ---- Egypt Arabic Local News (RTL Broadsheet) ---- */
+#tab-news .np-ar { direction:rtl; text-align:right; font-family:var(--np-ar); }
+#tab-news .np-ar h2, #tab-news .np-ar h3, #tab-news .np-ar a.np-hl { font-family:var(--np-ar); letter-spacing:0; }
+#tab-news .np-ar-cols { column-count:3; column-gap:28px; column-rule:1px solid var(--np-rule); margin-top:14px; }
+#tab-news .np-ar-cols > .np-item { break-inside:avoid; }
+#tab-news .np-ar .np-item a.np-hl { font-size:1.12rem; line-height:1.42; font-weight:700; }
+#tab-news .np-ar .np-item p { font-size:.92rem; line-height:1.7; }
+#tab-news .np-ar .np-meta { font-family:var(--np-ar); letter-spacing:0; font-size:.78rem; }
+@media (max-width:1023px){ #tab-news .np-ar-cols { column-count:2; } }
+@media (max-width:640px){ #tab-news .np-ar-cols { column-count:1; } }
 
 /* ---- Science Desk ---- */
 #tab-news .np-desk-head { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:10px; }
@@ -250,6 +264,33 @@ RESEARCH_HTML = """<!-- MORNING_NEWS_RESEARCH_START -->
 <!-- MORNING_NEWS_RESEARCH_END -->"""
 
 # ---------------------------------------------------------------------------
+# Egypt Local News (Arabic) - Al-Ahram, Akhbar El-Yom & Egypt Arabic Press
+# ---------------------------------------------------------------------------
+EGYPT_NEWS_HTML = """<!-- MORNING_NEWS_EGYPT_START -->
+<section id="dashboard-egypt-news-widget" class="np-desk np-ar" dir="rtl" lang="ar">
+  <div class="np-desk-head">
+    <div>
+      <div class="np-kicker">أخبار مصر المحلية &bull; الصحافة المصرية</div>
+      <h2>النسخة المصرية &mdash; الأهرام وأخبار اليوم</h2>
+      <p class="np-desk-sub">متابعة فورية لأحدث الأخبار المصرية من بوابة الأهرام وأخبار اليوم والصحف المصرية القومية والمستقلة.</p>
+    </div>
+    <div class="np-ctrls" dir="ltr">
+      <a class="np-btn" href="https://gate.ahram.org.eg/daily/" target="_blank" rel="noopener noreferrer">بوابة الأهرام &#8599;</a>
+      <a class="np-btn" href="https://akhbarelyom.com/" target="_blank" rel="noopener noreferrer">أخبار اليوم &#8599;</a>
+      <button type="button" class="np-btn" id="egypt-news-brief-btn" onclick="generateEgyptNewsBrief()">ملخص الذكاء</button>
+      <button type="button" class="np-btn is-on" id="egypt-news-refresh-btn" onclick="refreshEgyptLocalNews(true)">تحديث</button>
+    </div>
+  </div>
+  <div id="egypt-news-status" class="np-status"></div>
+  <div id="egypt-news-pills" class="np-pills" hidden></div>
+  <div id="egypt-news-brief-box" hidden></div>
+  <div id="egypt-news-body">
+    <div class="np-empty">جارٍ تحميل أخبار مصر المحلية&hellip;</div>
+  </div>
+</section>
+<!-- MORNING_NEWS_EGYPT_END -->"""
+
+# ---------------------------------------------------------------------------
 # Agenda (mirror of the Scratchpad Studio task list)
 # ---------------------------------------------------------------------------
 AGENDA_HTML = """<!-- MORNING_NEWS_AGENDA_START -->
@@ -258,10 +299,12 @@ AGENDA_HTML = """<!-- MORNING_NEWS_AGENDA_START -->
     <div>
       <div class="np-kicker">Today&rsquo;s Agenda</div>
       <h2>To-Do List &amp; Action Items</h2>
-      <p class="np-desk-sub" id="news-agenda-sub">Live mirror of Scratchpad Studio &rarr; Immediate Tasks, including action items pulled from your inbox.</p>
+      <p class="np-desk-sub" id="news-agenda-sub">Dynamic life-importance ranking across your Inbox (read &amp; unread), Remember links, Scratchpad notes &amp; manual tasks.</p>
     </div>
     <div class="np-ctrls">
-      <button type="button" class="np-btn" data-inbox-todo-btn="1" onclick="extractInboxActionItemsToTasks()" title="Extract action items from your connected inboxes">Pull from Inbox</button>
+      <button type="button" class="np-btn" data-inbox-todo-btn="1" onclick="extractInboxActionItemsToTasks(true)" title="Rescan read &amp; unread emails from your connected inboxes">Pull from Inbox</button>
+      <button type="button" class="np-btn" onclick="syncAllTodoSources(false)" title="Pull to-dos from Remember links, Scratchpad &amp; Inbox and re-rank by life importance">Sync All Sources</button>
+      <button type="button" class="np-btn is-on" id="agenda-ai-merge-btn" onclick="consolidateAndRankAllTodosWithAI()" title="Use Gemini AI to merge similar tasks and rank by life importance &amp; fulfillment">AI Merge &amp; Rank</button>
       <button type="button" class="np-btn" onclick="switchTab('tab-scratchpad')">Open Task Manager</button>
     </div>
   </div>
@@ -297,16 +340,18 @@ def build_tab_html() -> str:
       <nav class="np-sections" aria-label="Sections">
         <a onclick="scrollToNewsSection('dashboard-news-widget')">The Digest</a>
         <a onclick="scrollToNewsSection('dashboard-weather-widget')">Weather</a>
+        <a onclick="scrollToNewsSection('dashboard-egypt-news-widget')">Egypt (مصر)</a>
         <a onclick="scrollToNewsSection('dashboard-inbox-news-widget')">Inbox</a>
         <a onclick="scrollToNewsSection('dashboard-research-widget')">Science Desk</a>
         <a onclick="scrollToNewsSection('news-agenda-widget')">Agenda</a>
       </nav>
-      <button type="button" class="np-btn" onclick="refreshMorningNewsEdition()" title="Refresh the curated news, weather and research desk">Refresh Edition</button>
+      <button type="button" class="np-btn" onclick="refreshMorningNewsEdition()" title="Refresh the curated news, weather, Egypt news and research desk">Refresh Edition</button>
     </div>
   </header>
 
   <div class="np-stack" style="margin-top:22px">
 {DASHBOARD_WIDGETS_HTML}
+{EGYPT_NEWS_HTML}
 {RESEARCH_HTML}
 {AGENDA_HTML}
   </div>
@@ -319,6 +364,163 @@ def build_tab_html() -> str:
 def strip_block(html: str, start: str, end: str) -> str:
     pat = re.compile(r"\s*" + re.escape(start) + r".*?" + re.escape(end), re.S)
     return pat.sub("", html)
+
+
+INLINE_BM_START = "<!-- INLINE_BOOKMARK_EDITOR_START -->"
+INLINE_BM_END = "<!-- INLINE_BOOKMARK_EDITOR_END -->"
+
+INLINE_BM_EDITOR_HTML = f"""{INLINE_BM_START}
+<div id="inline-bookmark-editor" class="hidden bg-slate-900 p-6 rounded-2xl border border-sky-500/40 shadow-lg space-y-4">
+  <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+    <div>
+      <h3 id="inline-bm-form-title" class="serif-heading text-lg font-bold text-white flex items-center gap-2">
+        <i class="fas fa-plus-circle text-sky-400"></i> Add New Bookmark
+      </h3>
+      <p class="text-[11px] text-slate-400 mt-0.5">Add or update a bookmark inline with tags, folder hierarchy, notes, and quick-pin options.</p>
+    </div>
+    <button type="button" onclick="closeInlineBookmarkEditor()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs transition">
+      <i class="fas fa-times mr-1"></i>Close
+    </button>
+  </div>
+  <form id="inline-bookmark-form" onsubmit="submitInlineBookmarkForm(event)" class="space-y-4">
+    <input type="hidden" id="inline-bm-edit-id" value="" />
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div>
+        <label class="block text-[11px] font-semibold text-slate-400 uppercase mb-1">Title / Name *</label>
+        <input type="text" id="inline-bm-name" required placeholder="e.g. Canvas LMS, NSF Fastlane, arXiv..." class="w-full bg-slate-800 border border-slate-700 focus:border-sky-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none transition" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-semibold text-slate-400 uppercase mb-1">Destination URL *</label>
+        <input type="url" id="inline-bm-url" required placeholder="https://..." class="w-full bg-slate-800 border border-slate-700 focus:border-sky-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none transition" />
+      </div>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div>
+        <label class="block text-[11px] font-semibold text-slate-400 uppercase mb-1">Category / Top Folder *</label>
+        <select id="inline-bm-cat" class="w-full bg-slate-800 border border-slate-700 focus:border-sky-500 rounded-xl px-3 py-2 text-xs text-white outline-none">
+          <option value="Bookmarks">Bookmarks</option>
+          <option value="Dashboard">Dashboard</option>
+          <option value="Work">Work</option>
+          <option value="Research">Research</option>
+          <option value="Tools">Tools</option>
+          <option value="Life">Life</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-[11px] font-semibold text-slate-400 uppercase mb-1">Subfolder</label>
+        <input type="text" id="inline-bm-sub" list="inline-bm-sub-datalist" placeholder="e.g. Proteomics, Grants, Courses..." class="w-full bg-slate-800 border border-slate-700 focus:border-sky-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none transition" />
+        <datalist id="inline-bm-sub-datalist"></datalist>
+      </div>
+      <div>
+        <label class="block text-[11px] font-semibold text-slate-400 uppercase mb-1">Tags (comma-separated)</label>
+        <div class="flex gap-1.5">
+          <input type="text" id="inline-bm-tags" placeholder="nsf, grant, ai, protein..." class="flex-1 bg-slate-800 border border-slate-700 focus:border-sky-500 rounded-xl px-3 py-2 text-xs text-white outline-none transition" />
+          <button type="button" onclick="autoFillInlineBookmarkTags()" class="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-teal-600/30 text-teal-300 border border-teal-500/30 text-[11px] font-semibold transition" title="Auto-generate semantic search tags">Auto</button>
+        </div>
+      </div>
+    </div>
+    <div>
+      <label class="block text-[11px] font-semibold text-slate-400 uppercase mb-1">Description / Notes</label>
+      <textarea id="inline-bm-desc" rows="2" placeholder="Optional notes, context, or why this link matters..." class="w-full bg-slate-800 border border-slate-700 focus:border-sky-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none resize-none transition"></textarea>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+      <div class="flex flex-wrap items-center gap-5">
+        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+          <input type="checkbox" id="inline-bm-pin" class="rounded border-slate-700 bg-slate-800 text-amber-500 focus:ring-amber-500 h-4 w-4" />
+          <span><i class="fas fa-star text-amber-400 mr-1"></i>Pin to Top Favorites</span>
+        </label>
+        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+          <input type="checkbox" id="inline-bm-remember" class="rounded border-slate-700 bg-slate-800 text-emerald-500 focus:ring-emerald-500 h-4 w-4" />
+          <span><i class="fas fa-bookmark text-emerald-400 mr-1"></i>Add to Save for Later</span>
+        </label>
+      </div>
+      <div class="flex items-center gap-2">
+        <button type="button" onclick="closeInlineBookmarkEditor()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition">Cancel</button>
+        <button type="submit" id="inline-bm-submit-btn" class="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow-md shadow-sky-600/20 transition flex items-center gap-1.5">
+          <i class="fas fa-check"></i> <span>Save Bookmark</span>
+        </button>
+      </div>
+    </div>
+  </form>
+</div>
+{INLINE_BM_END}"""
+
+GLOBAL_SCOPE_PILLS_START = "<!-- GLOBAL_SEARCH_SCOPE_START -->"
+GLOBAL_SCOPE_PILLS_END = "<!-- GLOBAL_SEARCH_SCOPE_END -->"
+GLOBAL_SCOPE_PILLS_HTML = f"""{GLOBAL_SCOPE_PILLS_START}
+<div class="flex flex-wrap items-center gap-1.5 mb-4" id="global-search-scope-pills">
+  <button type="button" data-search-scope="all" onclick="setGlobalSearchScope('all')" class="global-scope-pill px-3 py-1 rounded-full text-[11px] font-semibold bg-sky-600 text-white transition">All (Portal + Website)</button>
+  <button type="button" data-search-scope="bookmarks" onclick="setGlobalSearchScope('bookmarks')" class="global-scope-pill px-3 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700 transition">Bookmarks</button>
+  <button type="button" data-search-scope="projects" onclick="setGlobalSearchScope('projects')" class="global-scope-pill px-3 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700 transition">Projects</button>
+  <button type="button" data-search-scope="website" onclick="setGlobalSearchScope('website')" class="global-scope-pill px-3 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700 transition">Website &amp; Docs</button>
+  <button type="button" data-search-scope="workspace" onclick="setGlobalSearchScope('workspace')" class="global-scope-pill px-3 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700 transition">Tasks, Notes &amp; News</button>
+</div>
+{GLOBAL_SCOPE_PILLS_END}"""
+
+
+def upgrade_home_and_bookmarks_ui(html: str) -> str:
+    # 1. Move Dashboard Search Section to the top of #tab-dashboard (right after <main ... id="tab-dashboard">)
+    search_start_marker = "<!-- Dashboard Search Section -->"
+    scratch_start_marker = "<!-- Quick Sticky Scratchpad"
+    s_idx = html.find(search_start_marker)
+    q_idx = html.find(scratch_start_marker)
+    dash_open = re.search(r'<main[^>]*id="tab-dashboard"[^>]*>', html)
+    if s_idx != -1 and q_idx != -1 and dash_open and s_idx > dash_open.end():
+        # Only move if it's currently after Hero Stats Grid (i.e. not already at top)
+        hero_idx = html.find("<!-- Hero Stats Grid -->")
+        if hero_idx != -1 and s_idx > hero_idx:
+            search_block = html[s_idx:q_idx]
+            html = html[:s_idx] + html[q_idx:]
+            dash_open = re.search(r'<main[^>]*id="tab-dashboard"[^>]*>', html)
+            html = html[:dash_open.end()] + "\n" + search_block + "\n" + html[dash_open.end():]
+
+    # 2. Update Smart Search copy & inject Global Search Scope pills
+    html = html.replace(
+        "Search your bookmarks with real-time similarity &amp; relevance ranking.",
+        "Search across everything: bookmarks, projects, website pages, publications, courses, documents, tasks &amp; notes.",
+    )
+    html = html.replace(
+        'placeholder="Search title, URL, domain, folder..."',
+        'placeholder="Search portal & website (links, projects, papers, tasks, notes)..."',
+    )
+    html = html.replace(
+        "Enter a query above to explore your bookmarks.",
+        "Enter a query above to search across your entire portal and main website.",
+    )
+    html = strip_block(html, GLOBAL_SCOPE_PILLS_START, GLOBAL_SCOPE_PILLS_END)
+    status_anchor = '<div class="text-xs text-slate-400 mb-4 hidden" id="dashboard-results-status"></div>'
+    if status_anchor in html:
+        html = html.replace(status_anchor, GLOBAL_SCOPE_PILLS_HTML + "\n" + status_anchor, 1)
+
+    # 3. Add "Pull To-Dos" button to Remember card & Quick Scratchpad
+    rem_btn_tag = 'id="remember-to-todos-btn"'
+    if rem_btn_tag not in html:
+        rem_anchor = '<button class="text-xs text-slate-400 hover:text-rose-400 transition hidden"'
+        if rem_anchor in html:
+            html = html.replace(
+                rem_anchor,
+                '<button type="button" id="remember-to-todos-btn" onclick="extractRememberToTodos(true)" class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 text-[11px] font-semibold transition flex items-center gap-1" title="Create to-do items for your Save for Later links"><i class="fas fa-tasks"></i> <span>To-Dos</span></button>\n' + rem_anchor,
+                1,
+            )
+
+    scr_todo_tag = 'id="scratchpad-extract-todos-btn"'
+    if scr_todo_tag not in html:
+        scr_anchor = '<button class="text-sky-400 hover:text-sky-300 font-semibold transition flex items-center gap-1" onclick="commitScratchToDb()"'
+        if scr_anchor in html:
+            html = html.replace(
+                scr_anchor,
+                '<button type="button" id="scratchpad-extract-todos-btn" onclick="extractScratchpadToTodos(true)" class="text-amber-400 hover:text-amber-300 font-semibold transition flex items-center gap-1" title="Extract action items from your scratchpad into your to-do list"><i class="fas fa-tasks"></i> Extract To-Dos</button>\n' + scr_anchor,
+                1,
+            )
+
+    # 4. Inject inline elaborate Bookmark Editor at top of #tab-bookmarks (replacing popup trigger)
+    html = strip_block(html, INLINE_BM_START, INLINE_BM_END)
+    bm_pills_anchor = "<!-- Category Filter Pills -->"
+    if bm_pills_anchor in html:
+        html = html.replace(bm_pills_anchor, INLINE_BM_EDITOR_HTML + "\n" + bm_pills_anchor, 1)
+    html = html.replace('onclick="openAddBookmarkModal()"', 'onclick="toggleInlineBookmarkEditor(true)"')
+
+    return html
 
 
 def main():
@@ -354,6 +556,8 @@ def main():
         raise SystemExit("[ERROR] Dashboard nav button not found")
     html = html[: nm.end()] + "\n" + NAV_HTML + html[nm.end():]
     html = html.replace("<span>Dashboard &amp; Launchpad</span>", "<span>Home &amp; Launchpad</span>")
+
+    html = upgrade_home_and_bookmarks_ui(html)
 
     cur.execute("UPDATE page_sections SET content_html = ? WHERE id = ?", (html, sid))
     conn.commit()

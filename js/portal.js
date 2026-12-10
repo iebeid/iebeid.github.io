@@ -1289,6 +1289,14 @@
         const bm = allBms.find(b => b.id === bmId);
         if (!bm) return;
 
+        // Prefer the inline Bookmarks Directory editor (no popup)
+        const inlineEditor = document.getElementById('inline-bookmark-editor');
+        if (inlineEditor) {
+            if (typeof window.switchTab === 'function') window.switchTab('tab-bookmarks');
+            window.toggleInlineBookmarkEditor(true, bm);
+            return;
+        }
+
         const modal = document.getElementById('add-bookmark-modal');
         if (!modal) return;
 
@@ -1492,6 +1500,185 @@
     };
     // Backwards compatibility alias
     window.refreshAITags = window.refreshPortal;
+
+    // -------------------------------------------------------------------------
+    // 6B. INLINE ELABORATE BOOKMARK CREATOR & EDITOR (No Popup)
+    // -------------------------------------------------------------------------
+    function populateInlineBookmarkDatalist() {
+        const dl = document.getElementById('inline-bm-sub-datalist');
+        const catSel = document.getElementById('inline-bm-cat');
+        const allBms = getAllBookmarks();
+        if (dl) {
+            const subs = Array.from(new Set(allBms.map(b => b.subfolder).filter(Boolean))).sort();
+            dl.innerHTML = subs.map(s => `<option value="${escapeHtml(s)}">`).join('');
+        }
+        if (catSel) {
+            const existingVals = new Set(Array.from(catSel.options).map(o => o.value));
+            Array.from(new Set(allBms.map(b => b.category).filter(Boolean))).forEach(c => {
+                if (!existingVals.has(c)) {
+                    const opt = document.createElement('option');
+                    opt.value = c;
+                    opt.textContent = c;
+                    catSel.appendChild(opt);
+                }
+            });
+        }
+    }
+
+    window.toggleInlineBookmarkEditor = function (forceOpen, bmToEdit = null) {
+        const panel = document.getElementById('inline-bookmark-editor');
+        if (!panel) return;
+        const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : panel.classList.contains('hidden');
+        if (!shouldOpen) {
+            panel.classList.add('hidden');
+            return;
+        }
+        populateInlineBookmarkDatalist();
+
+        const titleEl = document.getElementById('inline-bm-form-title');
+        const editIdEl = document.getElementById('inline-bm-edit-id');
+        const nameEl = document.getElementById('inline-bm-name');
+        const urlEl = document.getElementById('inline-bm-url');
+        const catEl = document.getElementById('inline-bm-cat');
+        const subEl = document.getElementById('inline-bm-sub');
+        const tagsEl = document.getElementById('inline-bm-tags');
+        const descEl = document.getElementById('inline-bm-desc');
+        const pinEl = document.getElementById('inline-bm-pin');
+        const remEl = document.getElementById('inline-bm-remember');
+        const submitBtn = document.getElementById('inline-bm-submit-btn');
+
+        if (bmToEdit) {
+            if (titleEl) titleEl.innerHTML = '<i class="fas fa-pen text-sky-400"></i> Edit Bookmark';
+            if (editIdEl) editIdEl.value = String(bmToEdit.id);
+            if (nameEl) nameEl.value = bmToEdit.name || '';
+            if (urlEl) urlEl.value = bmToEdit.url || '';
+            if (catEl) catEl.value = bmToEdit.category || 'Bookmarks';
+            if (subEl) subEl.value = bmToEdit.subfolder || '';
+            if (tagsEl) tagsEl.value = bmToEdit.ai_tags || '';
+            if (descEl) descEl.value = bmToEdit.description || '';
+            if (pinEl) pinEl.checked = getPinnedIds().includes(bmToEdit.id);
+            if (remEl) remEl.checked = getRememberedIds().includes(bmToEdit.id);
+            if (submitBtn) submitBtn.innerHTML = '<i class="fas fa-save"></i> <span>Update Bookmark</span>';
+        } else {
+            if (titleEl) titleEl.innerHTML = '<i class="fas fa-plus-circle text-sky-400"></i> Add New Bookmark';
+            if (editIdEl) editIdEl.value = '';
+            if (nameEl) nameEl.value = '';
+            if (urlEl) urlEl.value = '';
+            if (catEl) catEl.value = (activeCategory !== 'all' && activeCategory !== 'pinned') ? activeCategory : 'Bookmarks';
+            if (subEl) subEl.value = activeSubfolder || '';
+            if (tagsEl) tagsEl.value = '';
+            if (descEl) descEl.value = '';
+            if (pinEl) pinEl.checked = false;
+            if (remEl) remEl.checked = false;
+            if (submitBtn) submitBtn.innerHTML = '<i class="fas fa-check"></i> <span>Save Bookmark</span>';
+        }
+
+        panel.classList.remove('hidden');
+        panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        if (nameEl) setTimeout(() => nameEl.focus(), 120);
+    };
+
+    window.closeInlineBookmarkEditor = function () {
+        const panel = document.getElementById('inline-bookmark-editor');
+        if (panel) panel.classList.add('hidden');
+    };
+
+    window.autoFillInlineBookmarkTags = function () {
+        const name = document.getElementById('inline-bm-name')?.value.trim() || '';
+        const url = document.getElementById('inline-bm-url')?.value.trim() || '';
+        const cat = document.getElementById('inline-bm-cat')?.value || 'Bookmarks';
+        const sub = document.getElementById('inline-bm-sub')?.value.trim() || 'General';
+        let domain = 'web';
+        try { domain = new URL(url.startsWith('http') ? url : `https://${url}`).hostname.replace(/^www\./, ''); } catch (e) { }
+        const tagsEl = document.getElementById('inline-bm-tags');
+        if (tagsEl) tagsEl.value = generateSemanticTags(name || domain, domain, sub, cat);
+    };
+
+    window.submitInlineBookmarkForm = function (event) {
+        if (event) event.preventDefault();
+        const editIdVal = document.getElementById('inline-bm-edit-id')?.value;
+        const name = document.getElementById('inline-bm-name')?.value.trim() || '';
+        let url = document.getElementById('inline-bm-url')?.value.trim() || '';
+        const category = document.getElementById('inline-bm-cat')?.value || 'Bookmarks';
+        const subfolder = document.getElementById('inline-bm-sub')?.value.trim() || 'General';
+        const customTags = document.getElementById('inline-bm-tags')?.value.trim() || '';
+        const customDesc = document.getElementById('inline-bm-desc')?.value.trim() || '';
+        const isPin = Boolean(document.getElementById('inline-bm-pin')?.checked);
+        const isRemember = Boolean(document.getElementById('inline-bm-remember')?.checked);
+
+        if (!name || !url) return;
+        if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+
+        let domain = 'web';
+        try { domain = new URL(url).hostname.replace(/^www\./, ''); } catch (err) { domain = url.split('/')[2] || 'web'; }
+
+        const finalTags = customTags || generateSemanticTags(name, domain, subfolder, category);
+        const finalDesc = customDesc || generateBookmarkDescription(name, domain, subfolder, category, url);
+
+        let targetId;
+        if (editIdVal) {
+            targetId = isNaN(Number(editIdVal)) ? editIdVal : Number(editIdVal);
+            const custom = getCustomBookmarks();
+            const idx = custom.findIndex(b => b.id === targetId);
+            const updatedObj = {
+                id: targetId,
+                name,
+                url,
+                category,
+                subfolder,
+                path: `${category} / ${subfolder}`,
+                path_parts: [category, subfolder],
+                domain,
+                ai_tags: finalTags,
+                description: finalDesc,
+                isCustom: true,
+            };
+            if (idx !== -1) custom[idx] = { ...custom[idx], ...updatedObj };
+            else custom.unshift(updatedObj);
+            saveCustomBookmarks(custom);
+        } else {
+            targetId = Date.now();
+            const newBm = {
+                id: targetId,
+                name,
+                url,
+                category,
+                subfolder,
+                path: `${category} / ${subfolder}`,
+                path_parts: [category, subfolder],
+                domain,
+                ai_tags: finalTags,
+                description: finalDesc,
+                isCustom: true,
+            };
+            const custom = getCustomBookmarks();
+            custom.unshift(newBm);
+            saveCustomBookmarks(custom);
+
+            const stats = getUsageStats();
+            stats[String(targetId)] = { count: 1, lastUsed: Date.now() };
+            saveUsageStats(stats);
+        }
+
+        try {
+            const dynamicTags = JSON.parse(localStorage.getItem('portal_ai_tags_cache') || '{}');
+            dynamicTags[targetId] = finalTags;
+            localStorage.setItem('portal_ai_tags_cache', JSON.stringify(dynamicTags));
+        } catch (e) { }
+
+        let pinned = getPinnedIds().filter(id => id !== targetId);
+        if (isPin) pinned.unshift(targetId);
+        localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(pinned));
+
+        let remembered = getRememberedIds().filter(id => id !== targetId);
+        if (isRemember) remembered.unshift(targetId);
+        saveRememberedIds(remembered);
+
+        closeInlineBookmarkEditor();
+        renderAll();
+        if (searchQuery && searchQuery.trim()) renderDashboardSearchResults();
+        showPortalToast(editIdVal ? `Updated "${name}"` : `Added "${name}" to ${category}`);
+    };
 
     function initAddBookmarkForm() {
         const form = document.getElementById('add-bookmark-form');
@@ -2005,18 +2192,298 @@
         });
     }
 
+    let globalSearchScope = 'all';
+
+    window.setGlobalSearchScope = function (scope) {
+        globalSearchScope = scope || 'all';
+        document.querySelectorAll('#global-search-scope-pills .global-scope-pill').forEach(btn => {
+            const active = btn.getAttribute('data-search-scope') === globalSearchScope;
+            btn.className = active
+                ? 'global-scope-pill px-3 py-1 rounded-full text-[11px] font-semibold bg-sky-600 text-white transition'
+                : 'global-scope-pill px-3 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700 transition';
+        });
+        renderDashboardSearchResults();
+    };
+
+    function stripHtmlQuick(html) {
+        return String(html || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function scoreGlobalTextMatch(hay, title, qLower, qTerms) {
+        if (!hay) return 0;
+        const h = hay.toLowerCase();
+        if (!qTerms.every(t => h.includes(t))) return 0;
+        let score = 45;
+        const t = String(title || '').toLowerCase();
+        if (t === qLower) score += 60;
+        else if (t.includes(qLower)) score += 35;
+        else if (h.includes(qLower)) score += 18;
+        qTerms.forEach(term => { if (t.includes(term)) score += 10; });
+        return score;
+    }
+
+    function buildGlobalNonBookmarkResults(query, scope) {
+        const qLower = query.toLowerCase();
+        const qTerms = qLower.split(/\s+/).filter(Boolean);
+        if (!qTerms.length) return [];
+
+        const db = window.__SITE_DATABASE || {};
+        const out = [];
+        const include = (group) => scope === 'all' || scope === group;
+
+        if (include('projects')) {
+            const projs = (typeof portalProjectsState !== 'undefined' && Array.isArray(portalProjectsState.projects) && portalProjectsState.projects.length)
+                ? portalProjectsState.projects
+                : (Array.isArray(db.projects) ? db.projects : []);
+            projs.forEach(p => {
+                const hay = `${p.title || ''} ${p.tagline || ''} ${p.short_summary || ''} ${p.category || ''} ${p.keywords || ''} ${p.tech_stack || ''} ${p.grant_award || ''} ${p.slug || ''}`;
+                const sc = scoreGlobalTextMatch(hay, p.title, qLower, qTerms);
+                if (sc > 0) {
+                    out.push({
+                        kind: 'project',
+                        badge: 'Project',
+                        badgeCls: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
+                        icon: 'fa-project-diagram',
+                        title: p.title || p.slug,
+                        subtitle: [p.category, p.status, p.year_start].filter(Boolean).join(' • '),
+                        snippet: p.tagline || p.short_summary || '',
+                        score: sc + 5,
+                        actionType: 'tab',
+                        tabId: 'tab-projects',
+                        actionLabel: 'Open in Projects Hub',
+                    });
+                }
+            });
+        }
+
+        if (include('website')) {
+            (Array.isArray(db.pages) ? db.pages : []).forEach(pg => {
+                const secText = Array.isArray(pg.sections) ? pg.sections.map(s => stripHtmlQuick(s.content_html)).join(' ').slice(0, 4000) : '';
+                const hay = `${pg.title || ''} ${pg.subtitle || ''} ${pg.description || ''} ${pg.slug || ''} ${secText}`;
+                const sc = scoreGlobalTextMatch(hay, pg.title, qLower, qTerms);
+                if (sc > 0) {
+                    const href = pg.rel_path ? `../../${pg.rel_path.replace(/^\/+/, '')}` : `../../`;
+                    out.push({
+                        kind: 'website',
+                        badge: 'Website Page',
+                        badgeCls: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
+                        icon: 'fa-globe',
+                        title: pg.title || pg.slug,
+                        subtitle: pg.rel_path || pg.slug,
+                        snippet: pg.description || pg.subtitle || secText.slice(0, 160),
+                        score: sc + 4,
+                        actionType: 'url',
+                        url: href,
+                        actionLabel: 'Open Page',
+                    });
+                }
+            });
+
+            (Array.isArray(db.publications) ? db.publications : []).forEach(pub => {
+                const hay = `${pub.title || ''} ${pub.authors || ''} ${pub.venue || ''} ${pub.year || ''} ${pub.doi || ''}`;
+                const sc = scoreGlobalTextMatch(hay, pub.title, qLower, qTerms);
+                if (sc > 0) {
+                    const href = pub.url || (pub.doi ? `https://doi.org/${pub.doi}` : (pub.pdf_path ? `../../${pub.pdf_path}` : '../../pages/scholarship/scholarship.html'));
+                    out.push({
+                        kind: 'publication',
+                        badge: 'Publication',
+                        badgeCls: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+                        icon: 'fa-book-open',
+                        title: pub.title,
+                        subtitle: [pub.venue, pub.year].filter(Boolean).join(' • '),
+                        snippet: pub.authors || '',
+                        score: sc + 6,
+                        actionType: 'url',
+                        url: href,
+                        actionLabel: 'Open Paper',
+                    });
+                }
+            });
+
+            (Array.isArray(db.courses) ? db.courses : []).forEach(c => {
+                const hay = `${c.code || ''} ${c.title || ''} ${c.institution || ''} ${c.term || ''} ${c.description || ''}`;
+                const sc = scoreGlobalTextMatch(hay, `${c.code} ${c.title}`, qLower, qTerms);
+                if (sc > 0) {
+                    out.push({
+                        kind: 'course',
+                        badge: 'Course',
+                        badgeCls: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+                        icon: 'fa-graduation-cap',
+                        title: `${c.code ? c.code + ': ' : ''}${c.title}`,
+                        subtitle: [c.institution, c.term].filter(Boolean).join(' • '),
+                        snippet: c.description || '',
+                        score: sc,
+                        actionType: 'url',
+                        url: '../../pages/teaching/teaching.html',
+                        actionLabel: 'Open Teaching',
+                    });
+                }
+            });
+
+            (Array.isArray(db.documents) ? db.documents : []).forEach(doc => {
+                const hay = `${doc.title || ''} ${doc.filename || ''} ${doc.category || ''} ${doc.rel_path || ''}`;
+                const sc = scoreGlobalTextMatch(hay, doc.title || doc.filename, qLower, qTerms);
+                if (sc > 0) {
+                    out.push({
+                        kind: 'document',
+                        badge: 'Document',
+                        badgeCls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+                        icon: 'fa-file-alt',
+                        title: doc.title || doc.filename,
+                        subtitle: doc.category || doc.rel_path,
+                        snippet: doc.rel_path || '',
+                        score: sc,
+                        actionType: 'url',
+                        url: `../../${String(doc.rel_path || '').replace(/^\/+/, '')}`,
+                        actionLabel: 'Open File',
+                    });
+                }
+            });
+
+            (Array.isArray(db.contacts) ? db.contacts : []).forEach(ct => {
+                const hay = `${ct.name || ''} ${ct.role || ''} ${ct.organization || ''} ${ct.email || ''} ${ct.category || ''}`;
+                const sc = scoreGlobalTextMatch(hay, ct.name, qLower, qTerms);
+                if (sc > 0) {
+                    out.push({
+                        kind: 'contact',
+                        badge: 'Contact',
+                        badgeCls: 'bg-slate-700 text-slate-200 border-slate-600',
+                        icon: 'fa-address-card',
+                        title: ct.name,
+                        subtitle: [ct.role, ct.organization].filter(Boolean).join(' • '),
+                        snippet: ct.email || ct.phone || '',
+                        score: sc,
+                        actionType: 'url',
+                        url: ct.email ? `mailto:${ct.email}` : '../../pages/relations/relations.html',
+                        actionLabel: ct.email ? 'Email' : 'View',
+                    });
+                }
+            });
+        }
+
+        if (include('workspace')) {
+            (typeof getStoredTasks === 'function' ? getStoredTasks() : []).forEach(t => {
+                const hay = `${t.text || t.title || ''} ${t.context || ''} ${t.sender || ''} ${t.source || ''}`;
+                const sc = scoreGlobalTextMatch(hay, t.text || t.title, qLower, qTerms);
+                if (sc > 0) {
+                    out.push({
+                        kind: 'task',
+                        badge: t.done ? 'Done Task' : 'To-Do Task',
+                        badgeCls: t.done ? 'bg-slate-800 text-slate-400 border-slate-700' : 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+                        icon: 'fa-tasks',
+                        title: t.text || t.title,
+                        subtitle: [t.source ? `Source: ${t.source}` : 'Manual', t.due ? `Due ${t.due}` : ''].filter(Boolean).join(' • '),
+                        snippet: t.email_subject || t.context || '',
+                        score: sc + 4,
+                        actionType: 'tab',
+                        tabId: 'tab-scratchpad',
+                        actionLabel: 'Open Tasks',
+                    });
+                }
+            });
+
+            const activeScratch = (localStorage.getItem(SCRATCHPAD_KEY) || '').trim();
+            if (activeScratch && scoreGlobalTextMatch(activeScratch, 'Active Scratchpad', qLower, qTerms) > 0) {
+                out.push({
+                    kind: 'scratch',
+                    badge: 'Active Scratchpad',
+                    badgeCls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+                    icon: 'fa-pen-fancy',
+                    title: 'Active Working Scratchpad Buffer',
+                    subtitle: 'Live synced notepad',
+                    snippet: activeScratch.slice(0, 180),
+                    score: 65,
+                    actionType: 'tab',
+                    tabId: 'tab-scratchpad',
+                    actionLabel: 'Open Scratchpad',
+                });
+            }
+
+            (typeof getScratchesDb === 'function' ? getScratchesDb() : []).forEach(scEntry => {
+                const hay = `${scEntry.title || ''} ${scEntry.content || ''}`;
+                const sc = scoreGlobalTextMatch(hay, scEntry.title, qLower, qTerms);
+                if (sc > 0) {
+                    out.push({
+                        kind: 'scratch',
+                        badge: 'Saved Note',
+                        badgeCls: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+                        icon: 'fa-sticky-note',
+                        title: scEntry.title || 'Saved Scratch',
+                        subtitle: scEntry.dateStr || '',
+                        snippet: String(scEntry.content || '').slice(0, 160),
+                        score: sc,
+                        actionType: 'tab',
+                        tabId: 'tab-scratchpad',
+                        actionLabel: 'Open Scratchpad',
+                    });
+                }
+            });
+
+            try {
+                const resCache = JSON.parse(localStorage.getItem('portal_research_desk_cache_v1') || '{}');
+                const items = Object.values(resCache).flatMap(e => (e && Array.isArray(e.items)) ? e.items : []);
+                const seenTi = new Set();
+                items.forEach(p => {
+                    if (!p || !p.title || seenTi.has(p.title)) return;
+                    const hay = `${p.title} ${p.venue || ''} ${p.abstract || ''} ${(p.authors || []).join(' ')}`;
+                    const sc = scoreGlobalTextMatch(hay, p.title, qLower, qTerms);
+                    if (sc > 0) {
+                        seenTi.add(p.title);
+                        out.push({
+                            kind: 'news',
+                            badge: 'Science Desk',
+                            badgeCls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+                            icon: 'fa-microscope',
+                            title: p.title,
+                            subtitle: [p.venue, p.date].filter(Boolean).join(' • '),
+                            snippet: String(p.abstract || '').slice(0, 160),
+                            score: sc,
+                            actionType: 'url',
+                            url: p.url || '#',
+                            actionLabel: 'Read Paper',
+                        });
+                    }
+                });
+            } catch (e) { }
+        }
+
+        return out;
+    }
+
+    function renderGlobalSearchCard(item, query) {
+        const actionBtn = item.actionType === 'tab'
+            ? `<button onclick="switchTab('${escapeHtml(item.tabId)}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-600 text-sky-300 hover:text-white text-xs font-semibold transition">${escapeHtml(item.actionLabel)} <i class="fas fa-arrow-right text-[9px]"></i></button>`
+            : `<a href="${escapeHtml(item.url || '#')}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition">${escapeHtml(item.actionLabel)} <i class="fas fa-external-link-alt text-[9px]"></i></a>`;
+        return `
+            <div class="bg-slate-900 border border-slate-800 hover:border-sky-500/50 rounded-xl p-4 flex flex-col justify-between shadow-sm hover:shadow-md transition">
+                <div>
+                    <div class="flex items-center justify-between gap-2 mb-2">
+                        <span class="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${item.badgeCls}">
+                            <i class="fas ${item.icon} text-[9px]"></i> ${escapeHtml(item.badge)}
+                        </span>
+                        <span class="text-[10px] font-mono text-slate-500 truncate max-w-[160px]">${escapeHtml(item.subtitle || '')}</span>
+                    </div>
+                    <h3 class="text-sm font-bold text-slate-100 leading-snug line-clamp-2 mb-1.5">${highlightTokens(escapeHtml(item.title || ''), query)}</h3>
+                    ${item.snippet ? `<p class="text-[11px] text-slate-400 leading-relaxed line-clamp-2">${highlightTokens(escapeHtml(item.snippet), query)}</p>` : ''}
+                </div>
+                <div class="flex items-center justify-end mt-4 pt-3 border-t border-slate-800/60">
+                    ${actionBtn}
+                </div>
+            </div>`;
+    }
+
     function renderDashboardSearchResults() {
         const grid = document.getElementById('dashboard-bookmarks-grid');
         const statusLabel = document.getElementById('dashboard-results-status');
         const noResults = document.getElementById('dashboard-no-results-msg');
         const emptyMsg = document.getElementById('dashboard-empty-search-msg');
-        
+
         if (!grid) return;
-        
+
         const allBms = getAllBookmarks();
         const pinnedIds = getPinnedIds();
         const query = searchQuery.trim();
-        
+
         if (!query && !aiSearchMode) {
             grid.innerHTML = '';
             statusLabel.classList.add('hidden');
@@ -2024,37 +2491,40 @@
             emptyMsg.classList.remove('hidden');
             return;
         }
-        
+
         emptyMsg.classList.add('hidden');
 
-        let rankedList = [];
-
+        let bmRanked = [];
         if (aiSearchMode) {
-            rankedList = allBms
+            bmRanked = allBms
                 .filter(bm => aiMatchedIds.includes(bm.id))
                 .map((bm, idx) => ({
+                    kind: 'bookmark',
                     bm,
                     score: 1000 - idx,
                     reason: 'AI Semantic Match',
-                    matchPct: Math.max(70, 98 - (idx * 2))
+                    matchPct: Math.max(70, 98 - (idx * 2)),
                 }));
-        } else {
-            // Apply Similarity & Relevance Scoring Engine
-            rankedList = allBms.map(bm => {
+        } else if (globalSearchScope === 'all' || globalSearchScope === 'bookmarks') {
+            bmRanked = allBms.map(bm => {
                 const count = getBookmarkUsageCount(bm.id);
                 const isPinned = pinnedIds.includes(bm.id);
                 const { score, reason, matchPct } = calculateSimilarityAndRelevance(bm, query, count, isPinned);
-                return { bm, score, reason, matchPct };
+                return { kind: 'bookmark', bm, score, reason, matchPct };
             }).filter(item => item.score > 0);
-
-            // Sort strictly descending by relevance score
-            rankedList.sort((a, b) => b.score - a.score);
         }
 
-        statusLabel.textContent = `Found ${rankedList.length} matching bookmark${rankedList.length === 1 ? '' : 's'} \u2022 Ranked by Similarity & Relevance`;
+        const otherRanked = aiSearchMode ? [] : buildGlobalNonBookmarkResults(query, globalSearchScope);
+        const combined = [...bmRanked, ...otherRanked].sort((a, b) => b.score - a.score).slice(0, 60);
+
+        const bmCount = combined.filter(x => x.kind === 'bookmark').length;
+        const otherCount = combined.length - bmCount;
+        statusLabel.textContent = aiSearchMode
+            ? `Found ${combined.length} AI semantic bookmark match${combined.length === 1 ? '' : 'es'}`
+            : `Found ${combined.length} match${combined.length === 1 ? '' : 'es'} across portal & website (${bmCount} bookmarks, ${otherCount} portal/site items)`;
         statusLabel.classList.remove('hidden');
 
-        if (rankedList.length === 0) {
+        if (combined.length === 0) {
             grid.innerHTML = '';
             noResults.classList.remove('hidden');
             return;
@@ -2062,7 +2532,9 @@
 
         noResults.classList.add('hidden');
 
-        grid.innerHTML = rankedList.map((item, index) => {
+        grid.innerHTML = combined.map((item, index) => {
+            if (item.kind !== 'bookmark') return renderGlobalSearchCard(item, query);
+
             const rank = index + 1;
             const bm = item.bm;
             const isPinned = pinnedIds.includes(bm.id);
@@ -2070,10 +2542,6 @@
             const faviconUrl = `https://www.google.com/s2/favicons?domain=${domain}&sz=64`;
             const count = getBookmarkUsageCount(bm.id);
 
-            let badgeColor = 'bg-sky-500/10 text-sky-400 border-sky-500/20';
-            if (bm.category === 'Bookmarks') badgeColor = 'bg-slate-700/50 text-sky-400 border-slate-700';
-
-            // Match % Pill Color
             let matchBadgeColor = 'bg-slate-800 text-slate-300 border-slate-700';
             if (item.matchPct >= 90) matchBadgeColor = 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30';
             else if (item.matchPct >= 75) matchBadgeColor = 'bg-sky-500/10 text-sky-300 border-sky-500/30';
@@ -2314,6 +2782,7 @@
                             title="${escapeHtml(bm.name)}">
                             ${rawDirQuery ? highlightTokens(escapeHtml(bm.name), rawDirQuery) : escapeHtml(bm.name)}
                         </div>
+                        ${bm.description ? `<p class="text-[11px] text-slate-400 line-clamp-2 mt-1">${rawDirQuery ? highlightTokens(escapeHtml(bm.description), rawDirQuery) : escapeHtml(bm.description)}</p>` : ''}
 
                         <!-- Path Breadcrumbs -->
                         <div class="mt-2 text-[10px] text-slate-400 truncate" title="${escapeHtml(bm.path || '')}">
@@ -2322,11 +2791,21 @@
                     </div>
 
                     <!-- Footer Action Bar -->
-                    <div class="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-xs">
-                        <button onclick="copyToClipboard('${escapeHtml(bm.url)}', this)" title="Copy URL" 
-                            class="text-slate-400 hover:text-slate-200 transition text-[11px] flex items-center gap-1">
-                            <i class="far fa-copy"></i> <span>Copy</span>
-                        </button>
+                    <div class="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-xs gap-2">
+                        <div class="flex items-center gap-2">
+                            <button onclick="copyToClipboard('${escapeHtml(bm.url)}', this)" title="Copy URL" 
+                                class="text-slate-400 hover:text-slate-200 transition text-[11px] flex items-center gap-1">
+                                <i class="far fa-copy"></i> <span>Copy</span>
+                            </button>
+                            <button onclick="editBookmark(${bm.id})" title="Edit Bookmark"
+                                class="text-slate-400 hover:text-sky-300 transition text-[11px] flex items-center gap-1">
+                                <i class="fas fa-pen text-[10px]"></i> <span>Edit</span>
+                            </button>
+                            <button onclick="deleteBookmark(${bm.id})" title="Delete Bookmark"
+                                class="text-slate-400 hover:text-rose-400 transition text-[11px] flex items-center gap-1">
+                                <i class="fas fa-trash-alt text-[10px]"></i> <span>Delete</span>
+                            </button>
+                        </div>
 
                         <button onclick="trackLaunch(${bm.id}, '${escapeHtml(bm.url)}')"
                             class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-800 hover:bg-sky-600 text-sky-400 hover:text-white text-[11px] font-semibold transition">
@@ -3319,10 +3798,14 @@
             statsLabel.textContent = `${activeCount} active of ${tasks.length} total tasks${inboxActive ? ` \u2022 ${inboxActive} from inbox` : ''}`;
         }
 
-        const filtered = tasks.filter(t => {
+        const sortedBundle = getSortedTasksByLifeImportance(tasks);
+        const orderedTasks = [...sortedBundle.active, ...sortedBundle.done];
+        const filtered = orderedTasks.filter(t => {
             if (activeTaskFilter === 'active') return !t.done;
             if (activeTaskFilter === 'completed') return t.done;
-            if (activeTaskFilter === 'inbox') return t.source === 'inbox';
+            if (activeTaskFilter === 'inbox') return t.source === 'inbox' || (Array.isArray(t.merged_sources) && t.merged_sources.includes('inbox'));
+            if (activeTaskFilter === 'remember') return t.source === 'remember' || (Array.isArray(t.merged_sources) && t.merged_sources.includes('remember'));
+            if (activeTaskFilter === 'scratchpad') return t.source === 'scratchpad' || (Array.isArray(t.merged_sources) && t.merged_sources.includes('scratchpad'));
             return true;
         });
 
@@ -3340,12 +3823,23 @@
             }
 
             const isInbox = t.source === 'inbox';
-            const inboxTitle = isInbox ? `From ${t.sender || t.inbox || 'email'}${t.email_subject ? ` \u2014 ${t.email_subject}` : ''}` : '';
-            const inboxChip = isInbox
-                ? (t.permalink
+            const isRemember = t.source === 'remember';
+            const isScratch = t.source === 'scratchpad';
+            const inboxTitle = isInbox ? `From ${t.sender || t.inbox || 'email'}${t.email_subject ? ` \u2014 ${t.email_subject}` : ''}` : (t.context || '');
+            let srcChip = '';
+            if (isInbox) {
+                srcChip = t.permalink
                     ? `<a href="${escapeHtml(t.permalink)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(inboxTitle)}" class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 flex-shrink-0 flex items-center gap-1"><i class="fas fa-envelope text-[9px]"></i>Inbox</a>`
-                    : `<span title="${escapeHtml(inboxTitle)}" class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/30 flex-shrink-0 flex items-center gap-1"><i class="fas fa-envelope text-[9px]"></i>Inbox</span>`)
-                : '';
+                    : `<span title="${escapeHtml(inboxTitle)}" class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/30 flex-shrink-0 flex items-center gap-1"><i class="fas fa-envelope text-[9px]"></i>Inbox</span>`;
+            } else if (isRemember) {
+                srcChip = t.permalink
+                    ? `<a href="${escapeHtml(t.permalink)}" target="_blank" rel="noopener noreferrer" title="Open saved link" class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 flex-shrink-0 flex items-center gap-1"><i class="fas fa-bookmark text-[9px]"></i>Remember</a>`
+                    : `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 flex-shrink-0">Remember</span>`;
+            } else if (isScratch) {
+                srcChip = `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 flex-shrink-0 flex items-center gap-1"><i class="fas fa-pen-fancy text-[9px]"></i>Scratchpad</span>`;
+            }
+            const pillarChip = !t.done && t._lifePillar ? `<span class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-700/70 flex-shrink-0" title="Life importance score: ${t._lifeScore}/100">${escapeHtml(t._lifePillar)} · ${t._lifeScore}</span>` : '';
+            const inboxChip = pillarChip + srcChip;
             const dueChip = t.done ? '' : renderTaskDueChip(t.due);
 
             return `
@@ -9589,7 +10083,7 @@ ${JSON.stringify(compactSummaries)}`;
     }
 
     function rememberDismissedInboxTasks(taskList) {
-        const inboxOnes = (taskList || []).filter(t => t && t.source === 'inbox');
+        const inboxOnes = (taskList || []).filter(t => t && (t.source === 'inbox' || t.source === 'remember' || t.source === 'scratchpad'));
         if (!inboxOnes.length) return;
         const keys = getDismissedInboxTaskKeys();
         inboxOnes.forEach(t => {
@@ -9865,18 +10359,24 @@ ${JSON.stringify(compact)}`;
         renderDashboardInboxNews(bundle);
     };
 
-    // Re-runs Stage 3 on the cached inbox scan (or performs a full scan if none is cached)
-    window.extractInboxActionItemsToTasks = async function () {
+    // Re-runs Stage 3 on the cached inbox scan (or rescans read + unread emails when rescanAll=true)
+    window.extractInboxActionItemsToTasks = async function (rescanAll = false) {
         const bundle = getCachedInboxBundle();
+        const hasBridges = getInboxBridges().some(b => b.enabled !== false);
+        if (rescanAll && hasBridges) {
+            showPortalToast('Rescanning all inbox emails (read + unread) for news & to-dos...', 'info');
+            await refreshDashboardInboxNews(true, { includeRead: true });
+            return;
+        }
         if (!bundle || !Array.isArray(bundle.emailSummaries) || !bundle.emailSummaries.length) {
-            if (!getInboxBridges().some(b => b.enabled !== false)) {
+            if (!hasBridges) {
                 switchTab('tab-news');
                 toggleInboxBridgeConfigDrawer(true);
                 showPortalToast('Connect a Gmail inbox bridge first to extract to-dos from your email.', 'warn');
                 return;
             }
-            showPortalToast('Scanning your inboxes to extract news & to-dos...', 'info');
-            await refreshDashboardInboxNews(true);
+            showPortalToast('Scanning your inboxes (read + unread) to extract news & to-dos...', 'info');
+            await refreshDashboardInboxNews(true, { includeRead: true });
             return;
         }
         if (_inboxNewsBusy) return;
@@ -10158,8 +10658,9 @@ ${JSON.stringify(compact)}`;
         }
     };
 
-    window.refreshDashboardInboxNews = async function (forceRefresh = false) {
+    window.refreshDashboardInboxNews = async function (forceRefresh = false, opts = {}) {
         if (_inboxNewsBusy) return;
+        const includeRead = opts.includeRead !== false;
         const allBridges = getInboxBridges();
         const enabledBridges = allBridges.filter(b => b.enabled !== false);
         if (!enabledBridges.length) {
@@ -10176,13 +10677,14 @@ ${JSON.stringify(compact)}`;
             btn.disabled = true;
             btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Synthesizing...</span>';
         }
-        setInboxNewsStatus(`Fetching emails from ${enabledBridges.length} connected ${enabledBridges.length === 1 ? 'inbox' : 'inboxes'}...`);
+        setInboxNewsStatus(`Fetching ${includeRead ? 'all (read + unread)' : 'matching'} emails from ${enabledBridges.length} connected ${enabledBridges.length === 1 ? 'inbox' : 'inboxes'}...`);
 
         try {
-            // Fetch all enabled inbox bridges in parallel
+            // Fetch all enabled inbox bridges in parallel (includeRead=true ensures read emails already in inbox are scanned)
             const results = await Promise.allSettled(enabledBridges.map(async (b) => {
                 const sep = b.url.includes('?') ? '&' : '?';
-                const fetchUrl = `${b.url}${sep}token=${encodeURIComponent(b.token)}&days=${b.days}&limit=${b.limit}&unread=${b.unreadOnly}&primaryOnly=${Boolean(b.primaryOnly)}`;
+                const unreadParam = includeRead ? false : Boolean(b.unreadOnly);
+                const fetchUrl = `${b.url}${sep}token=${encodeURIComponent(b.token)}&days=${b.days}&limit=${b.limit}&unread=${unreadParam}&primaryOnly=${Boolean(b.primaryOnly)}`;
                 const resp = await fetch(fetchUrl, { method: 'GET', cache: 'no-store' });
                 const data = await resp.json();
                 if (!data || !data.ok) {
@@ -10829,6 +11331,546 @@ ${JSON.stringify(payload)}`;
         }
     };
 
+    // =========================================================================
+    // EGYPT LOCAL NEWS (ARABIC): Al-Ahram, Akhbar El-Yom & Egypt Arabic Press
+    // =========================================================================
+    const EGYPT_NEWS_CACHE_KEY = 'portal_egypt_news_cache_v1';
+    const EGYPT_NEWS_TTL_MS = 2 * 3600 * 1000;
+    let _egyptNewsBusy = false;
+    let _egyptNewsFilter = 'all';
+
+    function egClassifySource(titleOrSource) {
+        const s = String(titleOrSource || '');
+        if (/الأهرام|بوابة الأهرام|ahram/i.test(s)) return { key: 'ahram', label: 'بوابة الأهرام' };
+        if (/أخبار اليوم|اخبار اليوم|akhbarelyom/i.test(s)) return { key: 'akhbar', label: 'أخبار اليوم' };
+        return { key: 'other', label: s.trim() || 'صحافة مصر' };
+    }
+
+    function egSplitHeadlineSource(rawTitle) {
+        const t = String(rawTitle || '').trim();
+        const idx = t.lastIndexOf(' - ');
+        if (idx > 8) {
+            return { title: t.slice(0, idx).trim(), sourceName: t.slice(idx + 3).trim() };
+        }
+        return { title: t, sourceName: '' };
+    }
+
+    async function egFetchRssViaJson(rssUrl) {
+        const api = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(rssUrl)}`;
+        const data = await rdFetchJson(api, 18000);
+        if (!data || data.status !== 'ok' || !Array.isArray(data.items)) throw new Error('rss2json empty');
+        return data.items.map(it => {
+            const { title, sourceName } = egSplitHeadlineSource(it.title);
+            const src = egClassifySource(sourceName || it.author || it.link);
+            return {
+                title,
+                url: it.link || '',
+                date: String(it.pubDate || '').slice(0, 16),
+                sourceKey: src.key,
+                sourceLabel: src.label,
+                snippet: rdStripTags(it.description || '').slice(0, 220),
+            };
+        }).filter(x => x.title);
+    }
+
+    async function egFetchRssViaProxy(rssUrl) {
+        const proxyUrl = `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(rssUrl)}`;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 18000);
+        try {
+            const resp = await fetch(proxyUrl, { signal: ctrl.signal });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const xmlText = await resp.text();
+            const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
+            return Array.from(doc.querySelectorAll('item')).slice(0, 15).map(el => {
+                const rawTitle = el.querySelector('title')?.textContent || '';
+                const { title, sourceName } = egSplitHeadlineSource(rawTitle);
+                const srcEl = el.querySelector('source')?.textContent || sourceName;
+                const src = egClassifySource(srcEl);
+                return {
+                    title,
+                    url: el.querySelector('link')?.textContent?.trim() || '',
+                    date: el.querySelector('pubDate')?.textContent?.trim() || '',
+                    sourceKey: src.key,
+                    sourceLabel: src.label,
+                    snippet: rdStripTags(el.querySelector('description')?.textContent || '').slice(0, 220),
+                };
+            }).filter(x => x.title);
+        } finally { clearTimeout(timer); }
+    }
+
+    async function egFetchFeed(rssUrl) {
+        try { return await egFetchRssViaJson(rssUrl); }
+        catch (e) { return await egFetchRssViaProxy(rssUrl); }
+    }
+
+    window.refreshEgyptLocalNews = async function (force = false) {
+        if (_egyptNewsBusy) return;
+        let cached = null;
+        try { cached = JSON.parse(localStorage.getItem(EGYPT_NEWS_CACHE_KEY) || 'null'); } catch (e) { }
+        if (!force && cached && Array.isArray(cached.items) && cached.items.length && (Date.now() - Date.parse(cached.generatedAt || 0) < EGYPT_NEWS_TTL_MS)) {
+            renderEgyptLocalNews(cached);
+            return;
+        }
+        _egyptNewsBusy = true;
+        const btn = document.getElementById('egypt-news-refresh-btn');
+        if (btn) { btn.disabled = true; btn.textContent = 'جارٍ التحديث…'; }
+        const stEl = document.getElementById('egypt-news-status');
+        if (stEl) stEl.textContent = 'جارٍ جلب أحدث أخبار مصر من بوابة الأهرام وأخبار اليوم والصحف المصرية…';
+
+        const feeds = [
+            'https://news.google.com/rss/search?q=site:gate.ahram.org.eg&hl=ar&gl=EG&ceid=EG:ar',
+            'https://news.google.com/rss/search?q=site:akhbarelyom.com&hl=ar&gl=EG&ceid=EG:ar',
+            'https://news.google.com/rss?hl=ar&gl=EG&ceid=EG:ar',
+        ];
+        try {
+            const settled = await Promise.allSettled(feeds.map(u => egFetchFeed(u)));
+            const merged = [];
+            const seen = new Set();
+            settled.forEach((res, idx) => {
+                if (res.status !== 'fulfilled') return;
+                res.value.forEach(it => {
+                    if (idx === 0) { it.sourceKey = 'ahram'; it.sourceLabel = 'بوابة الأهرام'; }
+                    else if (idx === 1) { it.sourceKey = 'akhbar'; it.sourceLabel = 'أخبار اليوم'; }
+                    const key = it.title.replace(/[^\u0600-\u06FFa-z0-9]+/gi, '').slice(0, 50);
+                    if (!key || seen.has(key)) return;
+                    seen.add(key);
+                    merged.push(it);
+                });
+            });
+            if (!merged.length) throw new Error('تعذر الاتصال بمصادر الأخبار المصرية حالياً');
+            const bundle = {
+                generatedAt: new Date().toISOString(),
+                items: merged.slice(0, 27),
+                brief: cached && cached.brief ? cached.brief : null,
+            };
+            try { localStorage.setItem(EGYPT_NEWS_CACHE_KEY, JSON.stringify(bundle)); } catch (e) { }
+            renderEgyptLocalNews(bundle);
+        } catch (err) {
+            const body = document.getElementById('egypt-news-body');
+            if (stEl) stEl.textContent = err.message;
+            if (body && (!cached || !cached.items?.length)) {
+                body.innerHTML = `<div class="np-empty">تعذر تحميل الخلاصة تلقائياً (${escapeHtml(err.message)}). يمكنك التصفح مباشرة عبر <a href="https://gate.ahram.org.eg/daily/" target="_blank" rel="noopener noreferrer">بوابة الأهرام</a> و <a href="https://akhbarelyom.com/" target="_blank" rel="noopener noreferrer">أخبار اليوم</a>.</div>`;
+            }
+        } finally {
+            _egyptNewsBusy = false;
+            if (btn) { btn.disabled = false; btn.textContent = 'تحديث'; }
+        }
+    };
+
+    window.setEgyptNewsFilter = function (key) {
+        _egyptNewsFilter = key || 'all';
+        try {
+            const cached = JSON.parse(localStorage.getItem(EGYPT_NEWS_CACHE_KEY) || 'null');
+            if (cached) renderEgyptLocalNews(cached);
+        } catch (e) { }
+    };
+
+    function renderEgyptLocalNews(bundle) {
+        const body = document.getElementById('egypt-news-body');
+        const stEl = document.getElementById('egypt-news-status');
+        const pillsEl = document.getElementById('egypt-news-pills');
+        const briefEl = document.getElementById('egypt-news-brief-box');
+        if (!body || !bundle) return;
+
+        const items = Array.isArray(bundle.items) ? bundle.items : [];
+        const ahramCnt = items.filter(x => x.sourceKey === 'ahram').length;
+        const akhbarCnt = items.filter(x => x.sourceKey === 'akhbar').length;
+        const otherCnt = items.length - ahramCnt - akhbarCnt;
+
+        if (pillsEl) {
+            pillsEl.hidden = !items.length;
+            const mk = (k, lbl, cnt) => `<button type="button" class="np-pill ${_egyptNewsFilter === k ? 'is-on' : ''}" onclick="setEgyptNewsFilter('${k}')">${lbl} <small>${cnt}</small></button>`;
+            pillsEl.innerHTML = [
+                mk('all', 'كل الأخبار', items.length),
+                ahramCnt ? mk('ahram', 'بوابة الأهرام', ahramCnt) : '',
+                akhbarCnt ? mk('akhbar', 'أخبار اليوم', akhbarCnt) : '',
+                otherCnt ? mk('other', 'مصادر مصرية أخرى', otherCnt) : '',
+            ].filter(Boolean).join('');
+        }
+
+        const shown = _egyptNewsFilter === 'all' ? items : items.filter(x => x.sourceKey === _egyptNewsFilter);
+        if (stEl) {
+            const ts = bundle.generatedAt ? new Date(bundle.generatedAt).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) : '';
+            stEl.innerHTML = `<b>${shown.length} خبر</b> من الصحافة المصرية${ts ? ` &middot; آخر تحديث ${ts}` : ''}`;
+        }
+
+        if (briefEl) {
+            if (bundle.brief) {
+                briefEl.hidden = false;
+                briefEl.innerHTML = `<div class="np-brief" style="border-left:0;border-right:4px solid var(--np-ink)"><b>موجز القاهرة &mdash;</b> ${escapeHtml(bundle.brief)}</div>`;
+            } else {
+                briefEl.hidden = true;
+            }
+        }
+
+        if (!shown.length) {
+            body.innerHTML = '<div class="np-empty">لا توجد أخبار في هذا التصنيف حالياً.</div>';
+            return;
+        }
+        body.innerHTML = `<div class="np-ar-cols">${shown.map((it, idx) => `
+            <article class="np-item">
+                <div class="np-topic">${escapeHtml(it.sourceLabel)}</div>
+                <a class="np-hl" href="${escapeHtml(it.url || '#')}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title)}</a>
+                ${it.date ? `<div class="np-meta">${escapeHtml(it.date)}</div>` : ''}
+                ${idx < 6 && it.snippet ? `<p>${escapeHtml(it.snippet)}</p>` : ''}
+            </article>`).join('')}</div>`;
+    }
+
+    window.generateEgyptNewsBrief = async function () {
+        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+        if (!apiKey || typeof callGeminiJson !== 'function') {
+            showPortalToast('أضف مفتاح Gemini API في Settings لتفعيل الملخص الذكي.', 'warn');
+            return;
+        }
+        let cached = null;
+        try { cached = JSON.parse(localStorage.getItem(EGYPT_NEWS_CACHE_KEY) || 'null'); } catch (e) { }
+        if (!cached || !cached.items?.length) { showPortalToast('حدّث أخبار مصر أولاً.', 'warn'); return; }
+        const btn = document.getElementById('egypt-news-brief-btn');
+        if (btn) { btn.disabled = true; btn.textContent = 'جارٍ التلخيص…'; }
+        try {
+            const payload = cached.items.slice(0, 18).map(x => `${x.sourceLabel}: ${x.title}`);
+            const prompt = `لخّص أهم التطورات المصرية المحلية والعامة في 3 جمل عربية صحفية واضحة ومكثفة اعتماداً فقط على هذه العناوين:\n${payload.join('\n')}\nأرجع JSON فقط: {"brief": "..."}`;
+            const res = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', null, { timeoutMs: 25000, maxOutputTokens: 1024 });
+            if (res && res.brief) {
+                cached.brief = String(res.brief).trim();
+                try { localStorage.setItem(EGYPT_NEWS_CACHE_KEY, JSON.stringify(cached)); } catch (e) { }
+                renderEgyptLocalNews(cached);
+                showPortalToast('تم إنشاء موجز أخبار مصر');
+            }
+        } catch (err) {
+            showPortalToast(`تعذر إنشاء الملخص: ${err.message}`, 'error');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = 'ملخص الذكاء'; }
+        }
+    };
+
+    // =========================================================================
+    // MULTI-SOURCE TO-DO ENGINE (Inbox + Remember + Scratchpad + Manual)
+    // Dynamic Life-Importance Ranking + AI Consolidation / Merging
+    // =========================================================================
+    function computeTaskLifeScore(task) {
+        if (!task) return { score: 0, pillar: 'General' };
+        if (typeof task.ai_life_score === 'number' && task.ai_life_score > 0 && task.life_pillar) {
+            return { score: task.ai_life_score, pillar: task.life_pillar };
+        }
+        const txt = `${task.text || task.title || ''} ${task.context || ''}`.toLowerCase();
+        let score = 42;
+        let pillar = 'Admin & Logistics';
+
+        // 1. Health, family & human well-being (highest human-life value)
+        if (/\b(health|doctor|dentist|clinic|hospital|medical|medicine|prescription|family|mom|dad|mother|father|wife|kid|child|children|sleep|exercise|gym|mental|wellness|therapy|visa|passport|rent|mortgage|insurance|tax|bill)\b/i.test(txt)) {
+            score += 32;
+            pillar = 'Health & Family';
+        }
+        // 2. Career, research, grants, teaching & students
+        else if (/\b(nsf|nih|grant|manuscript|paper|submit|review|reviewer|twu|university|dean|provost|chair|student|thesis|dissertation|grade|grading|syllabus|canvas|lab|protgram|xlpm|research|proposal|collaborat)\b/i.test(txt)) {
+            score += 22;
+            pillar = 'Career & Research';
+        }
+        // 3. Growth, creativity & fulfillment
+        else if (/\b(learn|course|book|read|write|build|create|design|plan|travel|trip|volunteer|community|mentor|talk|keynote|workshop|fellowship|award)\b/i.test(txt)) {
+            score += 16;
+            pillar = 'Growth & Fulfillment';
+        }
+
+        // 4. Priority & deadline urgency
+        if (task.priority === 'milestone') { score += 20; if (pillar === 'Admin & Logistics') pillar = 'Career & Research'; }
+        else if (task.priority === 'high') { score += 16; }
+
+        if (task.due && /^\d{4}-\d{2}-\d{2}$/.test(String(task.due))) {
+            const d = new Date(task.due + 'T00:00:00');
+            if (!Number.isNaN(d.getTime())) {
+                const today = new Date(); today.setHours(0, 0, 0, 0);
+                const days = Math.round((d - today) / 86400000);
+                if (days < 0) { score += 30; pillar = 'Urgent Deadline'; }
+                else if (days === 0) { score += 26; pillar = 'Urgent Deadline'; }
+                else if (days <= 2) { score += 20; if (pillar === 'Admin & Logistics') pillar = 'Urgent Deadline'; }
+                else if (days <= 7) score += 12;
+                else if (days <= 14) score += 5;
+            }
+        }
+
+        // 5. Source weighting: direct human requests & scratchpad commitments > passive link visits
+        if (task.source === 'manual' || !task.source) score += 8;
+        else if (task.source === 'scratchpad') score += 7;
+        else if (task.source === 'inbox') score += 6;
+        else if (task.source === 'remember') {
+            score -= 10;
+            if (pillar === 'Admin & Logistics') pillar = 'Quick Review';
+        }
+
+        return { score: Math.max(1, Math.min(100, Math.round(score))), pillar };
+    }
+
+    function getSortedTasksByLifeImportance(tasks) {
+        const active = [];
+        const done = [];
+        (tasks || []).forEach(t => {
+            const meta = computeTaskLifeScore(t);
+            const enriched = { ...t, _lifeScore: meta.score, _lifePillar: meta.pillar };
+            if (t.done) done.push(enriched);
+            else active.push(enriched);
+        });
+        active.sort((a, b) => (b._lifeScore - a._lifeScore) || String(a.due || '9999').localeCompare(String(b.due || '9999')));
+        return { active, done };
+    }
+
+    window.extractRememberToTodos = function (showToast = true) {
+        const remIds = getRememberedIds();
+        const allBms = getAllBookmarks();
+        const tasks = getStoredTasks().slice();
+        let added = 0;
+
+        remIds.forEach((bmId, idx) => {
+            const bm = allBms.find(b => b.id === bmId);
+            if (!bm) return;
+            const title = `Visit & review: ${bm.name}`;
+            const exists = tasks.find(t =>
+                (t.source === 'remember' && String(t.remember_id) === String(bmId)) ||
+                (t.permalink && bm.url && t.permalink === bm.url) ||
+                findMatchingTask([t], title)
+            );
+            if (exists || isInboxTaskDismissed(title)) return;
+            const id = Date.now() + idx + 100;
+            tasks.unshift({
+                id,
+                task_id: `rem-task-${id}`,
+                text: title,
+                priority: 'normal',
+                done: false,
+                source: 'remember',
+                remember_id: bmId,
+                permalink: bm.url || '',
+                context: bm.domain || bm.subfolder || 'Save for Later',
+                created_at: new Date().toISOString(),
+            });
+            added++;
+        });
+
+        saveTasks(tasks);
+        if (showToast) {
+            showPortalToast(added ? `Added ${added} Save for Later link${added === 1 ? '' : 's'} to your to-do list` : 'All Save for Later links are already synced to your to-do list', added ? 'success' : 'info');
+        }
+        return added;
+    };
+
+    function parseScratchpadTasksLocally(rawText) {
+        const lines = String(rawText || '').replace(/\r/g, '').split('\n');
+        const verbRe = /^(?:call|email|send|reply|respond|submit|review|finish|complete|schedule|book|buy|pay|register|rsvp|upload|prepare|draft|write|check|verify|update|fix|read|meet|talk|ask|remind|pick|clean|organize|renew|apply|sign|grade|print|backup|sync|test|deploy)\b/i;
+        const out = [];
+        const seen = new Set();
+        lines.forEach(line => {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.length < 5) return;
+            if (/^-\s*\[[xX]\]/.test(trimmed)) return; // already checked markdown box
+            let isTask = false;
+            let clean = trimmed;
+            let prio = 'normal';
+
+            if (/^(?:[-*•]\s*)?\[\s*\]\s+/.test(trimmed)) {
+                isTask = true;
+                clean = trimmed.replace(/^(?:[-*•]\s*)?\[\s*\]\s+/, '');
+            } else if (/^(?:todo|to-do|action|task|reminder|deadline)\s*[:\-–]\s*/i.test(trimmed)) {
+                isTask = true;
+                if (/^(?:deadline|urgent)\b/i.test(trimmed)) prio = 'high';
+                clean = trimmed.replace(/^(?:todo|to-do|action|task|reminder|deadline)\s*[:\-–]\s*/i, '');
+            } else {
+                const noBullet = trimmed.replace(/^[-*•\d.)]+\s+/, '');
+                if (verbRe.test(noBullet) && noBullet.length <= 180) {
+                    isTask = true;
+                    clean = noBullet;
+                }
+            }
+            if (!isTask || clean.length < 4) return;
+            clean = clean.charAt(0).toUpperCase() + clean.slice(1);
+            const key = inboxTaskKey(clean);
+            if (!key || seen.has(key)) return;
+            seen.add(key);
+            const due = parseLooseInboxDate(clean);
+            if (/\b(urgent|asap|today|important|critical|!+)\b/i.test(clean)) prio = 'high';
+            out.push({ task: clean.slice(0, 200), due, priority: prio });
+        });
+        return out.slice(0, 25);
+    }
+
+    window.extractScratchpadToTodos = async function (showToast = true) {
+        const dashVal = document.getElementById('dashboard-scratchpad')?.value;
+        const fullVal = document.getElementById('full-scratchpad')?.value;
+        const raw = (dashVal || fullVal || localStorage.getItem(SCRATCHPAD_KEY) || '').trim();
+        if (!raw) {
+            if (showToast) showPortalToast('Your scratchpad is empty — write some notes or action items first.', 'warn');
+            return 0;
+        }
+        let extracted = [];
+        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+        if (apiKey && typeof callGeminiJson === 'function') {
+            try {
+                const todayIso = toIsoDateLocal(new Date());
+                const prompt = `Today is ${todayIso}. Extract all actionable TO-DO items from these personal scratchpad notes.
+Each item should start with an imperative verb, preserve any specific names/dates, and not invent things not in the notes.
+Return ONLY JSON: {"action_items":[{"task":"...","due":"YYYY-MM-DD or empty","priority":"high|normal|milestone","context":"2-4 word topic"}]}\n\nSCRATCHPAD:\n${raw.slice(0, 6000)}`;
+                const res = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', null, { timeoutMs: 25000, maxOutputTokens: 4096 });
+                if (Array.isArray(res?.action_items)) {
+                    extracted = res.action_items.map(a => ({
+                        task: String(a.task || '').trim().slice(0, 200),
+                        due: normalizeInboxDueDate(a.due),
+                        priority: ['high', 'milestone'].includes(String(a.priority || '').toLowerCase()) ? String(a.priority).toLowerCase() : 'normal',
+                        context: String(a.context || 'Scratchpad').trim().slice(0, 40),
+                    })).filter(a => a.task.length >= 4);
+                }
+            } catch (e) {
+                console.warn('[Scratchpad To-Dos] Gemini fallback:', e);
+            }
+        }
+        if (!extracted.length) extracted = parseScratchpadTasksLocally(raw);
+
+        const tasks = getStoredTasks().slice();
+        let added = 0;
+        extracted.forEach((it, idx) => {
+            if (findMatchingTask(tasks, it.task) || isInboxTaskDismissed(it.task)) return;
+            const id = Date.now() + idx + 300;
+            tasks.unshift({
+                id,
+                task_id: `scratch-task-${id}`,
+                text: it.task,
+                priority: it.priority || 'normal',
+                done: false,
+                source: 'scratchpad',
+                due: it.due || '',
+                context: it.context || 'Scratchpad',
+                created_at: new Date().toISOString(),
+            });
+            added++;
+        });
+        saveTasks(tasks);
+        if (showToast) {
+            showPortalToast(added ? `Extracted ${added} to-do${added === 1 ? '' : 's'} from your scratchpad` : 'No new to-dos found in your scratchpad (or already synced)', added ? 'success' : 'info');
+        }
+        return added;
+    };
+
+    window.syncAllTodoSources = async function (withAiMerge = false) {
+        const remAdded = extractRememberToTodos(false);
+        const scrAdded = await extractScratchpadToTodos(false);
+        const bundle = getCachedInboxBundle();
+        let inbAdded = 0;
+        if (bundle && Array.isArray(bundle.actionItems)) {
+            const res = mergeInboxActionItemsIntoTasks(bundle.actionItems, new Map((bundle.emailSummaries || []).map(s => [s.uid, s])));
+            inbAdded = res.added;
+        }
+        if (withAiMerge) {
+            await consolidateAndRankAllTodosWithAI();
+        } else {
+            renderTasks();
+            showPortalToast(`Synced sources (+${remAdded} Remember, +${scrAdded} Scratchpad, +${inbAdded} Inbox) & ranked by life importance`);
+        }
+    };
+
+    function localConsolidateAllTasks(tasks) {
+        const active = tasks.filter(t => !t.done);
+        const done = tasks.filter(t => t.done);
+        const kept = [];
+        let mergedCount = 0;
+        for (const t of active) {
+            const dup = kept.find(k => inboxTaskSimilarity(k.text || k.title, t.text || t.title) >= 0.62);
+            if (dup) {
+                mergedCount++;
+                if (!dup.due && t.due) dup.due = t.due;
+                if (!dup.permalink && t.permalink) dup.permalink = t.permalink;
+                if (t.priority === 'milestone') dup.priority = 'milestone';
+                else if (t.priority === 'high' && dup.priority === 'normal') dup.priority = 'high';
+                const srcs = new Set([dup.source || 'manual', t.source || 'manual', ...(dup.merged_sources || [])]);
+                dup.merged_sources = Array.from(srcs);
+            } else {
+                kept.push({ ...t });
+            }
+        }
+        return { tasks: [...kept, ...done], mergedCount };
+    }
+
+    window.consolidateAndRankAllTodosWithAI = async function () {
+        const all = getStoredTasks().slice();
+        const active = all.filter(t => !t.done);
+        const done = all.filter(t => t.done);
+        if (active.length < 2) {
+            showPortalToast('Need at least 2 active tasks to merge & rank.', 'info');
+            return;
+        }
+        const btn = document.getElementById('agenda-ai-merge-btn');
+        if (btn) { btn.disabled = true; btn.textContent = 'Merging & Ranking\u2026'; }
+        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+        try {
+            if (!apiKey || typeof callGeminiJson !== 'function') {
+                const loc = localConsolidateAllTasks(all);
+                saveTasks(loc.tasks);
+                showPortalToast(`Merged ${loc.mergedCount} duplicate task(s) & ranked by life importance (local)`);
+                return;
+            }
+            const todayIso = toIsoDateLocal(new Date());
+            const payload = active.map((t, i) => ({
+                idx: i,
+                text: t.text || t.title,
+                source: t.source || 'manual',
+                priority: t.priority || 'normal',
+                due: t.due || '',
+                context: t.context || '',
+            }));
+            const prompt = `You are a thoughtful life-and-executive coach for Dr. Islam Akef Ebeid. Today is ${todayIso}.
+Review his active to-do list from all sources (manual, email inbox, Save-for-Later links, scratchpad):
+1. MERGE & CONSOLIDATE related or duplicate items into ONE clear, actionable task (list all merged "from_indices"). Keep genuinely distinct tasks separate.
+2. RANK every resulting task by importance to a human's life (1-100 "life_score") with the goal of making his life easier, healthier, calmer, and more fulfilling:
+   - 85-100: Health, family, well-being, critical deadlines, high-stakes commitments to people.
+   - 65-84: Meaningful career/research/teaching progress, grants, creative & fulfilling work.
+   - 40-64: Routine logistics, errands, standard emails.
+   - 15-39: Passive "visit/read link later" items (unless urgent).
+3. Assign "life_pillar": one of "Health & Family", "Urgent Deadline", "Career & Research", "Growth & Fulfillment", "Admin & Logistics", "Quick Review".
+
+Return ONLY JSON:
+{"tasks":[{"text":"Clear imperative task","from_indices":[0,2],"priority":"high|milestone|normal","due":"YYYY-MM-DD or empty","life_score":88,"life_pillar":"Career & Research"}]}
+
+ACTIVE TASKS:
+${JSON.stringify(payload)}`;
+            const res = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', null, { timeoutMs: 35000, maxOutputTokens: 8192 });
+            if (Array.isArray(res?.tasks) && res.tasks.length) {
+                const consolidated = res.tasks.map((rt, i) => {
+                    const indices = Array.isArray(rt.from_indices) ? rt.from_indices.map(Number).filter(n => n >= 0 && n < active.length) : [];
+                    const origs = indices.map(n => active[n]).filter(Boolean);
+                    const primary = origs[0] || {};
+                    const mergedSources = Array.from(new Set(origs.flatMap(o => [o.source || 'manual', ...(o.merged_sources || [])])));
+                    return {
+                        id: primary.id || (Date.now() + i),
+                        task_id: primary.task_id || `merged-task-${Date.now() + i}`,
+                        text: String(rt.text || primary.text || '').trim().slice(0, 220),
+                        priority: ['high', 'milestone', 'normal'].includes(String(rt.priority || '').toLowerCase()) ? String(rt.priority).toLowerCase() : (primary.priority || 'normal'),
+                        due: normalizeInboxDueDate(rt.due) || primary.due || '',
+                        done: false,
+                        source: primary.source || (mergedSources[0] || 'manual'),
+                        merged_sources: mergedSources.length > 1 ? mergedSources : undefined,
+                        permalink: origs.map(o => o.permalink).find(Boolean) || '',
+                        sender: origs.map(o => o.sender).find(Boolean) || '',
+                        email_subject: origs.map(o => o.email_subject).find(Boolean) || '',
+                        context: primary.context || '',
+                        ai_life_score: Math.max(1, Math.min(100, Number(rt.life_score) || 50)),
+                        life_pillar: String(rt.life_pillar || '').trim().slice(0, 32),
+                        created_at: primary.created_at || new Date().toISOString(),
+                    };
+                }).filter(t => t.text);
+                const mergedDiff = Math.max(0, active.length - consolidated.length);
+                saveTasks([...consolidated, ...done]);
+                showPortalToast(`AI consolidated ${active.length} tasks into ${consolidated.length} (${mergedDiff} merged) & ranked by life importance`);
+                return;
+            }
+        } catch (err) {
+            console.warn('[AI Merge & Rank] fallback:', err);
+            const loc = localConsolidateAllTasks(all);
+            saveTasks(loc.tasks);
+            showPortalToast(`Merged ${loc.mergedCount} similar task(s) locally & ranked by life importance`, 'info');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = 'AI Merge & Rank'; }
+        }
+    };
+
     // ---- Agenda: a live mirror of the Scratchpad Studio task list -----------------
     function npDueChip(due) {
         if (!due || !/^\d{4}-\d{2}-\d{2}$/.test(String(due))) return '';
@@ -10846,13 +11888,18 @@ ${JSON.stringify(payload)}`;
     function npTaskRow(t) {
         const id = Number(t.id);
         const inbox = t.source === 'inbox';
-        const subj = inbox ? `From ${t.sender || t.inbox || 'email'}${t.email_subject ? ` \u2014 ${t.email_subject}` : ''}` : '';
+        const rem = t.source === 'remember';
+        const scr = t.source === 'scratchpad';
+        const subj = inbox ? `From ${t.sender || t.inbox || 'email'}${t.email_subject ? ` \u2014 ${t.email_subject}` : ''}` : (t.context || '');
         const chips = [
+            !t.done && t._lifePillar ? `<span class="np-chip" title="Dynamic life-importance score: ${t._lifeScore}/100">${escapeHtml(t._lifePillar)} &middot; ${t._lifeScore}</span>` : '',
             t.done ? '' : npDueChip(t.due),
             t.priority === 'high' ? '<span class="np-chip hot">High</span>' : '',
             t.priority === 'milestone' ? '<span class="np-chip warn">Milestone</span>' : '',
             inbox ? (t.permalink ? `<a class="np-chip" href="${escapeHtml(t.permalink)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(subj)}">Inbox &#8599;</a>` : `<span class="np-chip" title="${escapeHtml(subj)}">Inbox</span>`) : '',
-            t.context ? `<span class="np-chip">${escapeHtml(t.context)}</span>` : '',
+            rem ? (t.permalink ? `<a class="np-chip" href="${escapeHtml(t.permalink)}" target="_blank" rel="noopener noreferrer">Remember &#8599;</a>` : '<span class="np-chip">Remember</span>') : '',
+            scr ? '<span class="np-chip">Scratchpad</span>' : '',
+            t.context && !rem ? `<span class="np-chip">${escapeHtml(t.context)}</span>` : '',
         ].filter(Boolean).join('');
         return `
             <div class="np-task ${t.done ? 'is-done' : ''}">
@@ -10869,16 +11916,7 @@ ${JSON.stringify(payload)}`;
         const listEl = document.getElementById('news-agenda-list');
         if (!listEl) return;
         const all = Array.isArray(tasks) ? tasks : [];
-        const active = all.filter(t => !t.done);
-        const done = all.filter(t => t.done);
-        const rank = t => (t.priority === 'high' || t.priority === 'milestone') ? 0 : 1;
-        active.sort((a, b) => {
-            if (rank(a) !== rank(b)) return rank(a) - rank(b);
-            if (a.due && b.due) return String(a.due).localeCompare(String(b.due));
-            if (a.due) return -1;
-            if (b.due) return 1;
-            return 0;
-        });
+        const { active, done } = getSortedTasksByLifeImportance(all);
         const inboxActive = active.filter(t => t.source === 'inbox').length;
         const countEl = document.getElementById('news-agenda-count');
         if (countEl) countEl.innerHTML = `<b>${active.length} open</b> &middot; ${done.length} completed${inboxActive ? ` &middot; ${inboxActive} from your inbox` : ''}`;
@@ -10915,6 +11953,7 @@ ${JSON.stringify(payload)}`;
     window.__onMorningNewsShown = function () {
         try { setNewsDate(); renderNewsAgenda(getStoredTasks()); } catch (e) { }
         refreshResearchDesk(false);
+        refreshEgyptLocalNews(false);
     };
 
     window.refreshMorningNewsEdition = async function () {
@@ -10924,12 +11963,13 @@ ${JSON.stringify(payload)}`;
         if (typeof window.refreshDashboardWeather === 'function') jobs.push(Promise.resolve(window.refreshDashboardWeather(true)));
         if (typeof window.refreshDashboardCuratedNews === 'function') jobs.push(Promise.resolve(window.refreshDashboardCuratedNews(false)));
         jobs.push(refreshResearchDesk(true));
+        jobs.push(refreshEgyptLocalNews(true));
         await Promise.allSettled(jobs);
     };
 
     window.__initDashboardIntelWidgets = function () {
         // 0. The Morning News edition chrome, Science Desk (cached) & Agenda
-        try { setNewsDate(); renderResearchDesk(); renderNewsAgenda(getStoredTasks()); } catch (e) { console.warn('[Morning News] init', e); }
+        try { setNewsDate(); renderResearchDesk(); renderNewsAgenda(getStoredTasks()); try { const eg = JSON.parse(localStorage.getItem(EGYPT_NEWS_CACHE_KEY) || 'null'); if (eg) renderEgyptLocalNews(eg); } catch (e2) {} } catch (e) { console.warn('[Morning News] init', e); }
 
         // 1. Weather, Forecast & Location
         detectDashboardWeatherLocation(false);

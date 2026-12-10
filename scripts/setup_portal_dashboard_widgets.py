@@ -21,9 +21,9 @@ WIDGETS_END = "<!-- PORTAL_DASHBOARD_WIDGETS_END -->"
 
 DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
 <!-- Executive Intelligence Row: Live Weather/Forecast & Gemini Semantic Curated News -->
-<div class="grid grid-cols-1 lg:grid-cols-12 gap-6" id="dashboard-intel-row">
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start" id="dashboard-intel-row">
   <!-- Widget 1: Weather, 5-Day Forecast & Location -->
-  <section id="dashboard-weather-widget" class="np-section np-weather lg:col-span-4 lg:order-2 bg-slate-900 p-6 rounded-2xl border border-slate-800/80 shadow-sm flex flex-col justify-between gap-4">
+  <section id="dashboard-weather-widget" class="np-section np-weather lg:col-span-4 lg:order-2 self-start bg-slate-900 p-5 rounded-2xl border border-slate-800/80 shadow-sm flex flex-col gap-3">
     <div class="flex items-start justify-between gap-3">
       <div class="flex items-center gap-2.5 min-w-0">
         <div class="w-9 h-9 rounded-xl bg-sky-500/10 text-sky-400 flex items-center justify-center text-base flex-shrink-0">
@@ -155,7 +155,7 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
           Inbox News Synthesis
           <span id="inbox-news-badge" class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Multi-Inbox AI</span>
         </h2>
-        <p id="inbox-news-subtitle" class="text-xs text-slate-400 mt-0.5">Extracts what&apos;s inside every email across your connected inboxes, synthesizes a unified news briefing, and pulls your action items into Scratchpad tasks.</p>
+        <p id="inbox-news-subtitle" class="text-xs text-slate-400 mt-0.5">Extracts what&apos;s inside every email (both read &amp; unread) across your connected inboxes, synthesizes a unified news briefing, and pulls your action items into your dynamic to-do list.</p>
       </div>
     </div>
     <div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">
@@ -165,10 +165,10 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
       <button type="button" onclick="copyInboxNewsMarkdown()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/70 text-[11px] font-semibold transition flex items-center gap-1" title="Copy synthesized Inbox News briefing as Markdown">
         <i class="fas fa-copy text-sky-400"></i> <span>MD</span>
       </button>
-      <button type="button" data-inbox-todo-btn="1" onclick="extractInboxActionItemsToTasks()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 text-[11px] font-semibold transition flex items-center gap-1" title="Extract action items from your emails and add them to Scratchpad &rarr; Immediate Tasks">
+      <button type="button" data-inbox-todo-btn="1" onclick="extractInboxActionItemsToTasks(true)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 text-[11px] font-semibold transition flex items-center gap-1" title="Rescan all inbox emails (including read emails) and extract action items">
         <i class="fas fa-tasks"></i> <span>To-Dos</span>
       </button>
-      <button type="button" id="inbox-news-refresh-btn" onclick="refreshDashboardInboxNews(true)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow transition flex items-center gap-1" title="Extract summaries from every email and synthesize fresh news stories">
+      <button type="button" id="inbox-news-refresh-btn" onclick="refreshDashboardInboxNews(true, {{ includeRead: true }})" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow transition flex items-center gap-1" title="Rescan read + unread emails and synthesize fresh news stories &amp; action items">
         <i class="fas fa-sync-alt"></i> <span>Synthesize News</span>
       </button>
     </div>
@@ -327,7 +327,8 @@ TASKS_TOOLS_HTML = f"""{TASKS_TOOLS_START}
 <button class="task-filter-pill px-3 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition" data-filter="active" onclick="setTaskFilter('active')">Active</button>
 <button class="task-filter-pill px-3 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition" data-filter="completed" onclick="setTaskFilter('completed')">Completed</button>
 <button class="task-filter-pill px-3 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition" data-filter="inbox" onclick="setTaskFilter('inbox')">From Inbox</button>
-<button type="button" data-inbox-todo-btn="1" onclick="extractInboxActionItemsToTasks()" class="px-3 py-1 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 transition flex items-center gap-1.5" title="Extract action items from your connected Gmail inboxes and add them here"><i class="fas fa-envelope-open-text"></i> <span>Pull To-Dos from Inbox</span></button>
+<button type="button" data-inbox-todo-btn="1" onclick="extractInboxActionItemsToTasks(true)" class="px-3 py-1 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 transition flex items-center gap-1.5" title="Rescan read &amp; unread emails from your connected Gmail inboxes and add action items here"><i class="fas fa-envelope-open-text"></i> <span>Pull from Inbox</span></button>
+<button type="button" onclick="syncAllTodoSources(true)" class="px-3 py-1 rounded-lg text-xs font-semibold bg-sky-500/15 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40 transition flex items-center gap-1.5" title="Sync Remember links, Scratchpad notes &amp; Inbox, then rank by life importance"><i class="fas fa-magic"></i> <span>Sync &amp; AI Merge</span></button>
 </div>
 {TASKS_TOOLS_END}"""
 
