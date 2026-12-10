@@ -518,6 +518,16 @@ def upgrade_home_and_bookmarks_ui(html: str) -> str:
                 1,
             )
 
+    scr_studio_tag = 'id="studio-scratchpad-extract-todos-btn"'
+    if scr_studio_tag not in html:
+        studio_anchor = '<button class="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-semibold shadow-md shadow-sky-600/20 transition flex items-center gap-1.5" onclick="commitScratchToDb()">'
+        if studio_anchor in html:
+            html = html.replace(
+                studio_anchor,
+                '<button type="button" id="studio-scratchpad-extract-todos-btn" onclick="extractScratchpadToTodos(true)" class="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold shadow-md transition flex items-center gap-1.5" title="Extract action items from your scratchpad into your to-do list"><i class="fas fa-tasks"></i> <span>Extract To-Dos</span></button>\n' + studio_anchor,
+                1,
+            )
+
     # 4. Inject inline elaborate Bookmark Editor at top of #tab-bookmarks (replacing popup trigger)
     html = strip_block(html, INLINE_BM_START, INLINE_BM_END)
     bm_pills_anchor = "<!-- Category Filter Pills -->"
