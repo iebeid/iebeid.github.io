@@ -23,7 +23,7 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
 <!-- Executive Intelligence Row: Live Weather/Forecast & Gemini Semantic Curated News -->
 <div class="grid grid-cols-1 lg:grid-cols-12 gap-6" id="dashboard-intel-row">
   <!-- Widget 1: Weather, 5-Day Forecast & Location -->
-  <section id="dashboard-weather-widget" class="lg:col-span-5 bg-slate-900 p-6 rounded-2xl border border-slate-800/80 shadow-sm flex flex-col justify-between gap-4">
+  <section id="dashboard-weather-widget" class="np-section np-weather lg:col-span-4 lg:order-2 bg-slate-900 p-6 rounded-2xl border border-slate-800/80 shadow-sm flex flex-col justify-between gap-4">
     <div class="flex items-start justify-between gap-3">
       <div class="flex items-center gap-2.5 min-w-0">
         <div class="w-9 h-9 rounded-xl bg-sky-500/10 text-sky-400 flex items-center justify-center text-base flex-shrink-0">
@@ -84,7 +84,7 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
   </section>
 
   <!-- Widget 2: Gemini Semantic Curated News -->
-  <section id="dashboard-news-widget" class="lg:col-span-7 bg-slate-900 p-6 rounded-2xl border border-slate-800/80 shadow-sm flex flex-col gap-4">
+  <section id="dashboard-news-widget" class="np-section np-digest lg:col-span-8 lg:order-1 bg-slate-900 p-6 rounded-2xl border border-slate-800/80 shadow-sm flex flex-col gap-4">
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="flex items-center gap-2.5 min-w-0">
         <div class="w-9 h-9 rounded-xl bg-teal-500/10 text-teal-400 flex items-center justify-center text-base flex-shrink-0">
@@ -144,7 +144,7 @@ DASHBOARD_WIDGETS_HTML = f"""{WIDGETS_START}
 </div>
 
 <!-- Widget 3: Multi-Inbox News Synthesis (2-Stage Email Extraction -> Curated News) -->
-<section id="dashboard-inbox-news-widget" class="bg-slate-900 p-6 rounded-2xl border border-slate-800/80 shadow-sm space-y-4">
+<section id="dashboard-inbox-news-widget" class="np-section np-inbox bg-slate-900 p-6 rounded-2xl border border-slate-800/80 shadow-sm space-y-4">
   <div class="flex flex-wrap items-start justify-between gap-3">
     <div class="flex items-center gap-2.5 min-w-0">
       <div class="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center text-base flex-shrink-0">

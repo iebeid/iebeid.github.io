@@ -535,6 +535,9 @@
                 window.__initPortalProjectsHub();
             }
         }
+        if (tabId === 'tab-news' && typeof window.__onMorningNewsShown === 'function') {
+            window.__onMorningNewsShown();
+        }
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
 
@@ -3306,6 +3309,7 @@
     function renderTasks() {
         const list = document.getElementById('task-list');
         const statsLabel = document.getElementById('task-stats-label');
+        try { renderNewsAgenda(getStoredTasks()); } catch (e) { }
         if (!list) return;
         const tasks = getStoredTasks();
 
@@ -9866,7 +9870,7 @@ ${JSON.stringify(compact)}`;
         const bundle = getCachedInboxBundle();
         if (!bundle || !Array.isArray(bundle.emailSummaries) || !bundle.emailSummaries.length) {
             if (!getInboxBridges().some(b => b.enabled !== false)) {
-                switchTab('tab-dashboard');
+                switchTab('tab-news');
                 toggleInboxBridgeConfigDrawer(true);
                 showPortalToast('Connect a Gmail inbox bridge first to extract to-dos from your email.', 'warn');
                 return;
@@ -10296,7 +10300,637 @@ ${JSON.stringify(compact)}`;
         }
     };
 
+    // =========================================================================
+    // THE MORNING NEWS: edition helpers, Science Desk (research feed) & Agenda
+    // =========================================================================
+    const RESEARCH_TOPICS_KEY = 'portal_research_topics_v1';
+    const RESEARCH_PREFS_KEY = 'portal_research_prefs_v1';
+    const RESEARCH_CACHE_KEY = 'portal_research_desk_cache_v1';
+    const RESEARCH_TTL_MS = 6 * 3600 * 1000;
+    const RD_ARXIV_OPENALEX_SOURCE = 'S4306400194'; // arXiv's source id inside OpenAlex
+    const RD_OA_SELECT = 'id,doi,title,publication_date,authorships,primary_location,cited_by_count,abstract_inverted_index,type,open_access';
+    const RD_MAILTO = 'islam.akef%40gmail.com';
+    const RD_STOP = new Set(['and', 'the', 'for', 'with', 'using', 'based', 'from', 'into', 'via', 'its', 'are', 'that', 'this']);
+
+    // Seeded from the research pages of the site (Data2AI4LifeSciences lab, XLPM, ProtGram, KG mining, data quality / ER)
+    const RESEARCH_DEFAULT_TOPICS = [
+        { id: 'xlms', label: 'Cross-Linking MS & Proteomics', q: 'cross-linking mass spectrometry', enabled: true },
+        { id: 'gnn-kg', label: 'Graph Neural Networks & Biomedical Knowledge Graphs', q: 'graph neural network biomedical knowledge graph', enabled: true },
+        { id: 'er-dq', label: 'Entity Resolution & Data Quality', q: 'entity resolution data quality', enabled: true },
+        { id: 'fm-bio', label: 'Biomedical Foundation Models', q: 'biomedical foundation model', enabled: true },
+        { id: 'plm', label: 'Protein Language Models', q: 'protein language model', enabled: true },
+        { id: 'bio-llm', label: 'LLMs & Biomedical Text Mining', q: 'large language model biomedical text mining', enabled: true },
+        { id: 'biosec', label: 'AI & Computational Biosecurity', q: 'AI biosecurity biological risk', enabled: true },
+        { id: 'viz-perc', label: 'Scientific Visualization & Visual Perception', q: 'scientific visualization eye tracking perception', enabled: false },
+    ];
+
+    let _researchBusy = false;
+
+    function rdGetTopics() {
+        try {
+            const raw = JSON.parse(localStorage.getItem(RESEARCH_TOPICS_KEY) || 'null');
+            if (Array.isArray(raw) && raw.length) return raw.filter(t => t && t.q && t.label).map(t => ({ id: t.id, label: t.label, q: t.q, enabled: t.enabled !== false }));
+        } catch (e) { }
+        return RESEARCH_DEFAULT_TOPICS.map(t => ({ ...t }));
+    }
+    function rdTopicsSig() { return rdGetTopics().filter(t => t.enabled).map(t => t.q).join('|'); }
+    function rdGetPrefs() {
+        const d = { view: 'latest', windowDays: 30, topic: 'all' };
+        try { return { ...d, ...(JSON.parse(localStorage.getItem(RESEARCH_PREFS_KEY) || '{}') || {}) }; } catch (e) { return d; }
+    }
+    function rdSetPrefs(p) { try { localStorage.setItem(RESEARCH_PREFS_KEY, JSON.stringify(p)); } catch (e) { } }
+    function rdGetCache() { try { return JSON.parse(localStorage.getItem(RESEARCH_CACHE_KEY) || '{}') || {}; } catch (e) { return {}; } }
+    function rdSetCache(c) {
+        try { localStorage.setItem(RESEARCH_CACHE_KEY, JSON.stringify(c)); } catch (e) {
+            try { localStorage.removeItem(RESEARCH_CACHE_KEY); } catch (e2) { }
+        }
+    }
+    function rdCacheKey(prefs) { return prefs.view === 'sota' ? 'sota' : `latest_${prefs.windowDays}`; }
+    function rdDaysAgoIso(d) { return toIsoDateLocal(new Date(Date.now() - d * 86400000)); }
+    function rdStripTags(s) { return String(s || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim(); }
+    function rdNormTitle(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 110); }
+
+    function rdTokens(s) {
+        return Array.from(new Set(String(s || '').toLowerCase().replace(/-/g, '').replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
+            .filter(w => w.length >= 3 && !RD_STOP.has(w))));
+    }
+    function rdStem(w) { return w.length > 4 ? w.replace(/(ing|ed|es|s)$/, '') : w; }
+    function rdRelevance(text, topicQ) {
+        const toks = rdTokens(topicQ);
+        if (!toks.length) return 0;
+        const hay = String(text || '').toLowerCase().replace(/-/g, '');
+        let hit = 0;
+        toks.forEach(t => { if (hay.includes(rdStem(t))) hit++; });
+        return hit / toks.length;
+    }
+
+    async function rdFetchJson(url, timeoutMs = 22000) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+            const resp = await fetch(url, { signal: ctrl.signal });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            return await resp.json();
+        } finally { clearTimeout(timer); }
+    }
+
+    function rdAbstractFromInverted(inv) {
+        if (!inv || typeof inv !== 'object') return '';
+        const words = [];
+        Object.keys(inv).forEach(w => (inv[w] || []).forEach(p => { words[p] = w; }));
+        return words.filter(Boolean).join(' ').trim();
+    }
+
+    function rdMakeItem(o) {
+        return {
+            title: String(o.title || '').replace(/\s+/g, ' ').trim().replace(/\.$/, ''),
+            doi: String(o.doi || '').replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').trim(),
+            url: o.url || '',
+            date: String(o.date || '').slice(0, 10),
+            authors: Array.isArray(o.authors) ? o.authors.filter(Boolean) : [],
+            venue: String(o.venue || '').trim(),
+            abstract: String(o.abstract || '').trim(),
+            cited: Number(o.cited || 0) || 0,
+            type: String(o.type || '').toLowerCase(),
+            oa: Boolean(o.oa),
+            sources: Array.isArray(o.sources) ? o.sources : [],
+            topicIds: Array.isArray(o.topicIds) ? o.topicIds : [],
+        };
+    }
+
+    async function rdFetchOpenAlex(topic, view, windowDays, arxivOnly) {
+        const days = view === 'sota' ? 730 : windowDays;
+        const per = view === 'sota' ? 25 : 15;
+        let filter = `from_publication_date:${rdDaysAgoIso(days)},type:article%7Cpreprint%7Creview`;
+        if (arxivOnly) filter += `,locations.source.id:${RD_ARXIV_OPENALEX_SOURCE}`;
+        const url = `https://api.openalex.org/works?search=${encodeURIComponent(topic.q)}&filter=${filter}&sort=relevance_score:desc&per-page=${per}&select=${RD_OA_SELECT}&mailto=${RD_MAILTO}`;
+        const data = await rdFetchJson(url);
+        return (data.results || []).map(w => {
+            const loc = w.primary_location || {};
+            const src = loc.source || {};
+            const venue = src.display_name || '';
+            const isArxiv = /arxiv/i.test(venue);
+            const doi = w.doi || '';
+            return rdMakeItem({
+                title: w.title,
+                doi,
+                url: doi ? `https://doi.org/${String(doi).replace(/^https?:\/\/doi\.org\//i, '')}` : (loc.landing_page_url || w.id),
+                date: w.publication_date,
+                authors: (w.authorships || []).map(a => a.author && a.author.display_name),
+                venue: venue || (w.type === 'preprint' ? 'Preprint' : ''),
+                abstract: rdAbstractFromInverted(w.abstract_inverted_index),
+                cited: w.cited_by_count,
+                type: w.type,
+                oa: w.open_access && w.open_access.is_oa,
+                sources: [isArxiv || arxivOnly ? 'arXiv' : 'OpenAlex'],
+                topicIds: [topic.id],
+            });
+        });
+    }
+
+    async function rdFetchEuropePmc(topic, view, windowDays) {
+        const days = view === 'sota' ? 730 : windowDays;
+        const toks = topic.q.toLowerCase().split(/\s+/).filter(w => w.length >= 3 && !RD_STOP.has(w)).slice(0, 5);
+        const termQ = toks.map(t => `TITLE_ABS:"${t}"`).join(' AND ');
+        const query = `(${termQ}) AND (FIRST_PDATE:[${rdDaysAgoIso(days)} TO ${toIsoDateLocal(new Date())}])`;
+        const sort = view === 'sota' ? 'CITED desc' : 'P_PDATE_D desc';
+        const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(query)}&format=json&pageSize=${view === 'sota' ? 20 : 15}&sort=${encodeURIComponent(sort)}&resultType=core`;
+        const data = await rdFetchJson(url, 28000);
+        return ((data.resultList && data.resultList.result) || []).map(r => {
+            const isPreprint = r.source === 'PPR';
+            const venue = r.journalTitle || (r.journalInfo && r.journalInfo.journal && r.journalInfo.journal.title)
+                || (r.bookOrReportDetails && r.bookOrReportDetails.publisher) || (isPreprint ? 'Preprint' : '');
+            return rdMakeItem({
+                title: r.title,
+                doi: r.doi,
+                url: r.doi ? `https://doi.org/${r.doi}` : `https://europepmc.org/article/${r.source}/${r.id}`,
+                date: r.firstPublicationDate || r.pubYear,
+                authors: String(r.authorString || '').replace(/\.$/, '').split(/,\s*/).filter(Boolean),
+                venue,
+                abstract: rdStripTags(r.abstractText),
+                cited: r.citedByCount,
+                type: isPreprint ? 'preprint' : (/review/i.test(JSON.stringify(r.pubTypeList || '')) ? 'review' : 'article'),
+                oa: r.isOpenAccess === 'Y',
+                sources: [isPreprint ? 'Europe PMC · Preprint' : (r.source === 'MED' ? 'PubMed' : 'Europe PMC')],
+                topicIds: [topic.id],
+            });
+        });
+    }
+
+    function rdIsReviewish(it) { return it.type === 'review' || /\b(review|survey|roadmap|perspective|benchmark|state[- ]of[- ]the[- ]art|systematic|meta-analysis|overview)\b/i.test(it.title); }
+
+    function rdMergeAndRank(rawItems, topics, view, windowDays) {
+        const byKey = new Map();
+        rawItems.forEach(it => {
+            if (!it.title) return;
+            const key = it.doi ? `doi:${it.doi.toLowerCase()}` : `ti:${rdNormTitle(it.title)}`;
+            const alt = `ti:${rdNormTitle(it.title)}`;
+            const ex = byKey.get(key) || byKey.get(alt);
+            if (!ex) { byKey.set(key, { ...it }); byKey.set(alt, byKey.get(key)); return; }
+            ex.sources = Array.from(new Set([...ex.sources, ...it.sources]));
+            ex.topicIds = Array.from(new Set([...ex.topicIds, ...it.topicIds]));
+            ex.cited = Math.max(ex.cited, it.cited);
+            if (it.abstract.length > ex.abstract.length) ex.abstract = it.abstract;
+            if (it.authors.length > ex.authors.length) ex.authors = it.authors;
+            if (!ex.venue && it.venue) ex.venue = it.venue;
+            ex.oa = ex.oa || it.oa;
+            if (it.type === 'review') ex.type = 'review';
+        });
+        const unique = Array.from(new Set(byKey.values()));
+        const now = Date.now();
+        const scored = [];
+        unique.forEach(it => {
+            const hay = `${it.title} ${it.abstract} ${it.venue}`;
+            // Cross-assign every matching desk + compute best relevance
+            let best = 0;
+            topics.forEach(t => {
+                const r = rdRelevance(hay, t.q);
+                if (it.topicIds.includes(t.id)) best = Math.max(best, r);
+                else if (r >= 0.67) { it.topicIds.push(t.id); best = Math.max(best, r); }
+            });
+            const hasAbs = it.abstract.length > 60;
+            if (best < (hasAbs ? 0.5 : 0.4)) return;
+            it.rel = best;
+            const ts = Date.parse(it.date);
+            const ageDays = Number.isNaN(ts) ? 9999 : Math.max(0, (now - ts) / 86400000);
+            let score;
+            if (view === 'sota') {
+                const velocity = it.cited / (ageDays / 30 + 1);
+                score = Math.log10(1 + velocity) * 2 + Math.log10(1 + it.cited) * 0.8 + best * 1.5 + (rdIsReviewish(it) ? 1 : 0);
+            } else {
+                score = best * 3 + Math.max(0, 1 - ageDays / Math.max(1, windowDays)) * 2.5 + Math.log10(1 + it.cited) * 0.4 + (it.sources.length > 1 ? 0.4 : 0);
+            }
+            it.score = score;
+            scored.push(it);
+        });
+        scored.sort((a, b) => b.score - a.score);
+        // Keep the desks balanced: cap how many stories a single desk can contribute
+        const perDesk = {};
+        const out = [];
+        for (const it of scored) {
+            const primary = it.topicIds[0] || 'x';
+            perDesk[primary] = (perDesk[primary] || 0) + 1;
+            if (perDesk[primary] > 10) continue;
+            out.push(it);
+            if (out.length >= 48) break;
+        }
+        return view === 'sota' ? out.filter((it, i) => it.cited >= 2 || i < 6) : out;
+    }
+
+    function rdSourceStatusHtml(status) {
+        const names = { openalex: 'OpenAlex', arxiv: 'arXiv', epmc: 'Europe PMC' };
+        return Object.keys(names).filter(k => status && status[k]).map(k => {
+            const s = status[k];
+            const cls = s.fail === 0 && s.ok === s.total ? 'np-src-ok' : (s.ok + s.fail < s.total ? 'np-src-wait' : (s.ok ? 'np-src-wait' : 'np-src-fail'));
+            return `<span class="${cls}">${names[k]} ${s.ok}/${s.total}</span>`;
+        }).join(' &middot; ');
+    }
+
+    window.refreshResearchDesk = async function (force = false) {
+        if (_researchBusy) return;
+        const prefs = rdGetPrefs();
+        const key = rdCacheKey(prefs);
+        const cache = rdGetCache();
+        const entry = cache[key];
+        if (!force && entry && entry.topicsSig === rdTopicsSig() && Date.now() - Date.parse(entry.generatedAt) < RESEARCH_TTL_MS) {
+            renderResearchDesk();
+            return;
+        }
+        const topics = rdGetTopics().filter(t => t.enabled);
+        if (!topics.length) {
+            const body = document.getElementById('research-desk-body');
+            if (body) body.innerHTML = '<div class="np-empty">No research interests are enabled. Open <b>Keywords</b> to add some.</div>';
+            return;
+        }
+        _researchBusy = true;
+        const btn = document.getElementById('research-refresh-btn');
+        if (btn) { btn.disabled = true; btn.textContent = 'Filing\u2026'; }
+        const status = { openalex: { ok: 0, fail: 0, total: 0 }, epmc: { ok: 0, fail: 0, total: 0 } };
+        if (prefs.view === 'latest') status.arxiv = { ok: 0, fail: 0, total: 0 };
+        let raw = [];
+        let live = null;
+        let renderTimer = null;
+        const build = () => {
+            live = {
+                generatedAt: new Date().toISOString(), topicsSig: rdTopicsSig(), view: prefs.view, windowDays: prefs.windowDays,
+                status: JSON.parse(JSON.stringify(status)),
+                items: rdMergeAndRank(raw, topics, prefs.view, prefs.windowDays),
+                brief: entry && entry.topicsSig === rdTopicsSig() ? entry.brief : null,
+            };
+            return live;
+        };
+        const job = (src, delay, fn) => {
+            status[src].total++;
+            return (async () => {
+                await sleepMs(delay);
+                try { raw = raw.concat(await fn()); status[src].ok++; } catch (e) { status[src].fail++; console.warn(`[Science Desk] ${src} failed:`, e); }
+                clearTimeout(renderTimer);
+                renderTimer = setTimeout(() => renderResearchDesk(build(), true), 150);
+            })();
+        };
+        renderResearchDesk(build(), true);
+        const jobs = [];
+        topics.forEach((t, i) => {
+            jobs.push(job('openalex', i * 160, () => rdFetchOpenAlex(t, prefs.view, prefs.windowDays, false)));
+            if (prefs.view === 'latest') jobs.push(job('arxiv', i * 160 + 80, () => rdFetchOpenAlex(t, prefs.view, prefs.windowDays, true)));
+            jobs.push(job('epmc', i * 120, () => rdFetchEuropePmc(t, prefs.view, prefs.windowDays)));
+        });
+        try {
+            await Promise.all(jobs);
+        } finally {
+            clearTimeout(renderTimer);
+            const finalEntry = build();
+            const c = rdGetCache();
+            const anyOk = Object.values(status).some(s => s.ok > 0);
+            if (anyOk) {
+                c[key] = finalEntry;
+                rdSetCache(c);
+            }
+            _researchBusy = false;
+            if (btn) { btn.disabled = false; btn.textContent = 'Refresh'; }
+            renderResearchDesk(finalEntry);
+            if (!anyOk) showPortalToast('Science Desk could not reach any research source. Check your connection.', 'error');
+        }
+    };
+
+    function rdAgeLabel(dateStr) {
+        const ts = Date.parse(dateStr);
+        if (Number.isNaN(ts)) return '';
+        const d = Math.round((Date.now() - ts) / 86400000);
+        if (d <= 0) return 'Today';
+        if (d === 1) return 'Yesterday';
+        if (d < 14) return `${d} days ago`;
+        return new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: d > 300 ? 'numeric' : undefined });
+    }
+
+    function rdItemHtml(it, isLead, topics, view) {
+        const tl = it.topicIds.map(id => topics.find(t => t.id === id)).filter(Boolean)[0];
+        const authors = it.authors.length ? `${it.authors.slice(0, 3).join(', ')}${it.authors.length > 3 ? ' et al.' : ''}` : '';
+        const tags = [];
+        if (it.type === 'preprint' || /preprint/i.test(it.sources.join(' '))) tags.push('<span class="np-tag">Preprint</span>');
+        if (rdIsReviewish(it)) tags.push(`<span class="np-tag ${view === 'sota' ? 'is-hot' : ''}">Review</span>`);
+        if (view === 'sota' && it.cited >= 25) tags.push('<span class="np-tag is-hot">Highly cited</span>');
+        if (it.oa) tags.push('<span class="np-tag">Open access</span>');
+        it.sources.forEach(s => tags.push(`<span class="np-tag">${escapeHtml(s)}</span>`));
+        const age = rdAgeLabel(it.date);
+        const metaBits = [it.venue ? escapeHtml(it.venue) : '', age, it.cited > 0 ? `${it.cited.toLocaleString()} citation${it.cited === 1 ? '' : 's'}` : ''].filter(Boolean).join(' &middot; ');
+        const snippetLen = isLead ? 460 : 190;
+        const snippet = it.abstract ? `<p>${escapeHtml(it.abstract.length > snippetLen ? it.abstract.slice(0, snippetLen).replace(/\s+\S*$/, '') + '\u2026' : it.abstract)}</p>` : '';
+        const why = it.why ? `<div class="np-why">${escapeHtml(it.why)}</div>` : '';
+        return `
+            <article class="np-item">
+                ${tl ? `<div class="np-topic">${escapeHtml(tl.label)}</div>` : ''}
+                <a class="np-hl" href="${escapeHtml(it.url || '#')}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title)}</a>
+                ${authors ? `<div class="np-by">By ${escapeHtml(authors)}</div>` : ''}
+                <div class="np-meta">${metaBits}</div>
+                <div class="np-meta" style="margin-top:4px">${tags.join('')}</div>
+                ${snippet}${why}
+            </article>`;
+    }
+
+    function renderResearchDesk(entryOverride, loading = false) {
+        const body = document.getElementById('research-desk-body');
+        if (!body) return;
+        const prefs = rdGetPrefs();
+        const entry = entryOverride || rdGetCache()[rdCacheKey(prefs)];
+        const topics = rdGetTopics();
+
+        const lat = document.getElementById('research-view-latest');
+        const sota = document.getElementById('research-view-sota');
+        if (lat) lat.classList.toggle('is-on', prefs.view === 'latest');
+        if (sota) sota.classList.toggle('is-on', prefs.view === 'sota');
+        const winSel = document.getElementById('research-window-select');
+        if (winSel) { winSel.value = String(prefs.windowDays); winSel.disabled = prefs.view === 'sota'; winSel.style.opacity = prefs.view === 'sota' ? '.45' : '1'; }
+
+        const statusEl = document.getElementById('research-status');
+        const pillsEl = document.getElementById('research-topic-pills');
+        const briefEl = document.getElementById('research-brief-box');
+        const scholarEl = document.getElementById('research-scholar-links');
+
+        if (!entry) {
+            body.innerHTML = '<div class="np-empty">The Science Desk files its first edition when you open this page. Press <b>Refresh</b> to fetch now.</div>';
+            if (pillsEl) pillsEl.hidden = true;
+            if (briefEl) briefEl.hidden = true;
+            return;
+        }
+
+        const items = Array.isArray(entry.items) ? entry.items : [];
+        const counts = {};
+        items.forEach(it => it.topicIds.forEach(id => { counts[id] = (counts[id] || 0) + 1; }));
+        if (pillsEl) {
+            pillsEl.hidden = false;
+            const act = prefs.topic;
+            pillsEl.innerHTML = `<button type="button" class="np-pill ${act === 'all' ? 'is-on' : ''}" onclick="setResearchTopicFilter('all')">All Desks <small>${items.length}</small></button>` +
+                topics.filter(t => counts[t.id]).map(t => `<button type="button" class="np-pill ${act === t.id ? 'is-on' : ''}" onclick="setResearchTopicFilter('${escapeHtml(t.id)}')">${escapeHtml(t.label)} <small>${counts[t.id]}</small></button>`).join('');
+        }
+
+        const list = prefs.topic === 'all' ? items : items.filter(it => it.topicIds.includes(prefs.topic));
+        if (statusEl) {
+            const t = entry.generatedAt ? new Date(entry.generatedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+            const what = prefs.view === 'sota' ? 'Most-cited work from the past two years, ranked by citation velocity' : `New publications from the past ${prefs.windowDays} days, ranked by relevance and recency`;
+            statusEl.innerHTML = `<b>${loading ? 'Filing\u2026 ' : ''}${list.length} stories.</b> ${what}. Sources: ${rdSourceStatusHtml(entry.status)}${t ? ` &middot; updated ${t}` : ''}`;
+        }
+        const upd = document.getElementById('np-updated');
+        if (upd && entry.generatedAt) upd.textContent = `\u00b7 Science Desk updated ${new Date(entry.generatedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+
+        if (briefEl) {
+            if (entry.brief && (entry.brief.overview || (entry.brief.topics || []).length)) {
+                briefEl.hidden = false;
+                briefEl.innerHTML = `<div class="np-brief"><b>From the Science Desk &mdash;</b> ${escapeHtml(entry.brief.overview || '')}` +
+                    ((entry.brief.topics || []).length ? `<ul style="margin:8px 0 0 18px;list-style:disc">${entry.brief.topics.map(t => `<li><b>${escapeHtml(t.label)}.</b> ${escapeHtml(t.summary)}</li>`).join('')}</ul>` : '') + '</div>';
+            } else {
+                briefEl.hidden = true;
+            }
+        }
+
+        if (!list.length) {
+            body.innerHTML = loading
+                ? '<div class="np-empty">Gathering the latest publications&hellip;</div>'
+                : '<div class="np-empty">No matching publications found for this window. Try a longer window or broaden your Keywords.</div>';
+        } else {
+            const lead = list[0];
+            const side = list.slice(1, 5);
+            const rest = list.slice(5, 29);
+            body.innerHTML = `
+                <div class="np-research-top">
+                    <div class="np-lead">${rdItemHtml(lead, true, topics, prefs.view)}</div>
+                    <div class="np-side">${side.map(it => rdItemHtml(it, false, topics, prefs.view)).join('')}</div>
+                </div>
+                ${rest.length ? `<div class="np-research-cols">${rest.map(it => rdItemHtml(it, false, topics, prefs.view)).join('')}</div>` : ''}`;
+        }
+
+        if (scholarEl) {
+            const yr = new Date().getFullYear();
+            const shown = (prefs.topic === 'all' ? topics.filter(t => t.enabled) : topics.filter(t => t.id === prefs.topic));
+            const links = shown.map(t => {
+                const params = prefs.view === 'sota'
+                    ? `q=${encodeURIComponent(t.q)}&as_ylo=${yr - 2}`
+                    : `q=${encodeURIComponent(t.q)}&as_ylo=${yr}&scisbd=1`;
+                return `<a href="https://scholar.google.com/scholar?hl=en&${params}" target="_blank" rel="noopener noreferrer">${escapeHtml(t.label)} &#8599;</a>`;
+            });
+            scholarEl.hidden = !links.length;
+            scholarEl.innerHTML = links.length ? `<b style="color:var(--np-ink)">Google Scholar ${prefs.view === 'sota' ? '(most relevant)' : '(newest first)'}:</b> ${links.join(' &middot; ')}` : '';
+        }
+    }
+
+    window.setResearchView = function (view) {
+        const p = rdGetPrefs();
+        p.view = view === 'sota' ? 'sota' : 'latest';
+        rdSetPrefs(p);
+        renderResearchDesk();
+        refreshResearchDesk(false);
+    };
+    window.setResearchWindow = function (v) {
+        const p = rdGetPrefs();
+        p.windowDays = Math.max(1, Math.min(365, parseInt(v, 10) || 30));
+        rdSetPrefs(p);
+        refreshResearchDesk(false);
+    };
+    window.setResearchTopicFilter = function (id) {
+        const p = rdGetPrefs();
+        p.topic = id || 'all';
+        rdSetPrefs(p);
+        renderResearchDesk();
+    };
+
+    window.toggleResearchTopicsDrawer = function (force) {
+        const dr = document.getElementById('research-topics-drawer');
+        const ta = document.getElementById('research-topics-input');
+        if (!dr) return;
+        const open = typeof force === 'boolean' ? force : dr.hidden;
+        dr.hidden = !open;
+        if (open && ta) ta.value = rdGetTopics().map(t => `${t.enabled ? '' : '# '}${t.label} | ${t.q}`).join('\n');
+    };
+    window.saveResearchTopics = function () {
+        const ta = document.getElementById('research-topics-input');
+        if (!ta) return;
+        const existing = rdGetTopics();
+        const topics = [];
+        ta.value.split('\n').map(l => l.trim()).filter(Boolean).forEach((line, i) => {
+            const disabled = line.startsWith('#');
+            const clean = line.replace(/^#+\s*/, '');
+            const parts = clean.split('|');
+            const label = (parts[0] || '').trim();
+            const q = ((parts[1] || parts[0]) || '').trim();
+            if (!label || !q) return;
+            const prev = existing.find(t => t.label.toLowerCase() === label.toLowerCase());
+            topics.push({ id: prev ? prev.id : `c-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24)}-${i}`, label, q, enabled: !disabled });
+        });
+        if (!topics.length) { showPortalToast('Add at least one research interest.', 'warn'); return; }
+        try { localStorage.setItem(RESEARCH_TOPICS_KEY, JSON.stringify(topics)); } catch (e) { }
+        const p = rdGetPrefs(); p.topic = 'all'; rdSetPrefs(p);
+        toggleResearchTopicsDrawer(false);
+        showPortalToast('Research interests saved \u2014 refreshing the Science Desk\u2026');
+        refreshResearchDesk(true);
+    };
+    window.resetResearchTopics = function () {
+        try { localStorage.removeItem(RESEARCH_TOPICS_KEY); } catch (e) { }
+        toggleResearchTopicsDrawer(true);
+        showPortalToast('Research interests reset to defaults. Press Save & Refresh.', 'info');
+    };
+
+    window.generateResearchBrief = async function () {
+        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+        if (!apiKey || typeof callGeminiJson !== 'function') {
+            showPortalToast('Add your Gemini API key in Settings & Security to enable the AI Brief.', 'warn');
+            return;
+        }
+        const prefs = rdGetPrefs();
+        const cache = rdGetCache();
+        const key = rdCacheKey(prefs);
+        const entry = cache[key];
+        if (!entry || !(entry.items || []).length) { showPortalToast('Refresh the Science Desk first.', 'warn'); return; }
+        const topics = rdGetTopics();
+        const pool = (prefs.topic === 'all' ? entry.items : entry.items.filter(it => it.topicIds.includes(prefs.topic))).slice(0, 16);
+        const payload = pool.map((it, i) => ({
+            n: i + 1,
+            desk: (topics.find(t => t.id === it.topicIds[0]) || {}).label || '',
+            title: it.title,
+            venue: it.venue,
+            date: it.date,
+            cited: it.cited,
+            abstract: it.abstract.slice(0, 520),
+        }));
+        const btn = document.getElementById('research-brief-btn');
+        if (btn) { btn.disabled = true; btn.textContent = 'Reading\u2026'; }
+        try {
+            const myInterests = topics.filter(t => t.enabled).map(t => t.label).join('; ');
+            const prompt = `You are the science editor of a personal morning newspaper for Dr. Islam Akef Ebeid (AI for life sciences, proteomics / cross-linking MS, graph neural networks on biomedical knowledge graphs, entity resolution & data quality, biomedical NLP, computational biosecurity).
+His tracked research desks: ${myInterests}.
+View: ${prefs.view === 'sota' ? 'STATE OF THE ART (most-cited recent work)' : `LATEST (published in the past ${prefs.windowDays} days)`}.
+
+From the papers below produce:
+1. "overview": 2-3 sentence editorial lede describing what is moving in these fields right now (${prefs.view === 'sota' ? 'the current state of the art and leading approaches' : 'the newest developments'}). Be concrete; mention named methods or findings from the papers; do not invent facts beyond the titles/abstracts.
+2. "topics": up to 5 objects {"label": desk name, "summary": one sentence on the trend in that desk}.
+3. "items": for every paper n, a one-sentence "why" explaining why it matters to Dr. Ebeid's work (be specific; say "Marginal relevance" if weak).
+
+Return ONLY JSON: {"overview": "...", "topics": [{"label": "...", "summary": "..."}], "items": [{"n": 1, "why": "..."}]}
+
+PAPERS:
+${JSON.stringify(payload)}`;
+            const res = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', null, { timeoutMs: 45000, maxOutputTokens: 8192 });
+            entry.brief = {
+                overview: String(res.overview || '').trim(),
+                topics: Array.isArray(res.topics) ? res.topics.map(t => ({ label: String(t.label || '').trim(), summary: String(t.summary || '').trim() })).filter(t => t.label && t.summary).slice(0, 5) : [],
+                generatedAt: new Date().toISOString(),
+            };
+            (Array.isArray(res.items) ? res.items : []).forEach(x => {
+                const it = pool[(Number(x.n) || 0) - 1];
+                if (it && x.why) it.why = String(x.why).trim();
+            });
+            cache[key] = entry;
+            rdSetCache(cache);
+            renderResearchDesk();
+            showPortalToast('AI Brief added to the Science Desk');
+        } catch (err) {
+            showPortalToast(`AI Brief failed: ${err.message}`, 'error');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = 'AI Brief'; }
+        }
+    };
+
+    // ---- Agenda: a live mirror of the Scratchpad Studio task list -----------------
+    function npDueChip(due) {
+        if (!due || !/^\d{4}-\d{2}-\d{2}$/.test(String(due))) return '';
+        const d = new Date(due + 'T00:00:00');
+        if (Number.isNaN(d.getTime())) return '';
+        const today = new Date(); today.setHours(0, 0, 0, 0);
+        const days = Math.round((d - today) / 86400000);
+        const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        if (days < 0) return `<span class="np-chip hot">Overdue &middot; ${label}</span>`;
+        if (days === 0) return '<span class="np-chip hot">Due today</span>';
+        if (days <= 2) return `<span class="np-chip warn">${days === 1 ? 'Due tomorrow' : `Due ${label}`}</span>`;
+        return `<span class="np-chip">Due ${label}</span>`;
+    }
+
+    function npTaskRow(t) {
+        const id = Number(t.id);
+        const inbox = t.source === 'inbox';
+        const subj = inbox ? `From ${t.sender || t.inbox || 'email'}${t.email_subject ? ` \u2014 ${t.email_subject}` : ''}` : '';
+        const chips = [
+            t.done ? '' : npDueChip(t.due),
+            t.priority === 'high' ? '<span class="np-chip hot">High</span>' : '',
+            t.priority === 'milestone' ? '<span class="np-chip warn">Milestone</span>' : '',
+            inbox ? (t.permalink ? `<a class="np-chip" href="${escapeHtml(t.permalink)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(subj)}">Inbox &#8599;</a>` : `<span class="np-chip" title="${escapeHtml(subj)}">Inbox</span>`) : '',
+            t.context ? `<span class="np-chip">${escapeHtml(t.context)}</span>` : '',
+        ].filter(Boolean).join('');
+        return `
+            <div class="np-task ${t.done ? 'is-done' : ''}">
+                <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTask(${id})" aria-label="Mark done">
+                <div class="np-task-body">
+                    <div class="np-task-text">${escapeHtml(t.text || t.title || '')}</div>
+                    ${chips ? `<div class="np-task-meta">${chips}</div>` : ''}
+                </div>
+                <button type="button" class="np-x" onclick="deleteTask(${id})" title="Remove task">&#10005;</button>
+            </div>`;
+    }
+
+    function renderNewsAgenda(tasks) {
+        const listEl = document.getElementById('news-agenda-list');
+        if (!listEl) return;
+        const all = Array.isArray(tasks) ? tasks : [];
+        const active = all.filter(t => !t.done);
+        const done = all.filter(t => t.done);
+        const rank = t => (t.priority === 'high' || t.priority === 'milestone') ? 0 : 1;
+        active.sort((a, b) => {
+            if (rank(a) !== rank(b)) return rank(a) - rank(b);
+            if (a.due && b.due) return String(a.due).localeCompare(String(b.due));
+            if (a.due) return -1;
+            if (b.due) return 1;
+            return 0;
+        });
+        const inboxActive = active.filter(t => t.source === 'inbox').length;
+        const countEl = document.getElementById('news-agenda-count');
+        if (countEl) countEl.innerHTML = `<b>${active.length} open</b> &middot; ${done.length} completed${inboxActive ? ` &middot; ${inboxActive} from your inbox` : ''}`;
+        if (!all.length) {
+            listEl.innerHTML = '<div class="np-empty" style="column-span:all">Nothing on the agenda. Add a task above, or pull action items from your inbox.</div>';
+            return;
+        }
+        listEl.innerHTML = active.map(npTaskRow).join('') +
+            (done.length ? `<details class="np-done" style="column-span:all"><summary>Completed (${done.length})</summary><div class="np-agenda-cols">${done.slice(0, 30).map(npTaskRow).join('')}</div></details>` : '');
+    }
+
+    window.addNewsAgendaTask = function (event) {
+        if (event) event.preventDefault();
+        const input = document.getElementById('news-agenda-input');
+        const sel = document.getElementById('news-agenda-priority');
+        if (!input || !input.value.trim()) return;
+        const tasks = getStoredTasks().slice();
+        tasks.push({ id: Date.now(), text: input.value.trim(), priority: sel ? sel.value : 'normal', done: false });
+        saveTasks(tasks);
+        input.value = '';
+    };
+
+    // ---- Edition chrome ----------------------------------------------------------
+    window.scrollToNewsSection = function (id) {
+        const el = document.getElementById(id);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+
+    function setNewsDate() {
+        const el = document.getElementById('np-date');
+        if (el) el.textContent = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    }
+
+    window.__onMorningNewsShown = function () {
+        try { setNewsDate(); renderNewsAgenda(getStoredTasks()); } catch (e) { }
+        refreshResearchDesk(false);
+    };
+
+    window.refreshMorningNewsEdition = async function () {
+        showPortalToast('Refreshing today\u2019s edition\u2026', 'info');
+        setNewsDate();
+        const jobs = [];
+        if (typeof window.refreshDashboardWeather === 'function') jobs.push(Promise.resolve(window.refreshDashboardWeather(true)));
+        if (typeof window.refreshDashboardCuratedNews === 'function') jobs.push(Promise.resolve(window.refreshDashboardCuratedNews(false)));
+        jobs.push(refreshResearchDesk(true));
+        await Promise.allSettled(jobs);
+    };
+
     window.__initDashboardIntelWidgets = function () {
+        // 0. The Morning News edition chrome, Science Desk (cached) & Agenda
+        try { setNewsDate(); renderResearchDesk(); renderNewsAgenda(getStoredTasks()); } catch (e) { console.warn('[Morning News] init', e); }
+
         // 1. Weather, Forecast & Location
         detectDashboardWeatherLocation(false);
 
