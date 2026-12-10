@@ -459,6 +459,11 @@ GLOBAL_SCOPE_PILLS_HTML = f"""{GLOBAL_SCOPE_PILLS_START}
 
 
 def upgrade_home_and_bookmarks_ui(html: str) -> str:
+    # 0. Remove Hero Stats Grid ("439 bookmarks", etc.) from Home tab without touching Remember card
+    hero_re = re.compile(r'<!-- Hero Stats Grid -->.*?(?=<!-- Remember / Save for Later Section -->)', re.S)
+    if hero_re.search(html):
+        html = hero_re.sub('', html, count=1)
+
     # 1. Move Dashboard Search Section to the top of #tab-dashboard (right after <main ... id="tab-dashboard">)
     search_start_marker = "<!-- Dashboard Search Section -->"
     scratch_start_marker = "<!-- Quick Sticky Scratchpad"
@@ -466,13 +471,10 @@ def upgrade_home_and_bookmarks_ui(html: str) -> str:
     q_idx = html.find(scratch_start_marker)
     dash_open = re.search(r'<main[^>]*id="tab-dashboard"[^>]*>', html)
     if s_idx != -1 and q_idx != -1 and dash_open and s_idx > dash_open.end():
-        # Only move if it's currently after Hero Stats Grid (i.e. not already at top)
-        hero_idx = html.find("<!-- Hero Stats Grid -->")
-        if hero_idx != -1 and s_idx > hero_idx:
-            search_block = html[s_idx:q_idx]
-            html = html[:s_idx] + html[q_idx:]
-            dash_open = re.search(r'<main[^>]*id="tab-dashboard"[^>]*>', html)
-            html = html[:dash_open.end()] + "\n" + search_block + "\n" + html[dash_open.end():]
+        search_block = html[s_idx:q_idx]
+        html = html[:s_idx] + html[q_idx:]
+        dash_open = re.search(r'<main[^>]*id="tab-dashboard"[^>]*>', html)
+        html = html[:dash_open.end()] + "\n" + search_block + "\n" + html[dash_open.end():]
 
     # 2. Update Smart Search copy & inject Global Search Scope pills
     html = html.replace(
@@ -495,13 +497,16 @@ def upgrade_home_and_bookmarks_ui(html: str) -> str:
     # 3. Add "Pull To-Dos" button to Remember card & Quick Scratchpad
     rem_btn_tag = 'id="remember-to-todos-btn"'
     if rem_btn_tag not in html:
-        rem_anchor = '<button class="text-xs text-slate-400 hover:text-rose-400 transition hidden"'
-        if rem_anchor in html:
-            html = html.replace(
-                rem_anchor,
-                '<button type="button" id="remember-to-todos-btn" onclick="extractRememberToTodos(true)" class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 text-[11px] font-semibold transition flex items-center gap-1" title="Create to-do items for your Save for Later links"><i class="fas fa-tasks"></i> <span>To-Dos</span></button>\n' + rem_anchor,
-                1,
-            )
+        rem_anchor = 'id="clear-remember-btn"'
+        idx_cr = html.find(rem_anchor)
+        if idx_cr != -1:
+            btn_start = html.rfind('<button', 0, idx_cr)
+            if btn_start != -1:
+                html = (
+                    html[:btn_start]
+                    + '<button type="button" id="remember-to-todos-btn" onclick="extractRememberToTodos(true)" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-500 text-amber-700 hover:text-white border border-amber-300 text-[11px] font-semibold transition flex items-center gap-1" title="Create to-do items for your Save for Later links"><i class="fas fa-tasks"></i> <span>To-Dos</span></button>\n'
+                    + html[btn_start:]
+                )
 
     scr_todo_tag = 'id="scratchpad-extract-todos-btn"'
     if scr_todo_tag not in html:
@@ -521,6 +526,157 @@ def upgrade_home_and_bookmarks_ui(html: str) -> str:
     html = html.replace('onclick="openAddBookmarkModal()"', 'onclick="toggleInlineBookmarkEditor(true)"')
 
     return html
+
+
+PORTAL_LIGHT_CSS = r"""
+/* ============================================================================
+   Executive Portal Light Theme — Matched to storefront.html & lab.html
+   Clean white (#ffffff) canvas, slate-50 (#f8fafc) surfaces, #0f172a ink,
+   sky-600 (#0284c7) & teal-600 (#0d9488) accents.
+   ============================================================================ */
+body[data-page="portal"] {
+    font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: #ffffff;
+    color: #0f172a;
+}
+.serif-heading {
+    font-family: 'Lora', 'Playfair Display', "Linux Libertine", Georgia, serif;
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: #f1f5f9; }
+::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+.tab-btn.active {
+    background-color: #0284c7;
+    color: #ffffff !important;
+    box-shadow: 0 4px 12px rgba(2, 132, 199, 0.22);
+}
+
+/* Global White / Light Surface Mapping for Portal (excluding NYT #tab-news .np-sheet) */
+body[data-page="portal"] #lock-screen,
+body[data-page="portal"] #portal-app {
+    background-color: #ffffff;
+    color: #0f172a;
+}
+body[data-page="portal"] header {
+    background-color: rgba(255, 255, 255, 0.96) !important;
+    border-color: #e2e8f0 !important;
+}
+body[data-page="portal"] header .bg-slate-900 {
+    background-color: #f8fafc !important;
+    border-color: #e2e8f0 !important;
+}
+body[data-page="portal"] header .tab-btn:not(.active) {
+    color: #475569 !important;
+}
+body[data-page="portal"] header .tab-btn:not(.active):hover {
+    color: #0f172a !important;
+    background-color: #f1f5f9 !important;
+}
+
+/* Cards & Panels */
+body[data-page="portal"] :not(#tab-news) .bg-slate-900,
+body[data-page="portal"] #lock-screen .bg-slate-900,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-900,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-900\/90,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-900\/80,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-900\/60 {
+    background-color: #ffffff !important;
+    box-shadow: 0 4px 18px -4px rgba(15, 23, 42, 0.06);
+}
+body[data-page="portal"] main:not(#tab-news) .bg-slate-950,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-950\/80,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-950\/60,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-800,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-800\/90,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-800\/80,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-800\/60,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-800\/50,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-800\/30,
+body[data-page="portal"] #lock-screen .bg-slate-800 {
+    background-color: #f8fafc !important;
+}
+body[data-page="portal"] main:not(#tab-news) .bg-slate-700,
+body[data-page="portal"] main:not(#tab-news) .bg-slate-700\/50 {
+    background-color: #f1f5f9 !important;
+}
+
+/* Borders */
+body[data-page="portal"] main:not(#tab-news) [class*="border-slate-8"],
+body[data-page="portal"] main:not(#tab-news) [class*="border-slate-7"],
+body[data-page="portal"] #lock-screen [class*="border-slate-"],
+body[data-page="portal"] header [class*="border-slate-"] {
+    border-color: #e2e8f0 !important;
+}
+
+/* Typography on Light Surfaces */
+body[data-page="portal"] main:not(#tab-news) .text-white,
+body[data-page="portal"] main:not(#tab-news) .text-slate-100,
+body[data-page="portal"] main:not(#tab-news) .text-slate-200,
+body[data-page="portal"] #lock-screen .text-white,
+body[data-page="portal"] #lock-screen .text-slate-200,
+body[data-page="portal"] header .text-white {
+    color: #0f172a !important;
+}
+/* Keep white text inside solid accent buttons/pills */
+body[data-page="portal"] main:not(#tab-news) button[class*="bg-sky-6"],
+body[data-page="portal"] main:not(#tab-news) button[class*="bg-teal-6"],
+body[data-page="portal"] main:not(#tab-news) button[class*="bg-emerald-6"],
+body[data-page="portal"] main:not(#tab-news) button[class*="bg-rose-6"],
+body[data-page="portal"] main:not(#tab-news) button[class*="bg-indigo-6"],
+body[data-page="portal"] main:not(#tab-news) a[class*="bg-sky-6"],
+body[data-page="portal"] #lock-screen button[type="submit"],
+body[data-page="portal"] button.active {
+    color: #ffffff !important;
+}
+body[data-page="portal"] main:not(#tab-news) .text-slate-300,
+body[data-page="portal"] #lock-screen .text-slate-300,
+body[data-page="portal"] header .text-slate-300 {
+    color: #334155 !important;
+}
+body[data-page="portal"] main:not(#tab-news) .text-slate-400,
+body[data-page="portal"] main:not(#tab-news) .text-slate-500,
+body[data-page="portal"] #lock-screen .text-slate-400,
+body[data-page="portal"] header .text-slate-400 {
+    color: #64748b !important;
+}
+body[data-page="portal"] main:not(#tab-news) .text-sky-300,
+body[data-page="portal"] main:not(#tab-news) .text-sky-400 { color: #0284c7 !important; }
+body[data-page="portal"] main:not(#tab-news) .text-teal-300,
+body[data-page="portal"] main:not(#tab-news) .text-teal-400 { color: #0d9488 !important; }
+body[data-page="portal"] main:not(#tab-news) .text-emerald-300,
+body[data-page="portal"] main:not(#tab-news) .text-emerald-400 { color: #059669 !important; }
+body[data-page="portal"] main:not(#tab-news) .text-amber-300,
+body[data-page="portal"] main:not(#tab-news) .text-amber-400 { color: #b45309 !important; }
+body[data-page="portal"] main:not(#tab-news) .text-rose-300,
+body[data-page="portal"] main:not(#tab-news) .text-rose-400 { color: #e11d48 !important; }
+
+/* Form Inputs on Light Surfaces */
+body[data-page="portal"] main:not(#tab-news) input[type="text"],
+body[data-page="portal"] main:not(#tab-news) input[type="url"],
+body[data-page="portal"] main:not(#tab-news) input[type="password"],
+body[data-page="portal"] main:not(#tab-news) input[type="search"],
+body[data-page="portal"] main:not(#tab-news) select,
+body[data-page="portal"] main:not(#tab-news) textarea,
+body[data-page="portal"] #lock-screen input {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+}
+body[data-page="portal"] main:not(#tab-news) input::placeholder,
+body[data-page="portal"] main:not(#tab-news) textarea::placeholder {
+    color: #94a3b8 !important;
+}
+"""
+
+
+def update_portal_light_theme(cur):
+    cur.execute(
+        "UPDATE stylesheets SET css_content = ? WHERE style_key = 'style_portal'",
+        (PORTAL_LIGHT_CSS.strip(),),
+    )
+    print("[OK] Updated style_portal to white/light theme matching storefront.html & lab.html.")
 
 
 def main():
@@ -560,6 +716,7 @@ def main():
     html = upgrade_home_and_bookmarks_ui(html)
 
     cur.execute("UPDATE page_sections SET content_html = ? WHERE id = ?", (html, sid))
+    update_portal_light_theme(cur)
     conn.commit()
     conn.close()
     print("[OK] Built 'The Morning News' tab and slimmed the dashboard into 'Home & Launchpad'.")

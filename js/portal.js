@@ -8383,10 +8383,28 @@ ${compactCorpus}`;
             // Priority Pillar 2: Companies & Business Domains (Bookmarks)
             { source: 'CNBC Business', pillar: 'companies', url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114', take: 5 },
             { source: 'TechCrunch', pillar: 'companies', url: 'https://techcrunch.com/feed/', take: 5 },
-            // Priority Pillar 3: AI, Life Sciences & Research (Website)
+            // Priority Pillar 3: AI, Life Sciences & Research (Website + Bookmarks)
             { source: 'Nature', pillar: 'science_ai', url: 'https://www.nature.com/nature.rss', take: 5 },
             { source: 'ScienceDaily AI', pillar: 'science_ai', url: 'https://www.sciencedaily.com/rss/computers_math/artificial_intelligence.xml', take: 5 },
         ];
+
+        // Dynamically add news & science sources discovered in the user's bookmarks
+        try {
+            const bmUrls = getAllBookmarks().map(b => `${b.domain || ''} ${b.url || ''} ${b.name || ''}`.toLowerCase()).join(' | ');
+            const bookmarkFeedCatalog = [
+                { match: /dallasnews\.com/, source: 'Dallas Morning News (Bookmark)', pillar: 'companies', url: 'https://www.dallasnews.com/arc/outboundfeeds/rss/?outputType=xml', take: 4 },
+                { match: /natmachintell/, source: 'Nature Machine Intelligence (Bookmark)', pillar: 'science_ai', url: 'https://www.nature.com/natmachintell.rss', take: 4 },
+                { match: /natcomputsci/, source: 'Nature Computational Science (Bookmark)', pillar: 'science_ai', url: 'https://www.nature.com/natcomputsci.rss', take: 4 },
+                { match: /nature\.com\/sdata/, source: 'Nature Scientific Data (Bookmark)', pillar: 'science_ai', url: 'https://www.nature.com/sdata.rss', take: 3 },
+                { match: /ieee\.org|computer\.org/, source: 'IEEE Spectrum (Bookmark)', pillar: 'science_ai', url: 'https://spectrum.ieee.org/feeds/feed.rss', take: 4 },
+                { match: /acm\.org/, source: 'Communications of the ACM (Bookmark)', pillar: 'science_ai', url: 'https://cacm.acm.org/feed/', take: 4 },
+                { match: /nih\.gov/, source: 'NIH Funding & Research (Bookmark)', pillar: 'science_ai', url: 'https://grants.nih.gov/grants/guide/newsfeed/fundingopps.xml', take: 4 },
+                { match: /rescue\.org/, source: 'International Rescue Committee (Bookmark)', pillar: 'humanitarian_un', url: 'https://www.rescue.org/rss.xml', take: 4 },
+            ];
+            bookmarkFeedCatalog.forEach(entry => {
+                if (entry.match.test(bmUrls)) rssFeeds.push(entry);
+            });
+        } catch (e) { }
 
         const [rssResults, hnComp, hnSci, oa] = await Promise.all([
             Promise.all(rssFeeds.map(f => safeJson(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(f.url)}`).then(d => ({ ...f, data: d })))),
@@ -11019,8 +11037,81 @@ ${JSON.stringify(compact)}`;
         return view === 'sota' ? out.filter((it, i) => it.cited >= 2 || i < 6) : out;
     }
 
+    async function rdFetchCrossref(topic, view, windowDays) {
+        const days = view === 'sota' ? 730 : windowDays;
+        const rows = view === 'sota' ? 12 : 10;
+        const sort = view === 'sota' ? 'is-referenced-by-count' : 'published';
+        const url = `https://api.crossref.org/works?query=${encodeURIComponent(topic.q)}&filter=from-pub-date:${rdDaysAgoIso(days)}&sort=${sort}&order=desc&rows=${rows}&select=DOI,title,published,created,author,container-title,is-referenced-by-count,type,abstract&mailto=${RD_MAILTO}`;
+        const data = await rdFetchJson(url, 22000);
+        return ((data.message && data.message.items) || []).map(w => {
+            const dp = (w.published && w.published['date-parts'] && w.published['date-parts'][0]) || (w.created && w.created['date-parts'] && w.created['date-parts'][0]) || [];
+            const date = dp.length ? `${dp[0]}-${String(dp[1] || 1).padStart(2, '0')}-${String(dp[2] || 1).padStart(2, '0')}` : '';
+            const venue = Array.isArray(w['container-title']) ? (w['container-title'][0] || '') : '';
+            return rdMakeItem({
+                title: Array.isArray(w.title) ? w.title[0] : w.title,
+                doi: w.DOI,
+                url: w.DOI ? `https://doi.org/${w.DOI}` : '',
+                date,
+                authors: (w.author || []).map(a => [a.given, a.family].filter(Boolean).join(' ')),
+                venue,
+                abstract: rdStripTags(w.abstract),
+                cited: w['is-referenced-by-count'],
+                type: /review/i.test(String(w.type || '')) ? 'review' : 'article',
+                oa: false,
+                sources: ['Crossref'],
+                topicIds: [topic.id],
+            });
+        });
+    }
+
+    async function rdFetchBookmarkJournals(topics) {
+        let bmText = '';
+        try { bmText = getAllBookmarks().map(b => `${b.domain || ''} ${b.url || ''} ${b.name || ''}`.toLowerCase()).join(' | '); } catch (e) { }
+        const feeds = [
+            { match: /natmachintell/, name: 'Nature Machine Intelligence', url: 'https://www.nature.com/natmachintell.rss' },
+            { match: /natcomputsci/, name: 'Nature Computational Science', url: 'https://www.nature.com/natcomputsci.rss' },
+            { match: /nature\.com\/sdata/, name: 'Scientific Data', url: 'https://www.nature.com/sdata.rss' },
+            { match: /nature\.com\/srep/, name: 'Scientific Reports', url: 'https://www.nature.com/srep.rss' },
+            { match: /biorxiv/, name: 'bioRxiv Bioinformatics', url: 'https://connect.biorxiv.org/biorxiv_xml.php?subject=bioinformatics' },
+            { match: /acm\.org/, name: 'ACM Communications', url: 'https://cacm.acm.org/feed/' },
+            { match: /ieee\.org|computer\.org/, name: 'IEEE Spectrum', url: 'https://spectrum.ieee.org/feeds/feed.rss' },
+        ].filter(f => !bmText || f.match.test(bmText));
+
+        const settled = await Promise.allSettled(feeds.map(f =>
+            rdFetchJson(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(f.url)}`, 15000).then(d => ({ feed: f, data: d }))
+        ));
+        const out = [];
+        settled.forEach(res => {
+            if (res.status !== 'fulfilled') return;
+            const { feed, data } = res.value;
+            ((data && data.items) || []).forEach(entry => {
+                const title = rdStripTags(entry.title);
+                const abstract = rdStripTags(entry.description || entry.content);
+                if (!title) return;
+                const hay = `${title} ${abstract}`;
+                const matchedTopics = topics.filter(t => rdRelevance(hay, t.q) >= 0.34).map(t => t.id);
+                if (!matchedTopics.length) return;
+                out.push(rdMakeItem({
+                    title,
+                    doi: '',
+                    url: entry.link || '',
+                    date: String(entry.pubDate || '').slice(0, 10),
+                    authors: entry.author ? [entry.author] : [],
+                    venue: feed.name,
+                    abstract,
+                    cited: 0,
+                    type: /biorxiv/i.test(feed.name) ? 'preprint' : 'article',
+                    oa: /biorxiv|scientific/i.test(feed.name),
+                    sources: [`${feed.name} (Bookmark)`],
+                    topicIds: matchedTopics,
+                }));
+            });
+        });
+        return out;
+    }
+
     function rdSourceStatusHtml(status) {
-        const names = { openalex: 'OpenAlex', arxiv: 'arXiv', epmc: 'Europe PMC' };
+        const names = { openalex: 'OpenAlex', arxiv: 'arXiv', epmc: 'Europe PMC', crossref: 'Crossref', bookmarks: 'Bookmark Journals' };
         return Object.keys(names).filter(k => status && status[k]).map(k => {
             const s = status[k];
             const cls = s.fail === 0 && s.ok === s.total ? 'np-src-ok' : (s.ok + s.fail < s.total ? 'np-src-wait' : (s.ok ? 'np-src-wait' : 'np-src-fail'));
@@ -11047,7 +11138,7 @@ ${JSON.stringify(compact)}`;
         _researchBusy = true;
         const btn = document.getElementById('research-refresh-btn');
         if (btn) { btn.disabled = true; btn.textContent = 'Filing\u2026'; }
-        const status = { openalex: { ok: 0, fail: 0, total: 0 }, epmc: { ok: 0, fail: 0, total: 0 } };
+        const status = { openalex: { ok: 0, fail: 0, total: 0 }, epmc: { ok: 0, fail: 0, total: 0 }, crossref: { ok: 0, fail: 0, total: 0 }, bookmarks: { ok: 0, fail: 0, total: 0 } };
         if (prefs.view === 'latest') status.arxiv = { ok: 0, fail: 0, total: 0 };
         let raw = [];
         let live = null;
@@ -11076,7 +11167,9 @@ ${JSON.stringify(compact)}`;
             jobs.push(job('openalex', i * 160, () => rdFetchOpenAlex(t, prefs.view, prefs.windowDays, false)));
             if (prefs.view === 'latest') jobs.push(job('arxiv', i * 160 + 80, () => rdFetchOpenAlex(t, prefs.view, prefs.windowDays, true)));
             jobs.push(job('epmc', i * 120, () => rdFetchEuropePmc(t, prefs.view, prefs.windowDays)));
+            jobs.push(job('crossref', i * 140 + 40, () => rdFetchCrossref(t, prefs.view, prefs.windowDays)));
         });
+        jobs.push(job('bookmarks', 50, () => rdFetchBookmarkJournals(topics)));
         try {
             await Promise.all(jobs);
         } finally {
@@ -11421,6 +11514,8 @@ ${JSON.stringify(payload)}`;
         const feeds = [
             'https://news.google.com/rss/search?q=site:gate.ahram.org.eg&hl=ar&gl=EG&ceid=EG:ar',
             'https://news.google.com/rss/search?q=site:akhbarelyom.com&hl=ar&gl=EG&ceid=EG:ar',
+            'https://news.google.com/rss/search?q=site:youm7.com+OR+site:almasryalyoum.com+OR+site:masrawy.com&hl=ar&gl=EG&ceid=EG:ar',
+            'https://news.google.com/rss/search?q=site:shorouknews.com+OR+site:elbalad.news+OR+site:bbc.com/arabic&hl=ar&gl=EG&ceid=EG:ar',
             'https://news.google.com/rss?hl=ar&gl=EG&ceid=EG:ar',
         ];
         try {
@@ -11439,10 +11534,12 @@ ${JSON.stringify(payload)}`;
                 });
             });
             if (!merged.length) throw new Error('تعذر الاتصال بمصادر الأخبار المصرية حالياً');
+            const newsHour = await synthesizeEgyptNewsHour(merged.slice(0, 30));
             const bundle = {
                 generatedAt: new Date().toISOString(),
-                items: merged.slice(0, 27),
-                brief: cached && cached.brief ? cached.brief : null,
+                items: merged.slice(0, 32),
+                newsHour,
+                brief: newsHour.summary || (cached && cached.brief ? cached.brief : null),
             };
             try { localStorage.setItem(EGYPT_NEWS_CACHE_KEY, JSON.stringify(bundle)); } catch (e) { }
             renderEgyptLocalNews(bundle);
@@ -11465,6 +11562,66 @@ ${JSON.stringify(payload)}`;
             if (cached) renderEgyptLocalNews(cached);
         } catch (e) { }
     };
+
+    function buildLocalEgyptNewsHour(items) {
+        const interestBuckets = [
+            { tag: 'الذكاء الاصطناعي والتكنولوجيا', re: /(ذكاء|تكنولوج|رقمي|إنترنت|برمج|اتصالات|هاتف|منصة|أمن سيبراني|تقني)/i },
+            { tag: 'التعليم العالي والبحث العلمي', re: /(جامع|تعليم|بحث علمي|منح|طلاب|دكتور|أكاديم|ثانوي|تكنولوجيا حيوية|صحة|طب)/i },
+            { tag: 'الاقتصاد والتنمية', re: /(اقتصاد|دولار|جنيه|بنك|استثمار|صادرات|تجارة|طاقة|قناة السويس|مشروع|سوق)/i },
+            { tag: 'المجتمع والعمل العام', re: /(مصر|القاهرة|حكومة|وزير|مبادرة|رئيس|برلمان|خدمات|مواطن|إنسان)/i },
+        ];
+        const scored = items.map(it => {
+            let pts = 0;
+            let matchedTag = 'الشأن المصري';
+            for (const b of interestBuckets) {
+                if (b.re.test(it.title)) { pts += 3; matchedTag = b.tag; break; }
+            }
+            if (/الأهرام|أخبار اليوم|المصري اليوم|اليوم السابع/i.test(it.sourceLabel)) pts += 1;
+            return { ...it, _pts: pts, _tag: matchedTag };
+        }).sort((a, b) => b._pts - a._pts);
+
+        const top = scored.slice(0, 4);
+        const summary = top.length
+            ? `تتصدر نشرة الساعة المصرية تطورات ${top.map(x => x._tag).filter((v, i, a) => a.indexOf(v) === i).slice(0, 3).join('، و')}؛ حيث أبرزت الصحف: ${top.slice(0, 2).map(x => x.title).join(' — ')}.`
+            : '';
+        return {
+            summary,
+            headlines: top.map(x => ({ title: x.title, source: x.sourceLabel, url: x.url, tag: x._tag })),
+            usedGemini: false,
+        };
+    }
+
+    async function synthesizeEgyptNewsHour(items) {
+        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+        if (!apiKey || typeof callGeminiJson !== 'function' || !items.length) {
+            return buildLocalEgyptNewsHour(items);
+        }
+        try {
+            const payload = items.slice(0, 24).map((x, i) => ({ n: i, src: x.sourceLabel, title: x.title }));
+            const prompt = `أنت رئيس تحرير "نشرة أخبار الساعة" للدكتور إسلام عاكف عبيد (أستاذ علوم الحاسوب والذكاء الاصطناعي، مهتم بالذكاء الاصطناعي والتكنولوجيا، التعليم والبحث العلمي، الشأن المصري العام، والاقتصاد والتنمية والعمل الإنساني).
+من عناوين الصحف المصرية التالية فقط، اصنع نشرة أخبار ساعة موجزة:
+1. "summary": فقرة موجزة من 3 جمل عربية صحفية تربط أهم الأخبار في نشرة واحدة.
+2. "headlines": اختر 4 إلى 5 عناوين مرتبة حسب اهتماماته (أعطِ أولوية للذكاء الاصطناعي/التكنولوجيا/الجامعات/البحث/الاقتصاد/الشأن العام)، مع إعادة صياغة صحفية جذابة لكل عنوان ووسم "tag" قصير.
+أرجع JSON فقط: {"summary":"...","headlines":[{"n":0,"headline":"...","tag":"..."}]}
+العناوين:\n${JSON.stringify(payload)}`;
+            const res = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', null, { timeoutMs: 25000, maxOutputTokens: 2048 });
+            if (res && res.summary) {
+                const headlines = (Array.isArray(res.headlines) ? res.headlines : []).map(h => {
+                    const orig = items[Number(h.n)] || {};
+                    return {
+                        title: String(h.headline || orig.title || '').trim(),
+                        source: orig.sourceLabel || 'صحافة مصر',
+                        url: orig.url || '#',
+                        tag: String(h.tag || 'مصر').trim(),
+                    };
+                }).filter(h => h.title);
+                return { summary: String(res.summary).trim(), headlines, usedGemini: true };
+            }
+        } catch (e) {
+            console.warn('[Egypt News Hour] fallback:', e);
+        }
+        return buildLocalEgyptNewsHour(items);
+    }
 
     function renderEgyptLocalNews(bundle) {
         const body = document.getElementById('egypt-news-body');
@@ -11496,9 +11653,19 @@ ${JSON.stringify(payload)}`;
         }
 
         if (briefEl) {
-            if (bundle.brief) {
+            const nh = bundle.newsHour;
+            const summaryText = (nh && nh.summary) || bundle.brief;
+            const hlList = (nh && Array.isArray(nh.headlines) && nh.headlines.length)
+                ? `<ul style="margin:8px 0 0;padding:0;list-style:none;display:grid;gap:6px">${nh.headlines.map(h => `
+                    <li style="display:flex;flex-wrap:wrap;align-items:baseline;gap:6px">
+                        <span class="np-tag is-hot">${escapeHtml(h.tag || 'مصر')}</span>
+                        <a href="${escapeHtml(h.url || '#')}" target="_blank" rel="noopener noreferrer" style="font-weight:700;text-decoration:none">${escapeHtml(h.title)}</a>
+                        <span style="font-size:.75rem;color:var(--np-ink-3)">(${escapeHtml(h.source || '')})</span>
+                    </li>`).join('')}</ul>`
+                : '';
+            if (summaryText || hlList) {
                 briefEl.hidden = false;
-                briefEl.innerHTML = `<div class="np-brief" style="border-left:0;border-right:4px solid var(--np-ink)"><b>موجز القاهرة &mdash;</b> ${escapeHtml(bundle.brief)}</div>`;
+                briefEl.innerHTML = `<div class="np-brief" style="border-left:0;border-right:4px solid var(--np-ink)"><b>نشرة أخبار الساعة &mdash;</b> ${escapeHtml(summaryText || '')}${hlList}</div>`;
             } else {
                 briefEl.hidden = true;
             }

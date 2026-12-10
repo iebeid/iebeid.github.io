@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://iebeid.github.io/</loc>
@@ -79,7 +79,7 @@
     <priority>0.65</priority>
   </url>
   <url>
-    <loc>https://iebeid.github.io/pages/research/xlpm/index.html</loc>
+    <loc>https://iebeid.github.io/pages/xlpm/index.html</loc>
     <lastmod>2026-10-23</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.65</priority>

@@ -344,7 +344,7 @@ PROJECTS = [
         "display_order": 3,
         "tags": ["XL-MS", "Proteomics", "3D Visualization", "WebGL", "D3.js", "Interactive Demo"],
         "artifacts": [
-            ("live_demo", "Launch Live Interactive 3D Viewer", "pages/research/xlpm/index.html", "Live WebGL", None),
+            ("live_demo", "Launch Live Interactive 3D Viewer", "pages/xlpm/index.html", "Live WebGL", None),
             ("github_repo", "VisInt-X Repository", "https://github.com/iebeid/VisInt-X.git", "GitHub", None),
             ("video", "XLPM Action Demo Video", "videos/XLPM-Action.mp4", "MP4", None),
             ("video", "XLPM Demo Video (YouTube)", "https://www.youtube.com/watch?v=yVLHPw4s47k", "YouTube", None),
@@ -547,7 +547,7 @@ PROJECTS = [
         "display_order": 10,
         "tags": ["Open Dataset", "COVID-19", "NLP", "Scientometrics", "Knowledge Graphs"],
         "artifacts": [
-            ("dataset", "CovidNLPGraph Sample Dataset (.zip)", "data/CovidNLPGraph_Sample.zip", "ZIP", None),
+            ("dataset", "CovidNLPGraph Sample Dataset (.zip)", "datasets/CovidNLPGraph_Sample.zip", "ZIP", None),
         ],
     },
     {
