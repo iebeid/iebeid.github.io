@@ -47,9 +47,9 @@ NAV_HTML = f"""{NAV_START}
 # Newspaper stylesheet (scoped to #tab-news so nothing else in the portal changes)
 # ---------------------------------------------------------------------------
 NEWS_CSS = r"""
-#tab-news { --np-paper:#fbf9f3; --np-ink:#121212; --np-ink-2:#363636; --np-ink-3:#6b6b6b; --np-rule:#cfc8b6; --np-rule-dark:#121212; --np-link:#326891;
+#tab-news { --np-paper:#ffffff; --np-ink:#121212; --np-ink-2:#363636; --np-ink-3:#6b6b6b; --np-rule:#d4d4d8; --np-rule-dark:#121212; --np-link:#0284c7;
   --np-serif:'Libre Baskerville',Georgia,'Times New Roman',serif; --np-display:'Playfair Display',Georgia,'Times New Roman',serif; --np-black:'UnifrakturMaguntia','Old English Text MT','Playfair Display',Georgia,serif; --np-ar:'Amiri','Noto Naskh Arabic','Traditional Arabic',Tahoma,serif; }
-#tab-news .np-sheet { background:var(--np-paper); color:var(--np-ink); font-family:var(--np-serif); max-width:1240px; margin:0 auto; padding:26px 42px 44px; box-shadow:0 0 0 1px #0002,0 18px 50px #0007; border-radius:2px; }
+#tab-news .np-sheet { background:#ffffff; color:var(--np-ink); font-family:var(--np-serif); max-width:1240px; margin:0 auto; padding:26px 42px 44px; box-shadow:0 1px 3px rgba(15,23,42,.06), 0 0 0 1px #e2e8f0; border-radius:2px; }
 @media (max-width:768px){ #tab-news .np-sheet{ padding:16px 16px 30px; } }
 
 /* ---- Masthead ---- */
@@ -75,13 +75,13 @@ NEWS_CSS = r"""
 #tab-news #dashboard-intel-row { align-items:start; row-gap:24px; }
 @media (min-width:1024px){
   #tab-news #dashboard-intel-row { column-gap:28px; }
-  #tab-news #dashboard-weather-widget { border:1px solid var(--np-rule); border-top:4px solid var(--np-rule-dark); background:#f5f0e4; padding:14px 16px; align-self:start; height:auto; }
+  #tab-news #dashboard-weather-widget { border:1px solid #e2e8f0; border-top:4px solid var(--np-rule-dark); background:#ffffff; padding:14px 16px; align-self:start; height:auto; }
 }
 
-/* ---- Tailwind (dark) -> newsprint remapping for every widget and JS-rendered card ---- */
+/* ---- Tailwind (dark) -> white broadsheet remapping for every widget and JS-rendered card ---- */
 #tab-news .np-sheet [class*="bg-slate-9"], #tab-news .np-sheet [class*="bg-gradient"] { background:transparent; background-image:none; }
-#tab-news .np-sheet [class*="bg-slate-8"], #tab-news .np-sheet [class*="bg-slate-7"] { background:#efe9dc; }
-#tab-news .np-sheet [class*="bg-emerald-"][class*="/1"], #tab-news .np-sheet [class*="bg-teal-"][class*="/1"], #tab-news .np-sheet [class*="bg-sky-"][class*="/1"], #tab-news .np-sheet [class*="bg-indigo-"][class*="/1"], #tab-news .np-sheet [class*="bg-amber-"][class*="/1"], #tab-news .np-sheet [class*="bg-rose-"][class*="/1"] { background:#efe9dc; }
+#tab-news .np-sheet [class*="bg-slate-8"], #tab-news .np-sheet [class*="bg-slate-7"] { background:#f8fafc; }
+#tab-news .np-sheet [class*="bg-emerald-"][class*="/1"], #tab-news .np-sheet [class*="bg-teal-"][class*="/1"], #tab-news .np-sheet [class*="bg-sky-"][class*="/1"], #tab-news .np-sheet [class*="bg-indigo-"][class*="/1"], #tab-news .np-sheet [class*="bg-amber-"][class*="/1"], #tab-news .np-sheet [class*="bg-rose-"][class*="/1"] { background:#f8fafc; }
 #tab-news .np-sheet [class*="border-slate"] { border-color:var(--np-rule); }
 #tab-news .np-sheet [class*="border-emerald"], #tab-news .np-sheet [class*="border-teal"], #tab-news .np-sheet [class*="border-sky"], #tab-news .np-sheet [class*="border-amber"], #tab-news .np-sheet [class*="border-indigo"] { border-color:#c3bba6; }
 #tab-news .np-sheet [class*="border-rose"] { border-color:#c98d92; }
@@ -168,9 +168,9 @@ NEWS_CSS = r"""
 #tab-news .np-pill:hover { color:var(--np-ink); }
 #tab-news .np-pill.is-on { color:var(--np-ink); border-bottom-color:var(--np-ink); }
 #tab-news .np-pill small { font-weight:400; opacity:.7; }
-#tab-news .np-drawer { margin-top:12px; padding:12px; border:1px solid var(--np-rule-dark); background:#f3eee0; }
+#tab-news .np-drawer { margin-top:12px; padding:12px; border:1px solid var(--np-rule-dark); background:#f8fafc; }
 #tab-news .np-drawer textarea { width:100%; min-height:150px; font-family:ui-monospace,Consolas,monospace; font-size:.78rem; padding:8px; }
-#tab-news .np-brief { margin:14px 0 4px; padding:12px 16px; border-left:4px solid var(--np-ink); background:#f3eee0; font-size:.9rem; line-height:1.6; }
+#tab-news .np-brief { margin:14px 0 4px; padding:12px 16px; border-left:4px solid var(--np-ink); background:#f8fafc; font-size:.9rem; line-height:1.6; }
 #tab-news .np-brief b { font-family:var(--np-display); }
 #tab-news .np-research-top { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1fr); gap:0 28px; margin-top:12px; }
 #tab-news .np-research-top > .np-lead { padding-right:28px; border-right:1px solid var(--np-rule); }
@@ -336,7 +336,6 @@ def build_tab_html() -> str:
     </div>
     <h1 class="np-title">The Morning News</h1>
     <div class="np-dateline">
-      <span><strong id="np-date">&nbsp;</strong> <span id="np-updated" style="opacity:.7"></span></span>
       <nav class="np-sections" aria-label="Sections">
         <a onclick="scrollToNewsSection('dashboard-news-widget')">The Digest</a>
         <a onclick="scrollToNewsSection('dashboard-weather-widget')">Weather</a>
@@ -458,7 +457,57 @@ GLOBAL_SCOPE_PILLS_HTML = f"""{GLOBAL_SCOPE_PILLS_START}
 {GLOBAL_SCOPE_PILLS_END}"""
 
 
+PORTAL_HEADER_BRAND_START = "<!-- PORTAL_TRADEMARK_HEADER_START -->"
+PORTAL_HEADER_BRAND_END = "<!-- PORTAL_TRADEMARK_HEADER_END -->"
+
+PORTAL_HEADER_BRAND_HTML = f"""{PORTAL_HEADER_BRAND_START}
+<div class="portal-top-bar">
+  <div class="portal-top-bar-inner">
+    <a href="../../" target="_blank" rel="noopener noreferrer">
+      <i class="fas fa-arrow-left"></i> Back to Dr. Islam Akef Ebeid &mdash; Academic &amp; Executive Website
+    </a>
+    <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+      <span class="portal-region-tag"><i class="fas fa-shield-alt"></i> PRIVATE COMMAND CENTER</span>
+      <span class="portal-status-pill"><i class="fas fa-circle" style="font-size:0.45rem;"></i> AUTHENTICATED SESSION</span>
+    </div>
+  </div>
+</div>
+<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+  <div class="flex items-center justify-between py-3 gap-4 flex-wrap">
+    <!-- Canonical Trademark Brand Logo (Matched to lab.html & storefront.html) -->
+    <div class="portal-trademark-brand" aria-label="Personal Portal Brand Logo">
+      <div class="brand-icon" title="Pi Squared (Personal Portal)">&Pi;&sup2;</div>
+      <div class="brand-content">
+        <div class="brand-text-column">
+          <div class="brand-title">
+            <span><span class="word-gray">PERSONAL</span><span class="word-accent">PORTAL</span></span>
+            <span class="brand-divider">|</span>
+            <span class="brand-arabic" dir="rtl" lang="ar"><span class="arabic-gray">البوابة</span> <span class="arabic-accent">الشخصية</span></span>
+          </div>
+          <div class="brand-clock" id="live-clock">Loading date &amp; time...</div>
+        </div>
+        <span class="region-tag">IEBEID &bull; PRIVATE</span>
+      </div>
+    </div>
+    <!-- Right Quick Actions -->
+    <div class="flex items-center gap-2.5">
+      <a class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 transition" href="../../" target="_blank" title="Open Public Website">
+        <i class="fas fa-globe text-sky-600"></i> <span>Website</span>
+      </a>
+      <button class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition" id="logout-btn" title="Lock Portal">
+        <i class="fas fa-lock"></i> <span>Lock</span>
+      </button>
+    </div>
+  </div>
+</div>
+{PORTAL_HEADER_BRAND_END}"""
+
 def upgrade_home_and_bookmarks_ui(html: str) -> str:
+    # -1. Replace top header bar with lab.html/storefront.html canonical Greek-letter trademark logo + date/clock underneath
+    hdr_re = re.compile(r'(<header[^>]*>)(.*?)(<!-- Tab Navigation Bar -->)', re.S)
+    if hdr_re.search(html):
+        html = hdr_re.sub(lambda m: m.group(1) + "\n" + PORTAL_HEADER_BRAND_HTML + "\n" + m.group(3), html, count=1)
+
     # 0. Remove Hero Stats Grid ("439 bookmarks", etc.) from Home tab without touching Remember card
     hero_re = re.compile(r'<!-- Hero Stats Grid -->.*?(?=<!-- Remember / Save for Later Section -->)', re.S)
     if hero_re.search(html):
@@ -561,6 +610,135 @@ body[data-page="portal"] {
     background-color: #0284c7;
     color: #ffffff !important;
     box-shadow: 0 4px 12px rgba(2, 132, 199, 0.22);
+}
+
+/* Top Utility Bar & Canonical Trademark Brand Logo (Matched to lab.html & storefront.html) */
+.portal-top-bar {
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+    font-size: 0.72rem;
+    color: #475569;
+}
+.portal-top-bar-inner {
+    max-width: 80rem;
+    margin: 0 auto;
+    padding: 0.4rem 1.5rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+.portal-top-bar a {
+    color: #334155;
+    text-decoration: none;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+.portal-top-bar a:hover { color: #0284c7; }
+.portal-region-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #475569;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    padding: 0.12rem 0.5rem;
+    border-radius: 999px;
+}
+.portal-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #047857;
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    padding: 0.12rem 0.55rem;
+    border-radius: 999px;
+}
+.portal-trademark-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    background: #ffffff;
+    padding: 0.2rem 0.25rem;
+    border-radius: 8px;
+    user-select: none;
+}
+.portal-trademark-brand .brand-icon {
+    width: 42px;
+    height: 42px;
+    min-width: 42px;
+    min-height: 42px;
+    border-radius: 8px;
+    background: #ffffff;
+    border: 2px solid #4b5563;
+    color: #0284c7;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 1.3rem;
+    font-family: 'Linux Libertine', 'Linux Libertine O', 'Playfair Display', Georgia, serif;
+    line-height: 1;
+}
+.portal-trademark-brand .brand-content {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+}
+.portal-trademark-brand .brand-text-column {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+}
+.portal-trademark-brand .brand-title {
+    font-size: 1.25rem;
+    line-height: 1.15;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: #4b5563;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: nowrap;
+    font-family: 'Linux Libertine', 'Linux Libertine O', 'Playfair Display', Georgia, serif;
+}
+.portal-trademark-brand .brand-title .word-gray { color: #4b5563; }
+.portal-trademark-brand .brand-title .word-accent { color: #0284c7; }
+.portal-trademark-brand .brand-divider { color: #94a3b8; font-weight: 400; font-size: 1.05rem; }
+.portal-trademark-brand .brand-arabic {
+    font-family: 'Cairo', 'Amiri', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 1.15rem;
+    font-weight: 700;
+}
+.portal-trademark-brand .brand-arabic .arabic-gray { color: #4b5563; }
+.portal-trademark-brand .brand-arabic .arabic-accent { color: #0284c7; }
+.portal-trademark-brand .brand-clock {
+    font-family: 'Plus Jakarta Sans', 'Inter', monospace;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #475569;
+    letter-spacing: 0.02em;
+}
+.portal-trademark-brand .region-tag {
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: #0369a1;
+    background: #f0f9ff;
+    border: 1px solid #bae6fd;
+    padding: 0.15rem 0.5rem;
+    border-radius: 6px;
 }
 
 /* Global White / Light Surface Mapping for Portal (excluding NYT #tab-news .np-sheet) */
