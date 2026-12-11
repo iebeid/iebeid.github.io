@@ -8,6 +8,8 @@
 
 #Disabled Pages
 pages/portal/
+js/portal.js
+js/portal_data.js
 
 # OS Files
 .DS_Store
