@@ -18,7 +18,7 @@
             return document.body.getAttribute('data-root');
         }
         const path = window.location.pathname.replace(/\\/g, '/').toLowerCase();
-        if (path.includes('/pages/research/xlpm/') || path.includes('/pages/media/talk/')) {
+        if (path.includes('/pages/media/talk/')) {
             return '../../../';
         }
         if (path.includes('/pages/')) {

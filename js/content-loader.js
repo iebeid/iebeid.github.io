@@ -17,7 +17,7 @@
             return document.body.getAttribute('data-root');
         }
         const path = window.location.pathname.replace(/\\/g, '/').toLowerCase();
-        if (path.includes('/pages/research/xlpm/') || path.includes('/pages/media/talk/')) {
+        if (path.includes('/pages/media/talk/')) {
             return '../../../';
         }
         if (path.includes('/pages/')) {
@@ -341,7 +341,7 @@
     function renderResearchCards(projects, rootPrefix, borderColorClass, spanLastOdd) {
         const bCls = borderColorClass || 'border-sky-600';
         const activeSlug = getActivePageSlug();
-        const isDarkSurface = activeSlug.startsWith('talk-') || activeSlug === 'portal' || activeSlug === 'drop';
+        const isDarkSurface = activeSlug.startsWith('talk-') || activeSlug === 'drop';
         return projects.map((p, idx) => {
             const isOddTrailing = Boolean(spanLastOdd && projects.length > 1 && projects.length % 2 === 1 && idx === projects.length - 1);
             const spanCls = isOddTrailing ? ' md:col-span-2' : '';

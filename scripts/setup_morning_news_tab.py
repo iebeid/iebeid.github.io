@@ -47,41 +47,38 @@ NAV_HTML = f"""{NAV_START}
 # Newspaper stylesheet (scoped to #tab-news so nothing else in the portal changes)
 # ---------------------------------------------------------------------------
 NEWS_CSS = r"""
-#tab-news { --np-paper:#ffffff; --np-ink:#121212; --np-ink-2:#363636; --np-ink-3:#6b6b6b; --np-rule:#d4d4d8; --np-rule-dark:#121212; --np-link:#0284c7;
-  --np-serif:'Libre Baskerville',Georgia,'Times New Roman',serif; --np-display:'Playfair Display',Georgia,'Times New Roman',serif; --np-black:'UnifrakturMaguntia','Old English Text MT','Playfair Display',Georgia,serif; --np-ar:'Amiri','Noto Naskh Arabic','Traditional Arabic',Tahoma,serif; }
-#tab-news .np-sheet { background:#ffffff; color:var(--np-ink); font-family:var(--np-serif); max-width:1240px; margin:0 auto; padding:26px 42px 44px; box-shadow:0 1px 3px rgba(15,23,42,.06), 0 0 0 1px #e2e8f0; border-radius:2px; }
-@media (max-width:768px){ #tab-news .np-sheet{ padding:16px 16px 30px; } }
+#tab-news { --np-paper:#ffffff; --np-ink:#121212; --np-ink-2:#333333; --np-ink-3:#666666; --np-rule:#dcdcdc; --np-rule-dark:#121212; --np-link:#326891;
+  --np-serif:'Libre Baskerville','Linux Libertine',Georgia,'Times New Roman',serif; --np-display:'Playfair Display','Linux Libertine',Georgia,'Times New Roman',serif; --np-black:'UnifrakturMaguntia','Old English Text MT','Playfair Display',Georgia,serif; --np-ar:'Amiri','Cairo','Noto Naskh Arabic','Traditional Arabic',Tahoma,serif; }
+#tab-news .np-sheet { background:#ffffff !important; color:var(--np-ink); font-family:var(--np-serif); max-width:1300px; margin:0 auto; padding:18px 36px 48px; border-top:1px solid #e5e7eb; box-shadow:none; border-radius:0; }
+@media (max-width:768px){ #tab-news .np-sheet{ padding:12px 14px 30px; } }
 
-/* ---- Masthead ---- */
-#tab-news .np-masthead { text-align:center; padding-bottom:6px; }
-#tab-news .np-strip { display:flex; justify-content:space-between; align-items:flex-end; gap:12px; font-size:.66rem; letter-spacing:.09em; text-transform:uppercase; color:var(--np-ink-2); font-family:var(--np-display); border-bottom:1px solid var(--np-rule-dark); padding-bottom:6px; }
+/* ---- Masthead (NYT Broadsheet) ---- */
+#tab-news .np-masthead { text-align:center; padding-bottom:4px; }
+#tab-news .np-strip { display:flex; justify-content:space-between; align-items:center; gap:12px; font-size:.65rem; letter-spacing:.1em; text-transform:uppercase; color:var(--np-ink-3); font-family:var(--np-display); border-bottom:1px solid #e5e5e5; padding-bottom:6px; }
 #tab-news .np-strip > div { flex:1; }
 #tab-news .np-strip > div:first-child { text-align:left; }
 #tab-news .np-strip > div:last-child { text-align:right; }
-#tab-news .np-title { font-family:var(--np-black); font-weight:400; font-size:clamp(2.6rem,7.2vw,5.4rem); line-height:1.02; margin:12px 0 6px; letter-spacing:.01em; color:var(--np-ink); }
-#tab-news .np-dateline { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px 16px; border-top:3px double var(--np-rule-dark); border-bottom:1px solid var(--np-rule-dark); padding:7px 4px; font-family:var(--np-display); font-size:.78rem; letter-spacing:.04em; color:var(--np-ink); }
-#tab-news .np-dateline strong { font-weight:900; }
-#tab-news .np-sections { display:flex; flex-wrap:wrap; gap:4px 18px; }
-#tab-news .np-sections a { color:var(--np-ink); text-decoration:none; text-transform:uppercase; font-size:.68rem; letter-spacing:.12em; font-weight:700; border-bottom:1px solid transparent; padding-bottom:1px; cursor:pointer; }
+#tab-news .np-title { font-family:var(--np-black); font-weight:400; font-size:clamp(2.8rem,6.6vw,5.1rem); line-height:1.02; margin:14px 0 10px; letter-spacing:.01em; color:var(--np-ink); }
+#tab-news .np-dateline { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px 16px; border-top:1px solid var(--np-rule-dark); border-bottom:3px double var(--np-rule-dark); padding:7px 4px; font-family:var(--np-display); font-size:.76rem; letter-spacing:.05em; color:var(--np-ink); }
+#tab-news .np-sections { display:flex; flex-wrap:wrap; gap:6px 22px; align-items:center; }
+#tab-news .np-sections a { color:var(--np-ink); text-decoration:none; text-transform:uppercase; font-size:.69rem; letter-spacing:.12em; font-weight:700; border-bottom:2px solid transparent; padding-bottom:1px; cursor:pointer; }
 #tab-news .np-sections a:hover { border-bottom-color:var(--np-ink); }
-#tab-news .np-motto { font-family:var(--np-display); font-style:italic; font-size:.8rem; color:var(--np-ink-3); }
 
 /* ---- Section chrome ---- */
-#tab-news .np-stack > * + * { margin-top:32px; }
-#tab-news .np-sheet section.np-section, #tab-news .np-sheet section.np-desk { background:transparent; border:0; border-top:4px solid var(--np-rule-dark); border-radius:0; box-shadow:none; padding:14px 0 0; }
-#tab-news .np-sheet h2 { font-family:var(--np-display); font-weight:900; font-size:1.6rem; line-height:1.15; color:var(--np-ink); letter-spacing:-.01em; }
-#tab-news .np-sheet h3 { font-family:var(--np-display); font-weight:900; color:var(--np-ink); line-height:1.2; }
-#tab-news .np-sheet h4 { font-family:var(--np-display); font-weight:700; color:var(--np-ink); line-height:1.25; }
-#tab-news #dashboard-intel-row { align-items:start; row-gap:24px; }
+#tab-news .np-stack > * + * { margin-top:34px; }
+#tab-news .np-sheet section.np-section, #tab-news .np-sheet section.np-desk { background:#ffffff !important; border:0 !important; border-top:2px solid var(--np-rule-dark) !important; border-radius:0 !important; box-shadow:none !important; padding:14px 0 0 !important; }
+#tab-news .np-sheet h2 { font-family:var(--np-display); font-weight:900; font-size:1.55rem; line-height:1.15; color:var(--np-ink) !important; letter-spacing:-.01em; }
+#tab-news .np-sheet h3 { font-family:var(--np-display); font-weight:900; color:var(--np-ink) !important; line-height:1.2; }
+#tab-news .np-sheet h4 { font-family:var(--np-display); font-weight:700; color:var(--np-ink) !important; line-height:1.25; }
+#tab-news #dashboard-intel-row { align-items:start !important; row-gap:22px; }
 @media (min-width:1024px){
   #tab-news #dashboard-intel-row { column-gap:28px; }
-  #tab-news #dashboard-weather-widget { border:1px solid #e2e8f0; border-top:4px solid var(--np-rule-dark); background:#ffffff; padding:14px 16px; align-self:start; height:auto; }
+  #tab-news #dashboard-weather-widget { border:0 !important; border-top:2px solid var(--np-rule-dark) !important; border-left:1px solid var(--np-rule) !important; background:#ffffff !important; padding:12px 0 8px 22px !important; align-self:start !important; height:auto !important; gap:10px !important; }
 }
 
-/* ---- Tailwind (dark) -> white broadsheet remapping for every widget and JS-rendered card ---- */
-#tab-news .np-sheet [class*="bg-slate-9"], #tab-news .np-sheet [class*="bg-gradient"] { background:transparent; background-image:none; }
-#tab-news .np-sheet [class*="bg-slate-8"], #tab-news .np-sheet [class*="bg-slate-7"] { background:#f8fafc; }
-#tab-news .np-sheet [class*="bg-emerald-"][class*="/1"], #tab-news .np-sheet [class*="bg-teal-"][class*="/1"], #tab-news .np-sheet [class*="bg-sky-"][class*="/1"], #tab-news .np-sheet [class*="bg-indigo-"][class*="/1"], #tab-news .np-sheet [class*="bg-amber-"][class*="/1"], #tab-news .np-sheet [class*="bg-rose-"][class*="/1"] { background:#f8fafc; }
+/* ---- Pure white remapping inside #tab-news ---- */
+#tab-news .np-sheet [class*="bg-slate-"], #tab-news .np-sheet [class*="bg-gradient"],
+#tab-news .np-sheet [class*="bg-emerald-"][class*="/1"], #tab-news .np-sheet [class*="bg-teal-"][class*="/1"], #tab-news .np-sheet [class*="bg-sky-"][class*="/1"], #tab-news .np-sheet [class*="bg-indigo-"][class*="/1"], #tab-news .np-sheet [class*="bg-amber-"][class*="/1"], #tab-news .np-sheet [class*="bg-rose-"][class*="/1"] { background:#ffffff !important; background-image:none !important; }
 #tab-news .np-sheet [class*="border-slate"] { border-color:var(--np-rule); }
 #tab-news .np-sheet [class*="border-emerald"], #tab-news .np-sheet [class*="border-teal"], #tab-news .np-sheet [class*="border-sky"], #tab-news .np-sheet [class*="border-amber"], #tab-news .np-sheet [class*="border-indigo"] { border-color:#c3bba6; }
 #tab-news .np-sheet [class*="border-rose"] { border-color:#c98d92; }
@@ -132,11 +129,14 @@ NEWS_CSS = r"""
 @media (max-width:640px){ #tab-news #dashboard-inbox-news-body > .grid { column-count:1; } }
 
 /* ---- Weather (compact NYT sidebar, never stretched) ---- */
-#tab-news #weather-current-box { background:transparent; border:0; border-top:1px solid var(--np-rule-dark); border-bottom:1px solid var(--np-rule-dark); border-radius:0; padding:10px 0; }
-#tab-news #weather-current-temp { font-family:var(--np-display); font-weight:900; font-size:2.35rem; color:var(--np-ink); }
-#tab-news #weather-forecast-grid { gap:4px; }
-#tab-news #weather-forecast-grid > * { background:transparent; border:0; border-left:1px solid var(--np-rule); border-radius:0; padding:4px 2px; }
-#tab-news #weather-forecast-grid > *:first-child { border-left:0; }
+#tab-news #dashboard-weather-widget form { margin:2px 0; }
+#tab-news #dashboard-weather-widget input#weather-city-input { padding-top:4px; padding-bottom:4px; font-size:.76rem; }
+#tab-news #weather-current-box { background:#ffffff !important; border:0 !important; border-top:1px solid var(--np-rule) !important; border-bottom:1px solid var(--np-rule) !important; border-radius:0 !important; padding:8px 0 !important; }
+#tab-news #weather-current-icon { width:2.2rem !important; height:2.2rem !important; font-size:1.25rem !important; }
+#tab-news #weather-current-temp { font-family:var(--np-display); font-weight:900; font-size:2rem !important; line-height:1.05; color:var(--np-ink) !important; }
+#tab-news #weather-forecast-grid { gap:2px !important; }
+#tab-news #weather-forecast-grid > * { background:#ffffff !important; border:0 !important; border-left:1px solid var(--np-rule) !important; border-radius:0 !important; padding:3px 2px !important; font-size:.7rem !important; }
+#tab-news #weather-forecast-grid > *:first-child { border-left:0 !important; }
 
 /* ---- Egypt Arabic Local News (RTL Broadsheet) ---- */
 #tab-news .np-ar { direction:rtl; text-align:right; font-family:var(--np-ar); }
@@ -168,9 +168,9 @@ NEWS_CSS = r"""
 #tab-news .np-pill:hover { color:var(--np-ink); }
 #tab-news .np-pill.is-on { color:var(--np-ink); border-bottom-color:var(--np-ink); }
 #tab-news .np-pill small { font-weight:400; opacity:.7; }
-#tab-news .np-drawer { margin-top:12px; padding:12px; border:1px solid var(--np-rule-dark); background:#f8fafc; }
-#tab-news .np-drawer textarea { width:100%; min-height:150px; font-family:ui-monospace,Consolas,monospace; font-size:.78rem; padding:8px; }
-#tab-news .np-brief { margin:14px 0 4px; padding:12px 16px; border-left:4px solid var(--np-ink); background:#f8fafc; font-size:.9rem; line-height:1.6; }
+#tab-news .np-drawer { margin-top:12px; padding:12px; border:1px solid var(--np-rule-dark); background:#ffffff; }
+#tab-news .np-drawer textarea { width:100%; min-height:150px; font-family:ui-monospace,Consolas,monospace; font-size:.78rem; padding:8px; background:#ffffff; }
+#tab-news .np-brief { margin:14px 0 4px; padding:10px 16px; border-left:3px solid var(--np-ink); border-top:1px solid var(--np-rule); border-bottom:1px solid var(--np-rule); background:#ffffff; font-size:.9rem; line-height:1.6; }
 #tab-news .np-brief b { font-family:var(--np-display); }
 #tab-news .np-research-top { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1fr); gap:0 28px; margin-top:12px; }
 #tab-news .np-research-top > .np-lead { padding-right:28px; border-right:1px solid var(--np-rule); }
@@ -472,8 +472,8 @@ PORTAL_HEADER_BRAND_HTML = f"""{PORTAL_HEADER_BRAND_START}
     </div>
   </div>
 </div>
-<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-  <div class="flex items-center justify-between py-3 gap-4 flex-wrap">
+<div class="portal-nav-wrap">
+  <div class="portal-nav-container">
     <!-- Canonical Trademark Brand Logo (Matched to lab.html & storefront.html) -->
     <div class="portal-trademark-brand" aria-label="Personal Portal Brand Logo">
       <div class="brand-icon" title="Pi Squared (Personal Portal)">&Pi;&sup2;</div>
@@ -489,13 +489,13 @@ PORTAL_HEADER_BRAND_HTML = f"""{PORTAL_HEADER_BRAND_START}
         <span class="region-tag">IEBEID &bull; PRIVATE</span>
       </div>
     </div>
-    <!-- Right Quick Actions -->
+    <!-- Right Quick Actions (Matched to .github-link in lab.html & storefront.html) -->
     <div class="flex items-center gap-2.5">
-      <a class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 transition" href="../../" target="_blank" title="Open Public Website">
-        <i class="fas fa-globe text-sky-600"></i> <span>Website</span>
+      <a class="portal-header-btn" href="../../" target="_blank" title="Open Public Website">
+        <i class="fas fa-arrow-left"></i> <span>Public Website</span>
       </a>
-      <button class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition" id="logout-btn" title="Lock Portal">
-        <i class="fas fa-lock"></i> <span>Lock</span>
+      <button class="portal-header-btn portal-lock-btn" id="logout-btn" title="Lock Portal" type="button">
+        <i class="fas fa-lock"></i> <span>Lock Portal</span>
       </button>
     </div>
   </div>
@@ -543,19 +543,18 @@ def upgrade_home_and_bookmarks_ui(html: str) -> str:
     if status_anchor in html:
         html = html.replace(status_anchor, GLOBAL_SCOPE_PILLS_HTML + "\n" + status_anchor, 1)
 
-    # 3. Add "Pull To-Dos" button to Remember card & Quick Scratchpad
-    rem_btn_tag = 'id="remember-to-todos-btn"'
-    if rem_btn_tag not in html:
-        rem_anchor = 'id="clear-remember-btn"'
-        idx_cr = html.find(rem_anchor)
-        if idx_cr != -1:
-            btn_start = html.rfind('<button', 0, idx_cr)
-            if btn_start != -1:
-                html = (
-                    html[:btn_start]
-                    + '<button type="button" id="remember-to-todos-btn" onclick="extractRememberToTodos(true)" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-500 text-amber-700 hover:text-white border border-amber-300 text-[11px] font-semibold transition flex items-center gap-1" title="Create to-do items for your Save for Later links"><i class="fas fa-tasks"></i> <span>To-Dos</span></button>\n'
-                    + html[btn_start:]
-                )
+    # 3. Add prominent "Extract To-Dos" button to Remember card & Quick Scratchpad
+    html = re.sub(r'<button[^>]*id="remember-to-todos-btn"[^>]*>.*?</button>\s*', '', html, flags=re.S)
+    rem_anchor = 'id="clear-remember-btn"'
+    idx_cr = html.find(rem_anchor)
+    if idx_cr != -1:
+        btn_start = html.rfind('<button', 0, idx_cr)
+        if btn_start != -1:
+            html = (
+                html[:btn_start]
+                + '<button type="button" id="remember-to-todos-btn" onclick="extractRememberToTodos(true)" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-sm transition inline-flex items-center gap-1.5" title="Extract all Save for Later links into your To-Do List"><i class="fas fa-tasks"></i> <span>Extract To-Dos</span></button>\n'
+                + html[btn_start:]
+            )
 
     scr_todo_tag = 'id="scratchpad-extract-todos-btn"'
     if scr_todo_tag not in html:
@@ -589,87 +588,114 @@ def upgrade_home_and_bookmarks_ui(html: str) -> str:
 
 PORTAL_LIGHT_CSS = r"""
 /* ============================================================================
-   Executive Portal Light Theme — Matched to storefront.html & lab.html
-   Clean white (#ffffff) canvas, slate-50 (#f8fafc) surfaces, #0f172a ink,
-   sky-600 (#0284c7) & teal-600 (#0d9488) accents.
+   Personal Portal Canonical White Design — Matched to lab.html & storefront.html
+   Pure white (#ffffff) background, Linux Libertine & Cairo typography,
+   Π² Greek-letter trademark header with live Date & Clock underneath.
    ============================================================================ */
-body[data-page="portal"] {
-    font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background-color: #ffffff;
-    color: #0f172a;
+:root {
+    --portal-bg: #ffffff;
+    --portal-surface: #ffffff;
+    --portal-subtle: #f8fafc;
+    --portal-border: #e2e8f0;
+    --portal-border-strong: #cbd5e1;
+    --portal-ink: #0f172a;
+    --portal-muted: #475569;
+    --portal-brand: #0284c7;
+    --portal-brand-hover: #0369a1;
+}
+
+html, body[data-page="portal"] {
+    font-family: 'Linux Libertine', 'Linux Libertine O', Georgia, 'Times New Roman', Times, serif;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
 }
 .serif-heading {
-    font-family: 'Lora', 'Playfair Display', "Linux Libertine", Georgia, serif;
+    font-family: 'Linux Libertine', 'Linux Libertine O', 'Playfair Display', Georgia, serif;
 }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-track { background: #f1f5f9; }
+::-webkit-scrollbar-track { background: #ffffff; }
 ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
 
-.tab-btn.active {
-    background-color: #0284c7;
-    color: #ffffff !important;
-    box-shadow: 0 4px 12px rgba(2, 132, 199, 0.22);
-}
-
-/* Top Utility Bar & Canonical Trademark Brand Logo (Matched to lab.html & storefront.html) */
+/* Top Portfolio Return Banner (exact match to lab.html & storefront.html) */
 .portal-top-bar {
-    background: #f8fafc;
+    background: #ffffff;
     border-bottom: 1px solid #e2e8f0;
-    font-size: 0.72rem;
+    padding: 0.5rem 1.5rem;
+    font-size: 0.82rem;
     color: #475569;
 }
 .portal-top-bar-inner {
-    max-width: 80rem;
+    max-width: 1360px;
     margin: 0 auto;
-    padding: 0.4rem 1.5rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 0.5rem;
     flex-wrap: wrap;
 }
 .portal-top-bar a {
-    color: #334155;
+    color: #0284c7;
     text-decoration: none;
     font-weight: 600;
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
 }
-.portal-top-bar a:hover { color: #0284c7; }
+.portal-top-bar a:hover { color: #0369a1; }
 .portal-region-tag {
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
-    font-size: 0.65rem;
+    font-size: 0.7rem;
+    font-family: "SFMono-Regular", Consolas, monospace;
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     color: #475569;
-    background: #ffffff;
+    background: #f8fafc;
     border: 1px solid #cbd5e1;
-    padding: 0.12rem 0.5rem;
+    padding: 0.14rem 0.6rem;
     border-radius: 999px;
 }
 .portal-status-pill {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    font-size: 0.65rem;
+    gap: 0.38rem;
+    font-size: 0.7rem;
+    font-family: "SFMono-Regular", Consolas, monospace;
     font-weight: 700;
-    letter-spacing: 0.06em;
     color: #047857;
-    background: #ecfdf5;
-    border: 1px solid #a7f3d0;
-    padding: 0.12rem 0.55rem;
+    background: rgba(4, 120, 87, 0.08);
+    border: 1px solid rgba(4, 120, 87, 0.3);
+    padding: 0.14rem 0.65rem;
     border-radius: 999px;
+}
+
+/* Sticky Main Header & Canonical Trademark Logo (Π² PERSONAL PORTAL | البوابة الشخصية) */
+body[data-page="portal"] header {
+    background-color: #ffffff !important;
+    border-bottom: 1px solid #e2e8f0 !important;
+    backdrop-filter: blur(12px);
+}
+.portal-nav-wrap {
+    background: #ffffff;
+}
+.portal-nav-container {
+    max-width: 1360px;
+    margin: 0 auto;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.95rem 2rem;
+    gap: 1rem;
+    flex-wrap: wrap;
 }
 .portal-trademark-brand {
     display: inline-flex;
     align-items: center;
     gap: 0.75rem;
     background: #ffffff;
-    padding: 0.2rem 0.25rem;
+    padding: 0.2rem 0.35rem;
     border-radius: 8px;
     user-select: none;
 }
@@ -678,6 +704,7 @@ body[data-page="portal"] {
     height: 42px;
     min-width: 42px;
     min-height: 42px;
+    aspect-ratio: 1 / 1;
     border-radius: 8px;
     background: #ffffff;
     border: 2px solid #4b5563;
@@ -686,177 +713,289 @@ body[data-page="portal"] {
     align-items: center;
     justify-content: center;
     font-weight: 700;
-    font-size: 1.3rem;
-    font-family: 'Linux Libertine', 'Linux Libertine O', 'Playfair Display', Georgia, serif;
+    font-size: 1.28rem;
+    font-family: 'Linux Libertine', 'Linux Libertine O', Georgia, 'Times New Roman', Times, serif;
     line-height: 1;
 }
 .portal-trademark-brand .brand-content {
     display: inline-flex;
     align-items: center;
-    gap: 0.65rem;
+    gap: 0.6rem;
     flex-wrap: wrap;
 }
 .portal-trademark-brand .brand-text-column {
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
+    gap: 0.12rem;
 }
 .portal-trademark-brand .brand-title {
-    font-size: 1.25rem;
+    font-size: 1.3rem;
     line-height: 1.15;
     font-weight: 700;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.01em;
     color: #4b5563;
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.55rem;
     flex-wrap: nowrap;
-    font-family: 'Linux Libertine', 'Linux Libertine O', 'Playfair Display', Georgia, serif;
+    font-family: 'Linux Libertine', 'Linux Libertine O', Georgia, 'Times New Roman', Times, serif;
 }
 .portal-trademark-brand .brand-title .word-gray { color: #4b5563; }
 .portal-trademark-brand .brand-title .word-accent { color: #0284c7; }
-.portal-trademark-brand .brand-divider { color: #94a3b8; font-weight: 400; font-size: 1.05rem; }
+.portal-trademark-brand .brand-divider { color: #4b5563; font-weight: 400; font-size: 1.1rem; }
 .portal-trademark-brand .brand-arabic {
-    font-family: 'Cairo', 'Amiri', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    font-size: 1.15rem;
+    font-family: 'Cairo', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 1.18rem;
     font-weight: 700;
 }
 .portal-trademark-brand .brand-arabic .arabic-gray { color: #4b5563; }
 .portal-trademark-brand .brand-arabic .arabic-accent { color: #0284c7; }
 .portal-trademark-brand .brand-clock {
-    font-family: 'Plus Jakarta Sans', 'Inter', monospace;
-    font-size: 0.72rem;
+    font-family: "SFMono-Regular", Consolas, 'Plus Jakarta Sans', monospace;
+    font-size: 0.74rem;
     font-weight: 600;
     color: #475569;
     letter-spacing: 0.02em;
 }
 .portal-trademark-brand .region-tag {
-    font-size: 0.62rem;
+    font-family: "SFMono-Regular", Consolas, monospace;
+    font-size: 0.65rem;
     font-weight: 700;
-    letter-spacing: 0.08em;
-    color: #0369a1;
+    letter-spacing: 0.06em;
+    color: #0284c7;
     background: #f0f9ff;
     border: 1px solid #bae6fd;
     padding: 0.15rem 0.5rem;
     border-radius: 6px;
 }
+.portal-header-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.42rem 0.85rem;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155 !important;
+    font-size: 0.8rem;
+    font-weight: 700;
+    text-decoration: none;
+    transition: all 0.18s;
+    cursor: pointer;
+}
+.portal-header-btn:hover {
+    border-color: #0284c7;
+    color: #0284c7 !important;
+    background: #f0f9ff;
+}
+.portal-lock-btn {
+    border-color: #fecdd3;
+    color: #be123c !important;
+    background: #fff1f2;
+}
+.portal-lock-btn:hover {
+    border-color: #f43f5e;
+    background: #ffe4e6;
+    color: #9f1239 !important;
+}
 
-/* Global White / Light Surface Mapping for Portal (excluding NYT #tab-news .np-sheet) */
-body[data-page="portal"] #lock-screen,
-body[data-page="portal"] #portal-app {
-    background-color: #ffffff;
-    color: #0f172a;
-}
-body[data-page="portal"] header {
-    background-color: rgba(255, 255, 255, 0.96) !important;
-    border-color: #e2e8f0 !important;
-}
-body[data-page="portal"] header .bg-slate-900 {
-    background-color: #f8fafc !important;
-    border-color: #e2e8f0 !important;
-}
-body[data-page="portal"] header .tab-btn:not(.active) {
-    color: #475569 !important;
-}
-body[data-page="portal"] header .tab-btn:not(.active):hover {
-    color: #0f172a !important;
-    background-color: #f1f5f9 !important;
-}
-
-/* Cards & Panels */
-body[data-page="portal"] :not(#tab-news) .bg-slate-900,
-body[data-page="portal"] #lock-screen .bg-slate-900,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-900,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-900\/90,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-900\/80,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-900\/60 {
+/* Tab Navigation Bar (clean white bar matching lab.html / storefront.html) */
+body[data-page="portal"] header > div:last-child {
     background-color: #ffffff !important;
-    box-shadow: 0 4px 18px -4px rgba(15, 23, 42, 0.06);
+    border-top: 1px solid #f1f5f9 !important;
 }
-body[data-page="portal"] main:not(#tab-news) .bg-slate-950,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-950\/80,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-950\/60,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-800,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-800\/90,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-800\/80,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-800\/60,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-800\/50,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-800\/30,
-body[data-page="portal"] #lock-screen .bg-slate-800 {
+body[data-page="portal"] header > div:last-child > div {
+    max-width: 1360px !important;
+}
+.tab-btn {
+    background: transparent;
+    color: #475569 !important;
+    border: 1px solid transparent;
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+    font-weight: 600 !important;
+}
+.tab-btn:hover:not(.active) {
     background-color: #f8fafc !important;
+    color: #0284c7 !important;
+    border-color: #e2e8f0;
 }
-body[data-page="portal"] main:not(#tab-news) .bg-slate-700,
-body[data-page="portal"] main:not(#tab-news) .bg-slate-700\/50 {
-    background-color: #f1f5f9 !important;
+.tab-btn.active {
+    background-color: #0284c7 !important;
+    color: #ffffff !important;
+    border-color: #0284c7 !important;
+    box-shadow: 0 2px 8px rgba(2, 132, 199, 0.2);
+}
+.tab-btn.active span, .tab-btn.active i {
+    color: #ffffff !important;
+}
+
+/* Universal White / Light Surface Mapping Across ENTIRE Portal
+   (Covers #login-screen, #portal-app, all tabs, modals, cards, and footer) */
+body[data-page="portal"] #login-screen,
+body[data-page="portal"] #portal-app,
+body[data-page="portal"] footer {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #e2e8f0 !important;
+}
+
+body[data-page="portal"] [class*="bg-slate-9"]:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] [class*="bg-gray-9"]:not(:where(#tab-news, #tab-news *)) {
+    background-color: #ffffff !important;
+    background-image: none !important;
+}
+body[data-page="portal"] [class*="bg-slate-8"]:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] [class*="bg-slate-7"]:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] [class*="bg-gray-8"]:not(:where(#tab-news, #tab-news *)) {
+    background-color: #f8fafc !important;
+    background-image: none !important;
+}
+body[data-page="portal"] [class*="bg-gradient"]:not(:where(#tab-news, #tab-news *)) {
+    background-color: #ffffff !important;
+    background-image: none !important;
+}
+/* Modal backdrops keep translucent dark scrim */
+body[data-page="portal"] .fixed.inset-0[class*="bg-black"] {
+    background-color: rgba(15, 23, 42, 0.45) !important;
 }
 
 /* Borders */
-body[data-page="portal"] main:not(#tab-news) [class*="border-slate-8"],
-body[data-page="portal"] main:not(#tab-news) [class*="border-slate-7"],
-body[data-page="portal"] #lock-screen [class*="border-slate-"],
-body[data-page="portal"] header [class*="border-slate-"] {
+body[data-page="portal"] [class*="border-slate-"]:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] [class*="border-gray-"]:not(:where(#tab-news, #tab-news *)) {
     border-color: #e2e8f0 !important;
 }
 
+/* Card elevation matching storefront.html .software-card */
+body[data-page="portal"] main:not(#tab-news) > div[class*="rounded-2xl"],
+body[data-page="portal"] main:not(#tab-news) > section[class*="rounded-2xl"] {
+    background-color: #ffffff !important;
+    border: 1px solid #e2e8f0 !important;
+    box-shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.05) !important;
+}
+
 /* Typography on Light Surfaces */
-body[data-page="portal"] main:not(#tab-news) .text-white,
-body[data-page="portal"] main:not(#tab-news) .text-slate-100,
-body[data-page="portal"] main:not(#tab-news) .text-slate-200,
-body[data-page="portal"] #lock-screen .text-white,
-body[data-page="portal"] #lock-screen .text-slate-200,
-body[data-page="portal"] header .text-white {
+body[data-page="portal"] .text-white:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] .text-slate-100:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] .text-slate-200:not(:where(#tab-news, #tab-news *)) {
     color: #0f172a !important;
 }
-/* Keep white text inside solid accent buttons/pills */
-body[data-page="portal"] main:not(#tab-news) button[class*="bg-sky-6"],
-body[data-page="portal"] main:not(#tab-news) button[class*="bg-teal-6"],
-body[data-page="portal"] main:not(#tab-news) button[class*="bg-emerald-6"],
-body[data-page="portal"] main:not(#tab-news) button[class*="bg-rose-6"],
-body[data-page="portal"] main:not(#tab-news) button[class*="bg-indigo-6"],
-body[data-page="portal"] main:not(#tab-news) a[class*="bg-sky-6"],
-body[data-page="portal"] #lock-screen button[type="submit"],
-body[data-page="portal"] button.active {
-    color: #ffffff !important;
-}
-body[data-page="portal"] main:not(#tab-news) .text-slate-300,
-body[data-page="portal"] #lock-screen .text-slate-300,
-body[data-page="portal"] header .text-slate-300 {
+body[data-page="portal"] .text-slate-300:not(:where(#tab-news, #tab-news *)) {
     color: #334155 !important;
 }
-body[data-page="portal"] main:not(#tab-news) .text-slate-400,
-body[data-page="portal"] main:not(#tab-news) .text-slate-500,
-body[data-page="portal"] #lock-screen .text-slate-400,
-body[data-page="portal"] header .text-slate-400 {
+body[data-page="portal"] .text-slate-400:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] .text-slate-500:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] .text-slate-600:not(:where(#tab-news, #tab-news *)) {
     color: #64748b !important;
 }
-body[data-page="portal"] main:not(#tab-news) .text-sky-300,
-body[data-page="portal"] main:not(#tab-news) .text-sky-400 { color: #0284c7 !important; }
-body[data-page="portal"] main:not(#tab-news) .text-teal-300,
-body[data-page="portal"] main:not(#tab-news) .text-teal-400 { color: #0d9488 !important; }
-body[data-page="portal"] main:not(#tab-news) .text-emerald-300,
-body[data-page="portal"] main:not(#tab-news) .text-emerald-400 { color: #059669 !important; }
-body[data-page="portal"] main:not(#tab-news) .text-amber-300,
-body[data-page="portal"] main:not(#tab-news) .text-amber-400 { color: #b45309 !important; }
-body[data-page="portal"] main:not(#tab-news) .text-rose-300,
-body[data-page="portal"] main:not(#tab-news) .text-rose-400 { color: #e11d48 !important; }
+body[data-page="portal"] .text-sky-300:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] .text-sky-400:not(:where(#tab-news, #tab-news *)) { color: #0284c7 !important; }
+body[data-page="portal"] .text-teal-300:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] .text-teal-400:not(:where(#tab-news, #tab-news *)) { color: #0d9488 !important; }
+body[data-page="portal"] .text-emerald-300:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] .text-emerald-400:not(:where(#tab-news, #tab-news *)) { color: #047857 !important; }
+body[data-page="portal"] .text-amber-300:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] .text-amber-400:not(:where(#tab-news, #tab-news *)) { color: #b45309 !important; }
+body[data-page="portal"] .text-rose-300:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] .text-rose-400:not(:where(#tab-news, #tab-news *)) { color: #be123c !important; }
+body[data-page="portal"] .text-indigo-300:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] .text-indigo-400:not(:where(#tab-news, #tab-news *)) { color: #4338ca !important; }
+
+/* Solid Accent Buttons ALWAYS keep crisp white text & icons */
+body[data-page="portal"] button[class*="bg-sky-6"],
+body[data-page="portal"] button[class*="bg-sky-5"]:not([class*="/1"]):not([class*="/2"]),
+body[data-page="portal"] button[class*="bg-teal-6"],
+body[data-page="portal"] button[class*="bg-emerald-6"],
+body[data-page="portal"] button[class*="bg-rose-6"],
+body[data-page="portal"] button[class*="bg-amber-6"],
+body[data-page="portal"] button[class*="bg-indigo-6"],
+body[data-page="portal"] a[class*="bg-sky-6"],
+body[data-page="portal"] a[class*="bg-emerald-6"],
+body[data-page="portal"] button.active {
+    background-color: #0284c7;
+    color: #ffffff !important;
+}
+body[data-page="portal"] button[class*="bg-teal-6"] { background-color: #0d9488 !important; }
+body[data-page="portal"] button[class*="bg-emerald-6"],
+body[data-page="portal"] a[class*="bg-emerald-6"] { background-color: #059669 !important; }
+body[data-page="portal"] button[class*="bg-rose-6"] { background-color: #e11d48 !important; }
+body[data-page="portal"] button[class*="bg-amber-6"] { background-color: #d97706 !important; }
+body[data-page="portal"] button[class*="bg-sky-6"] *,
+body[data-page="portal"] button[class*="bg-teal-6"] *,
+body[data-page="portal"] button[class*="bg-emerald-6"] *,
+body[data-page="portal"] button[class*="bg-rose-6"] *,
+body[data-page="portal"] button[class*="bg-amber-6"] *,
+body[data-page="portal"] a[class*="bg-sky-6"] *,
+body[data-page="portal"] button.active * {
+    color: #ffffff !important;
+}
+
+/* Secondary / slate buttons hover cleanly without turning text white-on-white */
+body[data-page="portal"] button[class*="bg-slate-"]:hover:not(.active):not(:where(#tab-news, #tab-news *)) {
+    background-color: #e2e8f0 !important;
+    color: #0f172a !important;
+}
 
 /* Form Inputs on Light Surfaces */
-body[data-page="portal"] main:not(#tab-news) input[type="text"],
-body[data-page="portal"] main:not(#tab-news) input[type="url"],
-body[data-page="portal"] main:not(#tab-news) input[type="password"],
-body[data-page="portal"] main:not(#tab-news) input[type="search"],
-body[data-page="portal"] main:not(#tab-news) select,
-body[data-page="portal"] main:not(#tab-news) textarea,
-body[data-page="portal"] #lock-screen input {
+body[data-page="portal"] input:not([type="checkbox"]):not([type="radio"]):not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] select:not(:where(#tab-news, #tab-news *)),
+body[data-page="portal"] textarea:not(:where(#tab-news, #tab-news *)) {
     background-color: #ffffff !important;
     color: #0f172a !important;
-    border-color: #cbd5e1 !important;
+    border: 1px solid #cbd5e1 !important;
 }
-body[data-page="portal"] main:not(#tab-news) input::placeholder,
-body[data-page="portal"] main:not(#tab-news) textarea::placeholder {
+body[data-page="portal"] input::placeholder,
+body[data-page="portal"] textarea::placeholder {
     color: #94a3b8 !important;
 }
 """
+
+
+PORTAL_LOGIN_HTML = """<div class="fixed inset-0 z-50 flex items-center justify-center bg-white p-4 transition-opacity duration-300" id="login-screen">
+  <div class="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-xl p-8 relative">
+    <div class="flex flex-col items-center text-center">
+      <div class="portal-trademark-brand justify-center mb-3">
+        <div class="brand-icon" title="Pi Squared (Personal Portal)">&Pi;&sup2;</div>
+        <div class="brand-content">
+          <div class="brand-text-column text-left">
+            <div class="brand-title">
+              <span><span class="word-gray">PERSONAL</span><span class="word-accent">PORTAL</span></span>
+              <span class="brand-divider">|</span>
+              <span class="brand-arabic" dir="rtl" lang="ar"><span class="arabic-gray">البوابة</span> <span class="arabic-accent">الشخصية</span></span>
+            </div>
+            <span class="text-[11px] text-slate-500 font-sans">Dr. Islam Akef Ebeid &bull; Executive Command Center</span>
+          </div>
+        </div>
+      </div>
+      <div class="mt-1 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700">
+        <i class="fas fa-shield-alt text-emerald-600 text-xs"></i> Single-User Authenticated Gateway
+      </div>
+    </div>
+    <form class="mt-7 space-y-4" id="login-form">
+      <div>
+        <label class="block text-xs font-bold text-slate-600 uppercase tracking-wider mb-1.5 font-sans" for="passcode-input">Master Passcode</label>
+        <div class="relative">
+          <input autocomplete="current-password" autofocus="" class="w-full bg-white border border-slate-300 focus:border-sky-600 focus:ring-1 focus:ring-sky-600 rounded-xl px-4 py-3 text-sm text-slate-900 placeholder-slate-400 outline-none transition pr-10 font-sans" id="passcode-input" placeholder="Enter portal passcode..." required="" type="password"/>
+          <button class="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700" id="toggle-password-btn" type="button">
+            <i class="fas fa-eye text-xs"></i>
+          </button>
+        </div>
+      </div>
+      <div class="flex items-center justify-between text-xs font-sans">
+        <label class="flex items-center gap-2 text-slate-600 cursor-pointer select-none">
+          <input checked="" class="rounded border-slate-300 text-sky-600 focus:ring-sky-500" id="remember-session" type="checkbox"/>
+          <span>Keep me logged in</span>
+        </label>
+        <a class="text-sky-600 hover:underline font-semibold" href="../../">Return to Public Website</a>
+      </div>
+      <div class="hidden text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 font-sans" id="login-error">
+        Invalid passcode. Please try again.
+      </div>
+      <button class="w-full py-3 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm shadow-md transition flex items-center justify-center gap-2 font-sans" type="submit">
+        <i class="fas fa-unlock-alt"></i> <span>Unlock Command Center</span>
+      </button>
+    </form>
+  </div>
+</div>"""
 
 
 def update_portal_light_theme(cur):
@@ -864,7 +1003,14 @@ def update_portal_light_theme(cur):
         "UPDATE stylesheets SET css_content = ? WHERE style_key = 'style_portal'",
         (PORTAL_LIGHT_CSS.strip(),),
     )
-    print("[OK] Updated style_portal to white/light theme matching storefront.html & lab.html.")
+    cur.execute(
+        "UPDATE page_sections SET content_html = ? WHERE page_slug = 'portal' AND section_key = 'login_screen'",
+        (PORTAL_LOGIN_HTML,),
+    )
+    cur.execute(
+        "UPDATE pages SET html_classes = '', body_classes = 'bg-white text-slate-900 min-h-screen antialiased selection:bg-sky-600 selection:text-white' WHERE slug = 'portal'"
+    )
+    print("[OK] Updated style_portal & login_screen to white/light theme with Π² trademark logo.")
 
 
 def main():

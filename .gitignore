@@ -6,6 +6,9 @@
 *.iml
 .vscode/
 
+#Disabled Pages
+pages/portal/
+
 # OS Files
 .DS_Store
 Thumbs.db

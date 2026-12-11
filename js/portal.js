@@ -950,9 +950,18 @@
         grid.classList.remove('hidden');
         if (clearBtn) clearBtn.classList.remove('hidden');
 
+        const currentTasks = typeof getStoredTasks === 'function' ? getStoredTasks() : [];
+
         grid.innerHTML = bms.map(bm => {
             const domain = bm.domain || 'web';
             const faviconUrl = `https://www.google.com/s2/favicons?domain=${domain}&sz=64`;
+            const alreadyInTodos = currentTasks.some(t => !t.done && (
+                (t.source === 'remember' && String(t.remember_id) === String(bm.id)) ||
+                (t.permalink && bm.url && t.permalink === bm.url)
+            ));
+            const todoBtnHtml = alreadyInTodos
+                ? `<span class="text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded font-semibold flex items-center gap-1 text-[10px]"><i class="fas fa-check text-[9px]"></i> In To-Dos</span>`
+                : `<button type="button" onclick="addSingleRememberToTodo(${bm.id})" class="text-sky-700 bg-sky-50 hover:bg-sky-600 hover:text-white border border-sky-200 px-2 py-0.5 rounded font-semibold flex items-center gap-1 text-[10px] transition" title="Add this link to your To-Do List"><i class="fas fa-plus text-[8px]"></i> To-Do</button>`;
             return `
             <div draggable="true" ondragstart="handlePortalBookmarkDragStart(event, ${bm.id})" class="group relative bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 hover:border-emerald-500/50 rounded-xl p-3 flex flex-col justify-between transition-all duration-200 shadow-sm cursor-grab active:cursor-grabbing">
                 <div>
@@ -973,8 +982,8 @@
                         ${escapeHtml(bm.name)}
                     </h4>
                 </div>
-                <div class="flex items-center justify-between mt-3 pt-2 border-t border-slate-700/50 text-[11px]">
-                    <span class="text-[10px] text-slate-500 truncate max-w-[130px]"><i class="fas fa-folder mr-1 text-slate-600"></i>${escapeHtml(bm.subfolder || bm.category)}</span>
+                <div class="flex items-center justify-between mt-3 pt-2 border-t border-slate-700/50 text-[11px] gap-1.5">
+                    ${todoBtnHtml}
                     <a href="${escapeHtml(bm.url)}" target="_blank" rel="noopener noreferrer" onclick="trackLaunch(${bm.id}, '${escapeHtml(bm.url)}')"
                        class="text-emerald-400 hover:text-emerald-300 font-semibold flex items-center gap-1 transition">
                         <span>Open</span> <i class="fas fa-external-link-alt text-[9px]"></i>
@@ -983,6 +992,40 @@
             </div>`;
         }).join('');
     }
+
+    window.addSingleRememberToTodo = function (bmId) {
+        const bm = getAllBookmarks().find(b => b.id === bmId);
+        if (!bm) return;
+        const tasks = getStoredTasks().slice();
+        const title = `Visit & review: ${bm.name}`;
+        const exists = tasks.find(t =>
+            (t.source === 'remember' && String(t.remember_id) === String(bmId)) ||
+            (t.permalink && bm.url && t.permalink === bm.url)
+        );
+        if (exists) {
+            if (exists.done) { exists.done = false; saveTasks(tasks); }
+            renderDashboardRemember();
+            showPortalToast(`"${bm.name}" is in your To-Do List`, 'info');
+            return;
+        }
+        forgetDismissedInboxTask(title);
+        const id = Date.now();
+        tasks.unshift({
+            id,
+            task_id: `rem-task-${id}`,
+            text: title,
+            priority: 'normal',
+            done: false,
+            source: 'remember',
+            remember_id: bmId,
+            permalink: bm.url || '',
+            context: bm.domain || bm.subfolder || 'Save for Later',
+            created_at: new Date().toISOString(),
+        });
+        saveTasks(tasks);
+        renderDashboardRemember();
+        showPortalToast(`Added "${bm.name}" to your To-Do List`);
+    };
 
     function generateBookmarkDescription(name, domain, subfolder, category, url) {
         const t = (name || '').trim();
@@ -2420,7 +2463,53 @@
             });
 
             try {
-                const resCache = JSON.parse(localStorage.getItem('portal_research_desk_cache_v1') || '{}');
+                const vaultItems = (db && Array.isArray(db.portal_passwords)) ? db.portal_passwords : [];
+                vaultItems.forEach(v => {
+                    const hay = `${v.title || v.service || ''} ${v.url || v.domain || ''} ${v.category || ''}`;
+                    const sc = scoreGlobalTextMatch(hay, v.title || v.service, qLower, qTerms);
+                    if (sc > 0) {
+                        out.push({
+                            kind: 'vault',
+                            badge: 'Password Vault',
+                            badgeCls: 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30',
+                            icon: 'fa-key',
+                            title: v.title || v.service || 'Vault Entry',
+                            subtitle: v.category || v.domain || 'Encrypted Credential',
+                            snippet: v.url || '',
+                            score: sc,
+                            actionType: 'tab',
+                            tabId: 'tab-vault',
+                            actionLabel: 'Open Vault',
+                        });
+                    }
+                });
+            } catch (e) { }
+
+            try {
+                const msgs = typeof getStoredMessages === 'function' ? getStoredMessages() : [];
+                msgs.forEach(m => {
+                    const hay = `${m.subject || ''} ${m.sender || m.from || ''} ${m.category || ''}`;
+                    const sc = scoreGlobalTextMatch(hay, m.subject, qLower, qTerms);
+                    if (sc > 0) {
+                        out.push({
+                            kind: 'message',
+                            badge: 'Secret Dispatch',
+                            badgeCls: 'bg-rose-500/15 text-rose-700 border-rose-500/30',
+                            icon: 'fa-user-secret',
+                            title: m.subject || 'Dispatch',
+                            subtitle: m.sender || m.from || '',
+                            snippet: m.timestamp || '',
+                            score: sc,
+                            actionType: 'tab',
+                            tabId: 'tab-inbox',
+                            actionLabel: 'Open Hub',
+                        });
+                    }
+                });
+            } catch (e) { }
+
+            try {
+                const resCache = JSON.parse(localStorage.getItem('portal_research_desk_cache_v2') || localStorage.getItem('portal_research_desk_cache_v1') || '{}');
                 const items = Object.values(resCache).flatMap(e => (e && Array.isArray(e.items)) ? e.items : []);
                 const seenTi = new Set();
                 items.forEach(p => {
@@ -2514,7 +2603,7 @@
             }).filter(item => item.score > 0);
         }
 
-        const otherRanked = aiSearchMode ? [] : buildGlobalNonBookmarkResults(query, globalSearchScope);
+        const otherRanked = buildGlobalNonBookmarkResults(query, globalSearchScope);
         const combined = [...bmRanked, ...otherRanked].sort((a, b) => b.score - a.score).slice(0, 60);
 
         const bmCount = combined.filter(x => x.kind === 'bookmark').length;
