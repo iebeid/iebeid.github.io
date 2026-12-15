@@ -36,6 +36,7 @@
     const SCRATCHPAD_KEY = 'portal_scratchpad_content';
     const BULLETIN_NOTES_KEY = 'portal_bulletin_notes_v1';
     const SCRATCHES_DB_KEY = 'portal_scratches_database';
+    const YELLOW_PAGES_KEY = 'portal_yellow_pages_v1';
     const TASKS_KEY = 'portal_tasks_list';
     const MESSAGES_KEY = 'portal_messages_list';
     const CUSTOM_BM_KEY = 'portal_custom_bookmarks';
@@ -61,6 +62,8 @@
     let aiMatchedIds = [];
     let selectedMessageId = null;
     let activeTaskFilter = 'all';
+    let activeYpTypeFilter = 'all';
+    let activeYpCategoryFilter = 'all';
 
     // -------------------------------------------------------------------------
     // 2. AUTHENTICATION & SECURITY (SQLite AES-256-GCM Vault + Local Override)
@@ -563,6 +566,7 @@
             if (window.__SITE_DATABASE) {
                 delete window.__SITE_DATABASE.portal_tasks;
                 delete window.__SITE_DATABASE.portal_scratches;
+                delete window.__SITE_DATABASE.portal_yellow_pages;
                 delete window.__SITE_DATABASE.portal_messages;
                 delete window.__SITE_DATABASE.portal_vault;
                 delete window.__SITE_DATABASE.portal_passwords;
@@ -930,6 +934,9 @@
         }
         if (tabId === 'tab-news' && typeof window.__onMorningNewsShown === 'function') {
             window.__onMorningNewsShown();
+        }
+        if (tabId === 'tab-yellowpages' && typeof renderYellowPages === 'function') {
+            renderYellowPages();
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
@@ -3301,6 +3308,26 @@ ${manifest}`;
                 }
             });
 
+            (typeof getYellowPages === 'function' ? getYellowPages() : []).forEach(yp => {
+                const hay = `${yp.name || ''} ${yp.role || ''} ${yp.company || ''} ${yp.category || ''} ${yp.phone || ''} ${yp.email || ''} ${yp.address || ''} ${yp.website || ''} ${yp.tags || ''} ${yp.notes || ''}`;
+                const sc = scoreGlobalTextMatch(hay, yp.name, qLower, qTerms);
+                if (sc > 0) {
+                    out.push({
+                        kind: 'yellowpage',
+                        badge: yp.type === 'person' ? 'Contact Card' : 'Yellow Pages',
+                        badgeCls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+                        icon: 'fa-address-book',
+                        title: yp.name || 'Directory Entry',
+                        subtitle: [yp.role, yp.company, yp.category].filter(Boolean).join(' \u2022 '),
+                        snippet: [yp.phone, yp.email, yp.address].filter(Boolean).join(' \u2022 ') || String(yp.notes || '').slice(0, 160),
+                        score: sc + 3,
+                        actionType: 'tab',
+                        tabId: 'tab-yellowpages',
+                        actionLabel: 'Open Yellow Pages',
+                    });
+                }
+            });
+
             try {
                 const vaultItems = (db && Array.isArray(db.portal_passwords)) ? db.portal_passwords : [];
                 vaultItems.forEach(v => {
@@ -5293,6 +5320,7 @@ ${manifest}`;
             tasks: JSON.parse(localStorage.getItem(TASKS_KEY) || '[]'),
             scratches: JSON.parse(localStorage.getItem(SCRATCHES_DB_KEY) || '[]'),
             active_scratch: localStorage.getItem(SCRATCHPAD_KEY) || '',
+            yellow_pages: typeof getYellowPages === 'function' ? getYellowPages() : [],
         };
         const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -5335,6 +5363,7 @@ ${manifest}`;
             if (payload.usage_stats || payload.usage) saveUsageStats(payload.usage_stats || payload.usage);
             if (Array.isArray(payload.tasks)) localStorage.setItem(TASKS_KEY, JSON.stringify(payload.tasks));
             if (Array.isArray(payload.scratches)) localStorage.setItem(SCRATCHES_DB_KEY, JSON.stringify(payload.scratches));
+            if (Array.isArray(payload.yellow_pages)) localStorage.setItem(YELLOW_PAGES_KEY, JSON.stringify(payload.yellow_pages));
             if (typeof payload.active_scratch === 'string') {
                 localStorage.setItem(SCRATCHPAD_KEY, payload.active_scratch);
                 localStorage.setItem(BULLETIN_NOTES_KEY, JSON.stringify(parseTextIntoBulletinNotes(payload.active_scratch)));
@@ -5364,7 +5393,7 @@ ${manifest}`;
         if (confirm('Warning: This will clear your custom passcode, GitHub PAT, encrypted password vault, custom bookmarks, pinned favorites, tasks, scratches database, secret messages, and logout. Reset now?')) {
             const explicitKeys = [
                 PASSCODE_STORAGE_KEY, PASSCODE_VERIFIER_KEY, PORTAL_LOCAL_REENC_PROJ_KEY,
-                PINNED_STORAGE_KEY, REMEMBER_STORAGE_KEY, SCRATCHPAD_KEY, BULLETIN_NOTES_KEY, SCRATCHES_DB_KEY,
+                PINNED_STORAGE_KEY, REMEMBER_STORAGE_KEY, SCRATCHPAD_KEY, BULLETIN_NOTES_KEY, SCRATCHES_DB_KEY, YELLOW_PAGES_KEY,
                 TASKS_KEY, MESSAGES_KEY, CUSTOM_BM_KEY, DELETED_BM_KEY, USAGE_STATS_KEY,
                 HANDSHAKE_CONFIG_KEY, 'gemini_api_key', 'portal_ai_tags_cache'
             ];
@@ -5416,6 +5445,645 @@ ${manifest}`;
             .replace(/'/g, '&#39;');
     }
 
+    // -------------------------------------------------------------------------
+    // 13B. MY YELLOW PAGES / PERSONAL BUSINESS CARDS & ADDRESS BOOK
+    // -------------------------------------------------------------------------
+    const YP_ACCENTS = ['amber', 'sky', 'emerald', 'rose', 'violet', 'slate'];
+
+    function normalizeYpUrl(rawUrl) {
+        const val = String(rawUrl || '').trim();
+        if (!val) return '';
+        if (/^(javascript|data|vbscript):/i.test(val)) return '';
+        if (/^https?:\/\//i.test(val)) return val;
+        return `https://${val}`;
+    }
+
+    function getYellowPages() {
+        const raw = localStorage.getItem(YELLOW_PAGES_KEY);
+        if (raw !== null) {
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) return parsed;
+            } catch (e) { }
+        }
+        const hydrated = (window.__PORTAL_DATABASE && Array.isArray(window.__PORTAL_DATABASE.portal_yellow_pages))
+            ? window.__PORTAL_DATABASE.portal_yellow_pages
+            : ((window.__SITE_DATABASE && Array.isArray(window.__SITE_DATABASE.portal_yellow_pages))
+                ? window.__SITE_DATABASE.portal_yellow_pages
+                : []);
+        if (hydrated.length > 0) {
+            localStorage.setItem(YELLOW_PAGES_KEY, JSON.stringify(hydrated));
+        }
+        return hydrated;
+    }
+
+    function saveYellowPages(entries) {
+        const clean = Array.isArray(entries) ? entries : [];
+        localStorage.setItem(YELLOW_PAGES_KEY, JSON.stringify(clean));
+        if (window.__SITE_DATABASE) window.__SITE_DATABASE.portal_yellow_pages = clean;
+        if (window.__PORTAL_DATABASE) window.__PORTAL_DATABASE.portal_yellow_pages = clean;
+        renderYellowPages();
+    }
+
+    function initYellowPages() {
+        const searchEl = document.getElementById('yp-search-input');
+        const sortEl = document.getElementById('yp-sort-select');
+        if (!initYellowPages.initialized) {
+            initYellowPages.initialized = true;
+            if (searchEl) {
+                searchEl.addEventListener('input', () => renderYellowPages());
+            }
+            if (sortEl) {
+                sortEl.addEventListener('change', () => renderYellowPages());
+            }
+        }
+        renderYellowPages();
+    }
+
+    function updateYellowPagesFilterButtons() {
+        document.querySelectorAll('#yp-type-pills .yp-type-pill').forEach(btn => {
+            const active = btn.getAttribute('data-yp-type') === activeYpTypeFilter;
+            btn.className = active
+                ? 'yp-type-pill px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 text-slate-950 transition'
+                : 'yp-type-pill px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition';
+        });
+    }
+
+    function renderYellowPagesCategoryPills(allEntries) {
+        const container = document.getElementById('yp-category-pills');
+        if (!container) return;
+        const counts = new Map();
+        allEntries.forEach(item => {
+            const cat = (item.category || 'Other').trim() || 'Other';
+            counts.set(cat, (counts.get(cat) || 0) + 1);
+        });
+        const sortedCats = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b));
+        if (activeYpCategoryFilter !== 'all' && !counts.has(activeYpCategoryFilter)) {
+            activeYpCategoryFilter = 'all';
+        }
+        const pills = [
+            `<button type="button" onclick="setYellowPageCategoryFilter('all')" class="px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${activeYpCategoryFilter === 'all' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700'}">All Categories (${allEntries.length})</button>`
+        ];
+        sortedCats.forEach(cat => {
+            const active = activeYpCategoryFilter === cat;
+            pills.push(
+                `<button type="button" data-yp-cat="${escapeHtml(cat)}" onclick="setYellowPageCategoryFilter(this.getAttribute('data-yp-cat'))" class="px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${active ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700'}">${escapeHtml(cat)} <span class="opacity-70">(${counts.get(cat)})</span></button>`
+            );
+        });
+        container.innerHTML = pills.join('');
+    }
+
+    function renderYellowPages() {
+        const allEntries = getYellowPages();
+        const navBadge = document.getElementById('nav-yp-count');
+        const totalBadge = document.getElementById('yp-total-badge');
+        if (navBadge) navBadge.textContent = String(allEntries.length);
+        if (totalBadge) totalBadge.textContent = `${allEntries.length} Card${allEntries.length === 1 ? '' : 's'}`;
+
+        updateYellowPagesFilterButtons();
+        renderYellowPagesCategoryPills(allEntries);
+
+        const grid = document.getElementById('yp-cards-grid');
+        if (!grid) return;
+
+        const query = (document.getElementById('yp-search-input')?.value || '').toLowerCase().trim();
+        const sortBy = document.getElementById('yp-sort-select')?.value || 'favorites';
+
+        const filtered = allEntries.filter(item => {
+            if (activeYpTypeFilter === 'favorites' && !item.favorite) return false;
+            if ((activeYpTypeFilter === 'service' || activeYpTypeFilter === 'person') && (item.type || 'service') !== activeYpTypeFilter) return false;
+            const cat = (item.category || 'Other').trim() || 'Other';
+            if (activeYpCategoryFilter !== 'all' && cat !== activeYpCategoryFilter) return false;
+            if (!query) return true;
+            const hay = `${item.name || ''} ${item.role || ''} ${item.company || ''} ${cat} ${item.phone || ''} ${item.email || ''} ${item.address || ''} ${item.website || ''} ${item.hours || ''} ${item.tags || ''} ${item.notes || ''}`.toLowerCase();
+            return query.split(/\s+/).filter(Boolean).every(t => hay.includes(t));
+        }).slice();
+
+        filtered.sort((a, b) => {
+            if (sortBy === 'alpha') {
+                return (a.name || '').localeCompare(b.name || '');
+            }
+            if (sortBy === 'category') {
+                const cmp = (a.category || 'Other').localeCompare(b.category || 'Other');
+                return cmp !== 0 ? cmp : (a.name || '').localeCompare(b.name || '');
+            }
+            if (sortBy === 'newest') {
+                return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+            }
+            // Default: Favorites first, then newest updated
+            const favDiff = (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0);
+            if (favDiff !== 0) return favDiff;
+            return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+        });
+
+        if (filtered.length === 0) {
+            grid.innerHTML = `
+                <div class="col-span-full py-12 px-4 text-center rounded-2xl border border-dashed border-slate-700/80 bg-slate-900/50 space-y-2.5">
+                    <div class="w-11 h-11 rounded-full bg-amber-500/15 text-amber-400 mx-auto flex items-center justify-center text-lg">
+                        <i class="fas fa-address-book"></i>
+                    </div>
+                    <p class="text-sm font-semibold text-slate-200">${allEntries.length === 0 ? 'Your Yellow Pages directory is empty' : 'No cards match your current search or filters'}</p>
+                    <p class="text-xs text-slate-400 max-w-md mx-auto">Add trusted local businesses, doctors, mechanics, colleagues, or friends above so their info stays one click away.</p>
+                </div>
+            `;
+            return;
+        }
+
+        const badgeStyles = {
+            amber: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+            sky: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+            emerald: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+            rose: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+            violet: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
+            slate: 'bg-slate-700/60 text-slate-200 border-slate-600/60',
+        };
+
+        grid.innerHTML = filtered.map(item => {
+            const accent = YP_ACCENTS.includes(item.accent) ? item.accent : 'amber';
+            const isPerson = item.type === 'person';
+            const initials = String(item.name || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
+            const websiteHref = normalizeYpUrl(item.website);
+            const mapsHref = item.address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(item.address)}` : '';
+            const tagsList = String(item.tags || '').split(',').map(t => t.trim()).filter(Boolean).slice(0, 6);
+            const subline = [item.role, item.company].filter(Boolean).join(' \u2022 ');
+
+            return `
+                <article class="yp-business-card yp-accent-${accent} p-4 flex flex-col justify-between gap-3" data-yp-id="${item.id}">
+                    <div class="space-y-3">
+                        <div class="flex items-start justify-between gap-2.5">
+                            <div class="flex items-start gap-3 min-w-0">
+                                <div class="w-10 h-10 rounded-xl border ${badgeStyles[accent]} flex items-center justify-center font-bold text-xs flex-shrink-0">
+                                    ${isPerson ? escapeHtml(initials) : '<i class="fas fa-store text-sm"></i>'}
+                                </div>
+                                <div class="min-w-0">
+                                    <h4 class="text-sm font-bold text-white leading-snug break-words">${escapeHtml(item.name || 'Unnamed Entry')}</h4>
+                                    ${subline ? `<p class="text-xs text-slate-300 mt-0.5 break-words">${escapeHtml(subline)}</p>` : ''}
+                                    <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                        <span class="text-[10px] px-2 py-0.5 rounded-full border ${badgeStyles[accent]} font-semibold">${escapeHtml(item.category || 'Other')}</span>
+                                        <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">${isPerson ? 'Person' : 'Service'}</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <button type="button" onclick="toggleYellowPageFavorite(${item.id})" class="p-1.5 rounded-lg hover:bg-slate-800 transition flex-shrink-0 ${item.favorite ? 'text-amber-400' : 'text-slate-500 hover:text-amber-300'}" title="${item.favorite ? 'Unpin Favorite' : 'Pin as Favorite'}">
+                                <i class="${item.favorite ? 'fas' : 'far'} fa-star text-sm"></i>
+                            </button>
+                        </div>
+
+                        <div class="space-y-1.5 text-xs text-slate-300">
+                            ${item.phone ? `
+                                <div class="flex items-center justify-between gap-2 group">
+                                    <a href="tel:${escapeHtml(item.phone.replace(/[^+\d]/g, ''))}" class="flex items-center gap-2 hover:text-amber-300 transition truncate">
+                                        <i class="fas fa-phone text-amber-400/80 w-3.5 text-center flex-shrink-0"></i>
+                                        <span class="font-mono truncate">${escapeHtml(item.phone)}</span>
+                                    </a>
+                                    <button type="button" onclick="copyYellowPageField(${item.id}, 'phone')" class="opacity-60 hover:opacity-100 text-slate-400 hover:text-white p-1 rounded" title="Copy phone"><i class="far fa-copy text-[11px]"></i></button>
+                                </div>
+                            ` : ''}
+                            ${item.email ? `
+                                <div class="flex items-center justify-between gap-2 group">
+                                    <a href="mailto:${escapeHtml(item.email)}" class="flex items-center gap-2 hover:text-sky-300 transition truncate">
+                                        <i class="fas fa-envelope text-sky-400/80 w-3.5 text-center flex-shrink-0"></i>
+                                        <span class="truncate">${escapeHtml(item.email)}</span>
+                                    </a>
+                                    <button type="button" onclick="copyYellowPageField(${item.id}, 'email')" class="opacity-60 hover:opacity-100 text-slate-400 hover:text-white p-1 rounded" title="Copy email"><i class="far fa-copy text-[11px]"></i></button>
+                                </div>
+                            ` : ''}
+                            ${websiteHref ? `
+                                <div class="flex items-center justify-between gap-2">
+                                    <a href="${escapeHtml(websiteHref)}" target="_blank" rel="noopener noreferrer" class="flex items-center gap-2 hover:text-emerald-300 transition truncate">
+                                        <i class="fas fa-globe text-emerald-400/80 w-3.5 text-center flex-shrink-0"></i>
+                                        <span class="truncate">${escapeHtml(item.website)}</span>
+                                    </a>
+                                </div>
+                            ` : ''}
+                            ${item.address ? `
+                                <div class="flex items-start justify-between gap-2">
+                                    <a href="${escapeHtml(mapsHref)}" target="_blank" rel="noopener noreferrer" class="flex items-start gap-2 hover:text-rose-300 transition break-words">
+                                        <i class="fas fa-map-marker-alt text-rose-400/80 w-3.5 text-center mt-0.5 flex-shrink-0"></i>
+                                        <span>${escapeHtml(item.address)}</span>
+                                    </a>
+                                    <button type="button" onclick="copyYellowPageField(${item.id}, 'address')" class="opacity-60 hover:opacity-100 text-slate-400 hover:text-white p-1 rounded flex-shrink-0" title="Copy address"><i class="far fa-copy text-[11px]"></i></button>
+                                </div>
+                            ` : ''}
+                            ${item.hours ? `
+                                <div class="flex items-center gap-2 text-slate-400">
+                                    <i class="far fa-clock w-3.5 text-center flex-shrink-0"></i>
+                                    <span class="truncate">${escapeHtml(item.hours)}</span>
+                                </div>
+                            ` : ''}
+                        </div>
+
+                        ${tagsList.length ? `
+                            <div class="flex flex-wrap gap-1 pt-0.5">
+                                ${tagsList.map(t => `<span class="text-[10px] px-2 py-0.5 rounded bg-slate-800/90 text-slate-300 border border-slate-700/80">#${escapeHtml(t)}</span>`).join('')}
+                            </div>
+                        ` : ''}
+
+                        ${item.notes ? `
+                            <div class="text-[11px] text-slate-300 bg-slate-900/80 border border-slate-800 rounded-xl p-2.5 whitespace-pre-wrap max-h-24 overflow-y-auto leading-relaxed">${escapeHtml(item.notes)}</div>
+                        ` : ''}
+                    </div>
+
+                    <div class="pt-2.5 border-t border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" onclick="copyYellowPageCard(${item.id})" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition flex items-center gap-1" title="Copy full contact details">
+                                <i class="far fa-copy"></i> <span>Copy</span>
+                            </button>
+                            <button type="button" onclick="exportSingleYellowPageVCF(${item.id})" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition flex items-center gap-1" title="Export vCard (.vcf)">
+                                <i class="fas fa-id-card"></i> <span>vCard</span>
+                            </button>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" onclick="editYellowPageCard(${item.id})" class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 font-semibold transition flex items-center gap-1">
+                                <i class="fas fa-edit"></i> <span>Edit</span>
+                            </button>
+                            <button type="button" onclick="deleteYellowPageCard(${item.id})" class="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 border border-slate-700 transition" title="Delete card">
+                                <i class="fas fa-trash-alt"></i>
+                            </button>
+                        </div>
+                    </div>
+                </article>
+            `;
+        }).join('');
+    }
+    window.renderYellowPages = renderYellowPages;
+
+    window.toggleYellowPagesEditor = function (forceOpen) {
+        const form = document.getElementById('yp-card-form');
+        const chevron = document.getElementById('yp-editor-chevron');
+        const panel = document.getElementById('yp-editor-panel');
+        if (!form) return;
+        const shouldShow = typeof forceOpen === 'boolean' ? forceOpen : form.classList.contains('hidden');
+        if (shouldShow) {
+            form.classList.remove('hidden');
+            if (chevron) { chevron.classList.remove('fa-chevron-down'); chevron.classList.add('fa-chevron-up'); }
+            if (forceOpen === true) {
+                if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                const nameEl = document.getElementById('yp-name');
+                if (nameEl) setTimeout(() => nameEl.focus(), 120);
+            }
+        } else {
+            form.classList.add('hidden');
+            if (chevron) { chevron.classList.remove('fa-chevron-up'); chevron.classList.add('fa-chevron-down'); }
+        }
+    };
+
+    window.toggleYellowPageQuickPaste = function () {
+        const box = document.getElementById('yp-quick-paste-box');
+        if (!box) return;
+        box.classList.toggle('hidden');
+        if (!box.classList.contains('hidden')) {
+            const inp = document.getElementById('yp-quick-paste-input');
+            if (inp) inp.focus();
+        }
+    };
+
+    window.parseYellowPageQuickPaste = async function () {
+        const raw = (document.getElementById('yp-quick-paste-input')?.value || '').trim();
+        if (!raw) {
+            showPortalToast('Paste a signature, card text, or business details first.', 'warn');
+            return;
+        }
+        toggleYellowPagesEditor(true);
+        const btn = document.getElementById('yp-quick-paste-btn');
+        const origHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Parsing...</span>';
+        }
+        let parsed = null;
+        try {
+            const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+            if (apiKey && typeof callGeminiJson === 'function') {
+                try {
+                    const prompt = `Extract contact/business card details from this text. Choose the best matching category from: "Home & Auto", "Health & Medical", "Financial & Legal", "Food & Local", "Academic & Work", "Personal & Family", "Tech & Services", "Other".
+Return ONLY JSON: {"type":"service|person","name":"","role":"","company":"","category":"","phone":"","email":"","website":"","address":"","hours":"","tags":"","notes":""}
+
+TEXT:
+${raw.slice(0, 3000)}`;
+                    parsed = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', null, { timeoutMs: 20000, maxOutputTokens: 1024 });
+                } catch (e) {
+                    console.warn('[Yellow Pages Quick Paste] Gemini fallback:', e);
+                }
+            }
+            if (!parsed || typeof parsed !== 'object' || !parsed.name) {
+                const emailMatch = raw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+                const urlMatch = raw.match(/(?:https?:\/\/|www\.)[^\s,|<>]+/i);
+                const phoneMatch = raw.match(/(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/);
+                const lines = raw.split(/\r?\n|\s+\|\s+/).map(s => s.trim()).filter(Boolean);
+                parsed = {
+                    type: /\b(Dr\.|Mr\.|Ms\.|Mrs\.|Prof\.)/i.test(lines[0] || '') ? 'person' : 'service',
+                    name: (lines[0] || '').slice(0, 80),
+                    role: lines.length > 1 && lines[1].length <= 60 ? lines[1] : '',
+                    phone: phoneMatch ? phoneMatch[0] : '',
+                    email: emailMatch ? emailMatch[0] : '',
+                    website: urlMatch ? urlMatch[0] : '',
+                    notes: raw,
+                };
+            }
+            const setVal = (id, v) => { const el = document.getElementById(id); if (el && v) el.value = String(v).trim(); };
+            if (parsed.type === 'person' || parsed.type === 'service') setVal('yp-type', parsed.type);
+            setVal('yp-name', parsed.name);
+            setVal('yp-role', parsed.role);
+            setVal('yp-company', parsed.company);
+            if (parsed.category) {
+                const catEl = document.getElementById('yp-category');
+                if (catEl && Array.from(catEl.options).some(o => o.value === parsed.category)) {
+                    catEl.value = parsed.category;
+                }
+            }
+            setVal('yp-phone', parsed.phone);
+            setVal('yp-email', parsed.email);
+            setVal('yp-website', parsed.website);
+            setVal('yp-address', parsed.address);
+            setVal('yp-hours', parsed.hours);
+            setVal('yp-tags', parsed.tags);
+            setVal('yp-notes', parsed.notes);
+            showPortalToast('Populated card fields! Review details and click Save to Yellow Pages.');
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+            }
+        }
+    };
+
+    window.resetYellowPageForm = function () {
+        const form = document.getElementById('yp-card-form');
+        if (form) form.reset();
+        const editIdEl = document.getElementById('yp-edit-id');
+        if (editIdEl) editIdEl.value = '';
+        const heading = document.getElementById('yp-editor-heading');
+        if (heading) heading.textContent = 'Add Business Card / Contact';
+        const submitBtn = document.getElementById('yp-submit-btn');
+        if (submitBtn) submitBtn.innerHTML = '<i class="fas fa-save"></i> <span>Save to Yellow Pages</span>';
+        const cancelBtn = document.getElementById('yp-cancel-edit-btn');
+        if (cancelBtn) cancelBtn.classList.add('hidden');
+    };
+
+    window.saveYellowPageCardFromForm = function (event) {
+        if (event) event.preventDefault();
+        const name = (document.getElementById('yp-name')?.value || '').trim();
+        if (!name) {
+            showPortalToast('Please enter a Name or Business before saving.', 'warn');
+            document.getElementById('yp-name')?.focus();
+            return;
+        }
+        const editIdRaw = (document.getElementById('yp-edit-id')?.value || '').trim();
+        const nowIso = new Date().toISOString();
+        const payload = {
+            type: document.getElementById('yp-type')?.value === 'person' ? 'person' : 'service',
+            name,
+            role: (document.getElementById('yp-role')?.value || '').trim(),
+            company: (document.getElementById('yp-company')?.value || '').trim(),
+            category: document.getElementById('yp-category')?.value || 'Other',
+            phone: (document.getElementById('yp-phone')?.value || '').trim(),
+            email: (document.getElementById('yp-email')?.value || '').trim(),
+            website: (document.getElementById('yp-website')?.value || '').trim(),
+            address: (document.getElementById('yp-address')?.value || '').trim(),
+            hours: (document.getElementById('yp-hours')?.value || '').trim(),
+            tags: (document.getElementById('yp-tags')?.value || '').trim(),
+            accent: YP_ACCENTS.includes(document.getElementById('yp-accent')?.value) ? document.getElementById('yp-accent').value : 'amber',
+            notes: (document.getElementById('yp-notes')?.value || '').trim(),
+            favorite: Boolean(document.getElementById('yp-favorite')?.checked),
+            updatedAt: nowIso,
+        };
+
+        const db = getYellowPages().slice();
+        if (editIdRaw) {
+            const idx = db.findIndex(e => String(e.id) === editIdRaw);
+            if (idx !== -1) {
+                db[idx] = { ...db[idx], ...payload };
+                saveYellowPages(db);
+                resetYellowPageForm();
+                showPortalToast(`Updated "${name}" in My Yellow Pages.`);
+                return;
+            }
+        }
+        db.unshift({
+            id: Date.now() + Math.floor(Math.random() * 100),
+            ...payload,
+            createdAt: nowIso,
+        });
+        saveYellowPages(db);
+        resetYellowPageForm();
+        showPortalToast(`Saved "${name}" to My Yellow Pages!`);
+    };
+
+    window.editYellowPageCard = function (entryId) {
+        const entry = getYellowPages().find(e => e.id === entryId);
+        if (!entry) return;
+        toggleYellowPagesEditor(true);
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+        setVal('yp-edit-id', String(entry.id));
+        setVal('yp-type', entry.type === 'person' ? 'person' : 'service');
+        setVal('yp-name', entry.name);
+        setVal('yp-role', entry.role);
+        setVal('yp-company', entry.company);
+        setVal('yp-category', entry.category || 'Other');
+        setVal('yp-phone', entry.phone);
+        setVal('yp-email', entry.email);
+        setVal('yp-website', entry.website);
+        setVal('yp-address', entry.address);
+        setVal('yp-hours', entry.hours);
+        setVal('yp-tags', entry.tags);
+        setVal('yp-accent', YP_ACCENTS.includes(entry.accent) ? entry.accent : 'amber');
+        setVal('yp-notes', entry.notes);
+        const favEl = document.getElementById('yp-favorite');
+        if (favEl) favEl.checked = Boolean(entry.favorite);
+        const heading = document.getElementById('yp-editor-heading');
+        if (heading) heading.textContent = `Edit Card: ${entry.name}`;
+        const submitBtn = document.getElementById('yp-submit-btn');
+        if (submitBtn) submitBtn.innerHTML = '<i class="fas fa-save"></i> <span>Update Card</span>';
+        const cancelBtn = document.getElementById('yp-cancel-edit-btn');
+        if (cancelBtn) cancelBtn.classList.remove('hidden');
+    };
+
+    window.deleteYellowPageCard = function (entryId) {
+        const entry = getYellowPages().find(e => e.id === entryId);
+        if (!entry) return;
+        if (confirm(`Remove "${entry.name}" from My Yellow Pages?`)) {
+            const db = getYellowPages().filter(e => e.id !== entryId);
+            saveYellowPages(db);
+            const editIdEl = document.getElementById('yp-edit-id');
+            if (editIdEl && editIdEl.value === String(entryId)) resetYellowPageForm();
+            showPortalToast(`Removed "${entry.name}" from My Yellow Pages.`, 'info');
+        }
+    };
+
+    window.toggleYellowPageFavorite = function (entryId) {
+        const db = getYellowPages().slice();
+        const idx = db.findIndex(e => e.id === entryId);
+        if (idx === -1) return;
+        db[idx] = { ...db[idx], favorite: !db[idx].favorite, updatedAt: new Date().toISOString() };
+        saveYellowPages(db);
+    };
+
+    window.setYellowPageTypeFilter = function (type) {
+        activeYpTypeFilter = type || 'all';
+        renderYellowPages();
+    };
+
+    window.setYellowPageCategoryFilter = function (cat) {
+        activeYpCategoryFilter = cat || 'all';
+        renderYellowPages();
+    };
+
+    window.copyYellowPageField = function (entryId, field) {
+        const entry = getYellowPages().find(e => e.id === entryId);
+        const val = entry && entry[field];
+        if (!val) return;
+        navigator.clipboard.writeText(String(val)).then(() => {
+            showPortalToast(`Copied ${field} for "${entry.name}" to clipboard.`);
+        }).catch(() => prompt(`Copy ${field}:`, String(val)));
+    };
+
+    window.copyYellowPageCard = function (entryId) {
+        const entry = getYellowPages().find(e => e.id === entryId);
+        if (!entry) return;
+        const lines = [
+            entry.name,
+            [entry.role, entry.company].filter(Boolean).join(' - '),
+            entry.category ? `Category: ${entry.category}` : '',
+            entry.phone ? `Phone: ${entry.phone}` : '',
+            entry.email ? `Email: ${entry.email}` : '',
+            entry.website ? `Web: ${entry.website}` : '',
+            entry.address ? `Address: ${entry.address}` : '',
+            entry.hours ? `Hours: ${entry.hours}` : '',
+            entry.notes ? `Notes: ${entry.notes}` : '',
+        ].filter(Boolean).join('\n');
+        navigator.clipboard.writeText(lines).then(() => {
+            showPortalToast(`Copied "${entry.name}" card to clipboard.`);
+        }).catch(() => prompt('Copy contact card:', lines));
+    };
+
+    function buildVCardString(entries) {
+        return entries.map(e => {
+            const esc = s => String(s || '').replace(/\r?\n/g, '\\n').replace(/;/g, '\\;').replace(/,/g, '\\,');
+            const lines = [
+                'BEGIN:VCARD',
+                'VERSION:3.0',
+                `FN:${esc(e.name)}`,
+            ];
+            if (e.company) lines.push(`ORG:${esc(e.company)}`);
+            if (e.role) lines.push(`TITLE:${esc(e.role)}`);
+            if (e.phone) lines.push(`TEL;TYPE=CELL:${String(e.phone).trim()}`);
+            if (e.email) lines.push(`EMAIL;TYPE=INTERNET:${String(e.email).trim()}`);
+            if (e.website) lines.push(`URL:${normalizeYpUrl(e.website)}`);
+            if (e.address) lines.push(`ADR;TYPE=WORK:;;${esc(e.address)};;;;`);
+            if (e.category) lines.push(`CATEGORIES:${esc(e.category)}`);
+            if (e.notes) lines.push(`NOTE:${esc(e.notes)}`);
+            lines.push('END:VCARD');
+            return lines.join('\r\n');
+        }).join('\r\n');
+    }
+
+    window.exportSingleYellowPageVCF = function (entryId) {
+        const entry = getYellowPages().find(e => e.id === entryId);
+        if (!entry) return;
+        const vcf = buildVCardString([entry]);
+        const blob = new Blob([vcf], { type: 'text/vcard;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${String(entry.name || 'contact').replace(/[^a-z0-9_-]+/gi, '_').toLowerCase()}.vcf`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
+
+    window.exportYellowPagesVCF = function () {
+        const db = getYellowPages();
+        if (db.length === 0) {
+            showPortalToast('Your Yellow Pages directory is empty.', 'warn');
+            return;
+        }
+        const vcf = buildVCardString(db);
+        const blob = new Blob([vcf], { type: 'text/vcard;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `my_yellow_pages_${new Date().toISOString().slice(0, 10)}.vcf`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showPortalToast(`Exported ${db.length} contact${db.length === 1 ? '' : 's'} to vCard (.vcf)!`);
+    };
+
+    window.exportYellowPagesJSON = function () {
+        const db = getYellowPages();
+        if (db.length === 0) {
+            showPortalToast('Your Yellow Pages directory is empty.', 'warn');
+            return;
+        }
+        const payload = {
+            _format: 'portal_yellow_pages_v1',
+            total_cards: db.length,
+            exported_at: new Date().toISOString(),
+            cards: db,
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `my_yellow_pages_${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showPortalToast(`Exported ${db.length} Yellow Pages card${db.length === 1 ? '' : 's'} to JSON.`);
+    };
+
+    window.triggerImportYellowPages = function () {
+        const input = document.getElementById('yp-import-file');
+        if (input) {
+            input.value = '';
+            input.click();
+        }
+    };
+
+    window.handleImportYellowPagesFile = async function (event) {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        try {
+            const payload = JSON.parse(await file.text());
+            const incoming = Array.isArray(payload) ? payload : (Array.isArray(payload.cards) ? payload.cards : []);
+            if (!incoming.length) {
+                showPortalToast('No Yellow Pages cards found in JSON file.', 'warn');
+                return;
+            }
+            const existing = getYellowPages().slice();
+            const seen = new Set(existing.map(e => `${String(e.name || '').toLowerCase()}|${String(e.phone || '').toLowerCase()}|${String(e.email || '').toLowerCase()}`));
+            let added = 0;
+            incoming.forEach((c, idx) => {
+                if (!c || !c.name) return;
+                const key = `${String(c.name || '').toLowerCase()}|${String(c.phone || '').toLowerCase()}|${String(c.email || '').toLowerCase()}`;
+                if (seen.has(key)) return;
+                seen.add(key);
+                existing.push({
+                    id: Number(c.id) || (Date.now() + idx + 10),
+                    type: c.type === 'person' ? 'person' : 'service',
+                    name: String(c.name || '').trim(),
+                    role: String(c.role || '').trim(),
+                    company: String(c.company || '').trim(),
+                    category: String(c.category || 'Other').trim(),
+                    phone: String(c.phone || '').trim(),
+                    email: String(c.email || '').trim(),
+                    website: String(c.website || '').trim(),
+                    address: String(c.address || '').trim(),
+                    hours: String(c.hours || '').trim(),
+                    tags: String(c.tags || '').trim(),
+                    accent: YP_ACCENTS.includes(c.accent) ? c.accent : 'amber',
+                    notes: String(c.notes || '').trim(),
+                    favorite: Boolean(c.favorite),
+                    createdAt: c.createdAt || new Date().toISOString(),
+                    updatedAt: c.updatedAt || new Date().toISOString(),
+                });
+                added++;
+            });
+            saveYellowPages(existing);
+            showPortalToast(`Imported ${added} new Yellow Pages card${added === 1 ? '' : 's'}!`);
+        } catch (err) {
+            showPortalToast(`Failed to import JSON: ${err.message || err}`, 'error');
+        }
+    };
+
     function renderAll() {
         renderDashboardRemember();
         renderDashboardFavorites();
@@ -5426,6 +6094,7 @@ ${manifest}`;
         renderTasks();
         initScratchpad();
         renderScratchesDb();
+        initYellowPages();
         initGeminiSettings();
         initAuthGatewaySettings();
         initGithubPublishSettings();
@@ -7488,6 +8157,9 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
         const liveMessages = typeof getStoredMessages === 'function'
             ? getStoredMessages()
             : (baseSite.portal_messages || []);
+        const liveYellowPages = typeof getYellowPages === 'function'
+            ? getYellowPages()
+            : (baseSite.portal_yellow_pages || []);
 
         const liveVault = { ...(baseSite.portal_vault || {}) };
         if (passcode && unlockedVaultSecrets && Object.keys(unlockedVaultSecrets).length > 0) {
@@ -7513,6 +8185,7 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
                 archive: liveScratchesArchive,
             },
             portal_messages: liveMessages,
+            portal_yellow_pages: liveYellowPages,
             portal_vault: liveVault,
             portal_passwords: getEncryptedVaultBlobs ? getEncryptedVaultBlobs() : (baseSite.portal_passwords || []),
             portal_projects_bundle: masterBundle,
