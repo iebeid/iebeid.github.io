@@ -34,6 +34,7 @@
     const SESSION_EXP_KEY = 'portal_2fa_session_exp_v1';
     const PINNED_STORAGE_KEY = 'portal_pinned_bookmarks';
     const SCRATCHPAD_KEY = 'portal_scratchpad_content';
+    const BULLETIN_NOTES_KEY = 'portal_bulletin_notes_v1';
     const SCRATCHES_DB_KEY = 'portal_scratches_database';
     const TASKS_KEY = 'portal_tasks_list';
     const MESSAGES_KEY = 'portal_messages_list';
@@ -4408,19 +4409,280 @@ ${manifest}`;
         if (fullStats) fullStats.textContent = `${words} words \u2022 ${chars} chars`;
     }
 
+    const BULLETIN_COLORS = ['yellow', 'mint', 'sky', 'rose', 'lavender'];
+
+    function parseTextIntoBulletinNotes(text) {
+        const clean = String(text || '').replace(/\r/g, '').trim();
+        if (!clean) return [];
+
+        let chunks = clean.split(/\n{2,}---+\n{2,}/).map(s => s.trim()).filter(Boolean);
+        if (chunks.length <= 1) {
+            const headingSplit = clean.split(/\n(?=#{1,2}\s+)/).map(s => s.trim()).filter(Boolean);
+            if (headingSplit.length > 1) chunks = headingSplit;
+        }
+
+        const nowBase = Date.now();
+        return chunks.map((chunk, idx) => {
+            const lines = chunk.split('\n');
+            let title = '';
+            let body = chunk;
+            if (lines.length > 0 && /^#{1,3}\s+/.test(lines[0])) {
+                title = lines[0].replace(/^#{1,3}\s+/, '').trim().slice(0, 60);
+                body = lines.slice(1).join('\n').trim();
+            } else if (lines.length > 1 && lines[0].length <= 55) {
+                title = lines[0].replace(/^[-*]\s+/, '').trim();
+                body = lines.slice(1).join('\n').trim();
+            } else {
+                title = `Note ${idx + 1}`;
+            }
+            return {
+                id: nowBase + idx,
+                title,
+                body,
+                color: BULLETIN_COLORS[idx % BULLETIN_COLORS.length],
+                pinned: false,
+                updatedAt: new Date().toISOString(),
+            };
+        });
+    }
+
+    function serializeBulletinNotesToText(notes) {
+        if (!Array.isArray(notes) || notes.length === 0) return '';
+        return notes.map(n => {
+            const t = String(n.title || '').trim();
+            const b = String(n.body || '').trim();
+            if (t && b) return `## ${t}\n${b}`;
+            if (t) return `## ${t}`;
+            return b;
+        }).filter(Boolean).join('\n\n---\n\n');
+    }
+
+    function syncActiveScratchStorageAndMirror(val) {
+        const strVal = String(val || '');
+        localStorage.setItem(SCRATCHPAD_KEY, strVal);
+        if (window.__SITE_DATABASE && window.__SITE_DATABASE.portal_scratches) {
+            window.__SITE_DATABASE.portal_scratches.active_buffer = strVal;
+        }
+        if (window.__PORTAL_DATABASE && window.__PORTAL_DATABASE.portal_scratches) {
+            window.__PORTAL_DATABASE.portal_scratches.active_buffer = strVal;
+        }
+        const dashScratch = document.getElementById('dashboard-scratchpad');
+        const fullScratch = document.getElementById('full-scratchpad');
+        if (dashScratch && dashScratch.value !== strVal) dashScratch.value = strVal;
+        if (fullScratch && document.activeElement !== fullScratch && fullScratch.value !== strVal) {
+            fullScratch.value = strVal;
+        }
+        updateScratchCounters(strVal);
+    }
+
+    function getBulletinNotes() {
+        const raw = localStorage.getItem(BULLETIN_NOTES_KEY);
+        if (raw !== null) {
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) return parsed;
+            } catch (e) { }
+        }
+        const storedText = localStorage.getItem(SCRATCHPAD_KEY);
+        const initialText = storedText !== null
+            ? storedText
+            : ((window.__SITE_DATABASE && window.__SITE_DATABASE.portal_scratches && window.__SITE_DATABASE.portal_scratches.active_buffer) || '');
+        const migrated = parseTextIntoBulletinNotes(initialText);
+        localStorage.setItem(BULLETIN_NOTES_KEY, JSON.stringify(migrated));
+        return migrated;
+    }
+
+    function saveBulletinNotes(notes, skipRender = false) {
+        const cleanNotes = Array.isArray(notes) ? notes : [];
+        localStorage.setItem(BULLETIN_NOTES_KEY, JSON.stringify(cleanNotes));
+        const serialized = serializeBulletinNotesToText(cleanNotes);
+        syncActiveScratchStorageAndMirror(serialized);
+
+        const dashStatus = document.getElementById('scratch-save-status');
+        const fullStatus = document.getElementById('full-scratch-status');
+        if (dashStatus) dashStatus.innerHTML = '<i class="fas fa-check text-[9px]"></i> Saved just now';
+        if (fullStatus) fullStatus.textContent = 'Live Synced';
+        clearTimeout(initScratchpad.statusTimer);
+        initScratchpad.statusTimer = setTimeout(() => {
+            if (dashStatus) dashStatus.innerHTML = '<i class="fas fa-sync-alt text-[9px]"></i> Live Synced';
+        }, 1600);
+
+        if (!skipRender) {
+            renderBulletinBoard();
+        } else {
+            const countPill = document.getElementById('bulletin-note-count');
+            if (countPill) countPill.textContent = `${cleanNotes.length} Note${cleanNotes.length === 1 ? '' : 's'}`;
+        }
+    }
+
+    function renderBulletinBoard() {
+        const grid = document.getElementById('bulletin-notes-grid');
+        if (!grid) return;
+        const notes = getBulletinNotes().slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+        const countPill = document.getElementById('bulletin-note-count');
+        if (countPill) countPill.textContent = `${notes.length} Note${notes.length === 1 ? '' : 's'}`;
+
+        if (notes.length === 0) {
+            grid.innerHTML = `
+                <div class="col-span-full py-10 px-4 text-center rounded-xl border border-dashed border-slate-700/70 bg-slate-900/40 space-y-2.5">
+                    <div class="w-10 h-10 rounded-full bg-amber-500/15 text-amber-400 mx-auto flex items-center justify-center text-base">
+                        <i class="fas fa-thumbtack"></i>
+                    </div>
+                    <p class="text-xs font-semibold text-slate-300">Your Post-it Bulletin Board is clear</p>
+                    <p class="text-[11px] text-slate-400">Click <strong>New Note</strong> or any colored pin above to stick a fresh note onto the board.</p>
+                </div>
+            `;
+            return;
+        }
+
+        const dotClasses = {
+            yellow: 'bg-yellow-400 border-yellow-700',
+            mint: 'bg-emerald-400 border-emerald-700',
+            sky: 'bg-sky-400 border-sky-700',
+            rose: 'bg-rose-400 border-rose-700',
+            lavender: 'bg-purple-400 border-purple-700',
+        };
+
+        grid.innerHTML = notes.map(note => {
+            const color = BULLETIN_COLORS.includes(note.color) ? note.color : 'yellow';
+            const updatedLabel = note.updatedAt
+                ? new Date(note.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+                : 'Today';
+            const colorDots = BULLETIN_COLORS.map(c => `
+                <button type="button" onclick="setBulletinNoteColor(${note.id}, '${c}')"
+                    class="w-3 h-3 rounded-full border ${dotClasses[c]} ${c === color ? 'ring-2 ring-slate-900/70 scale-110' : 'opacity-60 hover:opacity-100'} transition"
+                    title="Switch to ${c} paper"></button>
+            `).join('');
+
+            return `
+                <div class="bulletin-sticky-note sticky-${color}" data-note-id="${note.id}">
+                    <span class="bulletin-pin" aria-hidden="true"></span>
+                    <div>
+                        <div class="flex items-center justify-between gap-1.5 mb-1.5">
+                            <input type="text" value="${escapeHtml(note.title || '')}"
+                                oninput="updateBulletinNoteField(${note.id}, 'title', this.value)"
+                                placeholder="Note title..."
+                                class="flex-1 min-w-0 text-xs font-extrabold px-1.5 py-0.5 rounded outline-none" />
+                            <div class="flex items-center gap-1 flex-shrink-0">
+                                <button type="button" onclick="toggleBulletinNotePin(${note.id})"
+                                    class="w-5 h-5 rounded flex items-center justify-center transition ${note.pinned ? 'bg-slate-900/20 opacity-100' : 'opacity-50 hover:opacity-100'}"
+                                    title="${note.pinned ? 'Unpin note' : 'Pin to top'}">
+                                    <i class="fas fa-thumbtack text-[10px]"></i>
+                                </button>
+                                <button type="button" onclick="saveSingleBulletinNoteToDb(${note.id})"
+                                    class="w-5 h-5 rounded flex items-center justify-center opacity-55 hover:opacity-100 transition"
+                                    title="Save this Post-it to Scratches DB">
+                                    <i class="fas fa-database text-[10px]"></i>
+                                </button>
+                                <button type="button" onclick="deleteBulletinNote(${note.id})"
+                                    class="w-5 h-5 rounded flex items-center justify-center opacity-55 hover:opacity-100 hover:text-rose-700 transition"
+                                    title="Remove note">
+                                    <i class="fas fa-times text-[11px]"></i>
+                                </button>
+                            </div>
+                        </div>
+                        <textarea rows="5"
+                            oninput="updateBulletinNoteField(${note.id}, 'body', this.value)"
+                            placeholder="Write quick thoughts, tasks, or reminders..."
+                            class="w-full text-xs leading-relaxed px-1.5 py-1 rounded outline-none resize-y font-sans">${escapeHtml(note.body || '')}</textarea>
+                    </div>
+                    <div class="mt-2 pt-1.5 border-t border-black/10 flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1">${colorDots}</div>
+                        <span class="text-[10px] font-mono opacity-65">${escapeHtml(updatedLabel)}</span>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+    window.renderBulletinBoard = renderBulletinBoard;
+
+    window.addBulletinNote = function (color = 'yellow') {
+        const chosen = BULLETIN_COLORS.includes(color) ? color : 'yellow';
+        const notes = getBulletinNotes().slice();
+        const newNote = {
+            id: Date.now() + Math.floor(Math.random() * 100),
+            title: '',
+            body: '',
+            color: chosen,
+            pinned: false,
+            updatedAt: new Date().toISOString(),
+        };
+        notes.unshift(newNote);
+        saveBulletinNotes(notes, false);
+        const card = document.querySelector(`.bulletin-sticky-note[data-note-id="${newNote.id}"] textarea`);
+        if (card) card.focus();
+    };
+
+    window.updateBulletinNoteField = function (noteId, field, value) {
+        if (field !== 'title' && field !== 'body') return;
+        const notes = getBulletinNotes().slice();
+        const idx = notes.findIndex(n => n.id === noteId);
+        if (idx === -1) return;
+        notes[idx] = { ...notes[idx], [field]: String(value || ''), updatedAt: new Date().toISOString() };
+        saveBulletinNotes(notes, true);
+    };
+
+    window.setBulletinNoteColor = function (noteId, color) {
+        if (!BULLETIN_COLORS.includes(color)) return;
+        const notes = getBulletinNotes().slice();
+        const idx = notes.findIndex(n => n.id === noteId);
+        if (idx === -1) return;
+        notes[idx] = { ...notes[idx], color, updatedAt: new Date().toISOString() };
+        saveBulletinNotes(notes, false);
+    };
+
+    window.toggleBulletinNotePin = function (noteId) {
+        const notes = getBulletinNotes().slice();
+        const idx = notes.findIndex(n => n.id === noteId);
+        if (idx === -1) return;
+        notes[idx] = { ...notes[idx], pinned: !notes[idx].pinned, updatedAt: new Date().toISOString() };
+        saveBulletinNotes(notes, false);
+    };
+
+    window.deleteBulletinNote = function (noteId) {
+        const notes = getBulletinNotes().filter(n => n.id !== noteId);
+        saveBulletinNotes(notes, false);
+    };
+
+    window.saveSingleBulletinNoteToDb = function (noteId) {
+        const note = getBulletinNotes().find(n => n.id === noteId);
+        if (!note) return;
+        const content = [note.title ? `# ${note.title}` : '', note.body || ''].filter(Boolean).join('\n').trim();
+        if (!content) {
+            showPortalToast('Write something on this Post-it before saving to DB.', 'warn');
+            return;
+        }
+        const title = (note.title || '').trim() || `Post-it: ${content.split('\n')[0].slice(0, 36)}`;
+        const words = content.split(/\s+/).length;
+        const db = getScratchesDb().slice();
+        db.unshift({
+            id: Date.now(),
+            title,
+            content,
+            timestamp: new Date().toISOString(),
+            dateStr: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+            wordCount: words,
+            charCount: content.length,
+        });
+        saveScratchesDb(db);
+        showPortalToast(`Saved Post-it "${title}" to Scratches DB!`);
+    };
+
     function initScratchpad() {
         const dashScratch = document.getElementById('dashboard-scratchpad');
         const fullScratch = document.getElementById('full-scratchpad');
         const sqliteBuffer = (window.__SITE_DATABASE && window.__SITE_DATABASE.portal_scratches && window.__SITE_DATABASE.portal_scratches.active_buffer) || '';
         let saved = localStorage.getItem(SCRATCHPAD_KEY);
+        // Respect explicit empty string "" when user cleared the board; only seed from SQLite when key is null
         if (saved === null) {
             saved = sqliteBuffer;
-            if (saved) localStorage.setItem(SCRATCHPAD_KEY, saved);
+            localStorage.setItem(SCRATCHPAD_KEY, saved);
         }
 
         if (dashScratch && document.activeElement !== dashScratch) dashScratch.value = saved;
         if (fullScratch && document.activeElement !== fullScratch) fullScratch.value = saved;
         updateScratchCounters(saved);
+        renderBulletinBoard();
 
         if (initScratchpad.initialized) return;
         initScratchpad.initialized = true;
@@ -4429,23 +4691,21 @@ ${manifest}`;
         if (fullScratch) fullScratch.setAttribute('autocomplete', 'off');
 
         function syncAndSave(val, source) {
-            localStorage.setItem(SCRATCHPAD_KEY, val);
-            if (source !== 'dash' && dashScratch && dashScratch.value !== val) {
-                dashScratch.value = val;
+            syncActiveScratchStorageAndMirror(val);
+            if (source === 'full') {
+                const rebuilt = parseTextIntoBulletinNotes(val);
+                localStorage.setItem(BULLETIN_NOTES_KEY, JSON.stringify(rebuilt));
+                renderBulletinBoard();
             }
-            if (source !== 'full' && fullScratch && fullScratch.value !== val) {
-                fullScratch.value = val;
-            }
-            updateScratchCounters(val);
 
             const dashStatus = document.getElementById('scratch-save-status');
             const fullStatus = document.getElementById('full-scratch-status');
-            if (dashStatus) dashStatus.textContent = 'Saved just now';
+            if (dashStatus) dashStatus.innerHTML = '<i class="fas fa-check text-[9px]"></i> Saved just now';
             if (fullStatus) fullStatus.textContent = 'Live Synced';
 
             clearTimeout(initScratchpad.statusTimer);
             initScratchpad.statusTimer = setTimeout(() => {
-                if (dashStatus) dashStatus.textContent = 'Auto-saved';
+                if (dashStatus) dashStatus.innerHTML = '<i class="fas fa-sync-alt text-[9px]"></i> Live Synced';
                 if (fullStatus) fullStatus.textContent = 'Live Synced';
             }, 1800);
         }
@@ -4476,10 +4736,10 @@ ${manifest}`;
 
     function getScratchesDb() {
         const stored = localStorage.getItem(SCRATCHES_DB_KEY);
-        if (stored) {
+        if (stored !== null) {
             try {
                 const parsed = JSON.parse(stored);
-                if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+                if (Array.isArray(parsed)) return parsed;
             } catch (e) { }
         }
         const sqliteArchive = (window.__SITE_DATABASE && window.__SITE_DATABASE.portal_scratches && Array.isArray(window.__SITE_DATABASE.portal_scratches.archive))
@@ -4539,13 +4799,11 @@ ${manifest}`;
         const entry = db.find(e => e.id === entryId);
         if (!entry) return;
 
-        if (confirm(`Load "${entry.title}" into active working buffer? (This will update both Dashboard and Scratchpad tabs)`)) {
-            localStorage.setItem(SCRATCHPAD_KEY, entry.content);
-            const dashScratch = document.getElementById('dashboard-scratchpad');
-            const fullScratch = document.getElementById('full-scratchpad');
-            if (dashScratch) dashScratch.value = entry.content;
-            if (fullScratch) fullScratch.value = entry.content;
-            updateScratchCounters(entry.content);
+        if (confirm(`Load "${entry.title}" into active working buffer? (This will update both Bulletin Board and Scratchpad tabs)`)) {
+            syncActiveScratchStorageAndMirror(entry.content);
+            const rebuilt = parseTextIntoBulletinNotes(entry.content);
+            localStorage.setItem(BULLETIN_NOTES_KEY, JSON.stringify(rebuilt));
+            renderBulletinBoard();
             alert('Snapshot loaded into active working buffer.');
         }
     };
@@ -4667,13 +4925,16 @@ ${manifest}`;
     };
 
     window.clearScratchpad = function () {
-        if (confirm('Are you sure you want to clear your active scratchpad buffer? (Your persistent database snapshots will remain safe)')) {
-            localStorage.removeItem(SCRATCHPAD_KEY);
+        if (confirm('Are you sure you want to clear your Post-it Bulletin Board and active scratchpad buffer? (Your saved database snapshots will remain safe)')) {
+            localStorage.setItem(BULLETIN_NOTES_KEY, '[]');
+            syncActiveScratchStorageAndMirror('');
             const dashScratch = document.getElementById('dashboard-scratchpad');
             const fullScratch = document.getElementById('full-scratchpad');
             if (dashScratch) dashScratch.value = '';
             if (fullScratch) fullScratch.value = '';
-            updateScratchCounters('');
+            renderBulletinBoard();
+            const dashStatus = document.getElementById('scratch-save-status');
+            if (dashStatus) dashStatus.innerHTML = '<i class="fas fa-check text-[9px]"></i> Cleared &amp; saved';
         }
     };
 
@@ -4930,7 +5191,10 @@ ${manifest}`;
             if (payload.usage_stats || payload.usage) saveUsageStats(payload.usage_stats || payload.usage);
             if (Array.isArray(payload.tasks)) localStorage.setItem(TASKS_KEY, JSON.stringify(payload.tasks));
             if (Array.isArray(payload.scratches)) localStorage.setItem(SCRATCHES_DB_KEY, JSON.stringify(payload.scratches));
-            if (typeof payload.active_scratch === 'string' && payload.active_scratch) localStorage.setItem(SCRATCHPAD_KEY, payload.active_scratch);
+            if (typeof payload.active_scratch === 'string') {
+                localStorage.setItem(SCRATCHPAD_KEY, payload.active_scratch);
+                localStorage.setItem(BULLETIN_NOTES_KEY, JSON.stringify(parseTextIntoBulletinNotes(payload.active_scratch)));
+            }
 
             // 2. If running via local portal_server.py, also persist permanently into content.db
             let dbNote = 'browser localStorage restored';
@@ -4956,7 +5220,7 @@ ${manifest}`;
         if (confirm('Warning: This will clear your custom passcode, GitHub PAT, encrypted password vault, custom bookmarks, pinned favorites, tasks, scratches database, secret messages, and logout. Reset now?')) {
             const explicitKeys = [
                 PASSCODE_STORAGE_KEY, PASSCODE_VERIFIER_KEY, PORTAL_LOCAL_REENC_PROJ_KEY,
-                PINNED_STORAGE_KEY, REMEMBER_STORAGE_KEY, SCRATCHPAD_KEY, SCRATCHES_DB_KEY,
+                PINNED_STORAGE_KEY, REMEMBER_STORAGE_KEY, SCRATCHPAD_KEY, BULLETIN_NOTES_KEY, SCRATCHES_DB_KEY,
                 TASKS_KEY, MESSAGES_KEY, CUSTOM_BM_KEY, DELETED_BM_KEY, USAGE_STATS_KEY,
                 HANDSHAKE_CONFIG_KEY, 'gemini_api_key', 'portal_ai_tags_cache'
             ];
