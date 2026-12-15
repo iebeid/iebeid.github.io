@@ -2886,7 +2886,7 @@
                         out.push({
                             kind: 'message',
                             badge: 'Secret Dispatch',
-                            badgeCls: 'bg-rose-500/15 text-rose-700 border-rose-500/30',
+                            badgeCls: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
                             icon: 'fa-user-secret',
                             title: m.subject || 'Dispatch',
                             subtitle: m.sender || m.from || '',
