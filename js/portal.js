@@ -2238,34 +2238,31 @@
     // -------------------------------------------------------------------------
     // 7. FAVORITES (TOP 20 MOST CLICKED) & SIMILARITY / RELEVANCE RANKING ENGINE
     // -------------------------------------------------------------------------
+    function compareBookmarksByFavoritesRank(a, b, stats, pinnedSet) {
+        const countA = (stats[String(a.id)] && stats[String(a.id)].count) || 0;
+        const countB = (stats[String(b.id)] && stats[String(b.id)].count) || 0;
+        if (countB !== countA) return countB - countA;
+
+        const timeA = (stats[String(a.id)] && stats[String(a.id)].lastUsed) || 0;
+        const timeB = (stats[String(b.id)] && stats[String(b.id)].lastUsed) || 0;
+        if (timeB !== timeA) return timeB - timeA;
+
+        const pinA = pinnedSet.has(a.id) ? 1 : 0;
+        const pinB = pinnedSet.has(b.id) ? 1 : 0;
+        if (pinB !== pinA) return pinB - pinA;
+
+        return String(a.id).localeCompare(String(b.id), undefined, { numeric: true });
+    }
+
     function renderDashboardFavorites() {
         const grid = document.getElementById('dashboard-favorites-grid');
         if (!grid) return;
 
         const allBms = getAllBookmarks();
-        const pinnedIds = getPinnedIds();
+        const pinnedSet = new Set(getPinnedIds());
         const stats = getUsageStats();
 
-        // Sort all bookmarks:
-        // 1. By click count descending
-        // 2. By lastUsed descending
-        // 3. By pinned status
-        // 4. By id
-        const sorted = [...allBms].sort((a, b) => {
-            const countA = (stats[String(a.id)] && stats[String(a.id)].count) || 0;
-            const countB = (stats[String(b.id)] && stats[String(b.id)].count) || 0;
-            if (countB !== countA) return countB - countA;
-
-            const timeA = (stats[String(a.id)] && stats[String(a.id)].lastUsed) || 0;
-            const timeB = (stats[String(b.id)] && stats[String(b.id)].lastUsed) || 0;
-            if (timeB !== timeA) return timeB - timeA;
-
-            const pinA = pinnedIds.includes(a.id) ? 1 : 0;
-            const pinB = pinnedIds.includes(b.id) ? 1 : 0;
-            if (pinB !== pinA) return pinB - pinA;
-
-            return a.id - b.id;
-        });
+        const sorted = [...allBms].sort((a, b) => compareBookmarksByFavoritesRank(a, b, stats, pinnedSet));
 
         const top20 = sorted.slice(0, 20);
 
@@ -2317,12 +2314,461 @@
                 </div>
             `;
         }).join('');
+        if (typeof renderDashboardTopicCards === 'function') {
+            renderDashboardTopicCards();
+        }
     }
     window.renderDashboardFavorites = renderDashboardFavorites;
 
     function renderDashboardDailyDrivers() {
         renderDashboardFavorites();
     }
+
+    // -------------------------------------------------------------------------
+    // 7B. AI BOOKMARK TOPICS (5-6 AI TOPICS, TOP 5 LINKS PER TOPIC BY CLICKS)
+    // -------------------------------------------------------------------------
+    const AI_BOOKMARK_TOPICS_CACHE_KEY = 'portal_ai_bookmark_topics_v1';
+    let _aiTopicsClassifying = false;
+    let _aiTopicsAutoTriggered = false;
+    const _expandedAiTopicIds = new Set();
+
+    const AI_TOPIC_ACCENTS = {
+        sky:     { border: 'border-sky-500/35',     iconBg: 'bg-sky-500/15 text-sky-400',         badge: 'bg-sky-500/15 text-sky-300 border-sky-500/30',         hover: 'hover:border-sky-500/50' },
+        emerald: { border: 'border-emerald-500/35', iconBg: 'bg-emerald-500/15 text-emerald-400', badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30', hover: 'hover:border-emerald-500/50' },
+        amber:   { border: 'border-amber-500/35',   iconBg: 'bg-amber-500/15 text-amber-400',     badge: 'bg-amber-500/15 text-amber-300 border-amber-500/30',     hover: 'hover:border-amber-500/50' },
+        violet:  { border: 'border-violet-500/35',  iconBg: 'bg-violet-500/15 text-violet-400',   badge: 'bg-violet-500/15 text-violet-300 border-violet-500/30',   hover: 'hover:border-violet-500/50' },
+        rose:    { border: 'border-rose-500/35',    iconBg: 'bg-rose-500/15 text-rose-400',       badge: 'bg-rose-500/15 text-rose-300 border-rose-500/30',       hover: 'hover:border-rose-500/50' },
+        teal:    { border: 'border-teal-500/35',    iconBg: 'bg-teal-500/15 text-teal-400',       badge: 'bg-teal-500/15 text-teal-300 border-teal-500/30',       hover: 'hover:border-teal-500/50' },
+        cyan:    { border: 'border-cyan-500/35',    iconBg: 'bg-cyan-500/15 text-cyan-400',       badge: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',       hover: 'hover:border-cyan-500/50' },
+        indigo:  { border: 'border-indigo-500/35',  iconBg: 'bg-indigo-500/15 text-indigo-400',   badge: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',   hover: 'hover:border-indigo-500/50' },
+    };
+
+    const HEURISTIC_TOPIC_DEFS = [
+        {
+            id: 'ai-research',
+            name: 'AI, Research & Academia',
+            icon: 'fa-flask',
+            accent: 'sky',
+            description: 'AI labs, academic portals, grants, publications, and university workflows.',
+            rx: /\b(arxiv|pubmed|biorxiv|scholar|orcid|openalex|nsf|nih|twu|utexas|ualr|university|canvas|blackboard|research|paper|journal|bioinformatics|protein|pdb|uniprot|huggingface|openai|anthropic|gemini|claude|llm|kaggle|neurips|icml|ieee|acm|nature|science|springer|elsevier|overleaf|zotero|mendeley)\b/i,
+        },
+        {
+            id: 'communication',
+            name: 'Communication & Productivity',
+            icon: 'fa-comments',
+            accent: 'cyan',
+            description: 'Email, messaging, calendars, cloud drives, and daily collaboration tools.',
+            rx: /\b(gmail|mail|outlook|yahoo|proton|slack|discord|teams|zoom|meet|webex|whatsapp|telegram|calendar|drive\.google|docs\.google|sheets|notion|trello|asana|todoist|dropbox|onedrive|icloud|linkedin|twitter|x\.com|reddit|facebook|instagram|messaging)\b/i,
+        },
+        {
+            id: 'financial',
+            name: 'Financial & Accounts',
+            icon: 'fa-landmark',
+            accent: 'emerald',
+            description: 'Banking, credit cards, taxes, payroll, investments, and billing portals.',
+            rx: /\b(bank|chase|citi|amex|americanexpress|wellsfargo|bofa|bankofamerica|capitalone|discover|paypal|venmo|zelle|stripe|fidelity|vanguard|schwab|robinhood|coinbase|irs|tax|turbotax|mint|credit|loan|mortgage|payroll|trs|retirement|401k|insurance|billing|finance|invest|accounts)\b/i,
+        },
+        {
+            id: 'health-life',
+            name: 'Health, Family & Life',
+            icon: 'fa-heart-pulse',
+            accent: 'rose',
+            description: 'Healthcare portals, wellness, travel, government services, and personal life.',
+            rx: /\b(health|medical|clinic|hospital|mychart|doctor|dental|vision|pharmacy|cvs|walgreens|fitness|gym|nutrition|travel|airline|flight|hotel|airbnb|expedia|booking|dmv|passport|usps|fedex|ups|govt|gov|islamic|quran|masjid|charity|donate|family|home|real\s*estate|zillow)\b/i,
+        },
+        {
+            id: 'dev-tools',
+            name: 'Dev, Cloud & Tools',
+            icon: 'fa-code',
+            accent: 'violet',
+            description: 'Code hosting, cloud consoles, databases, APIs, Linux, and developer utilities.',
+            rx: /\b(github|gitlab|bitbucket|stackoverflow|npmjs|pypi|docker|kubernetes|aws|azure|console\.cloud|gcp|cloudflare|vercel|netlify|heroku|supabase|firebase|postgres|mysql|sqlite|python|pytorch|vscode|terminal|linux|ssh|api|dev|json|regex|colab|jupyter|tacc)\b/i,
+        },
+        {
+            id: 'media-shopping',
+            name: 'News, Media & Shopping',
+            icon: 'fa-newspaper',
+            accent: 'amber',
+            description: 'News outlets, streaming, podcasts, books, retail, and everyday shopping.',
+            rx: /\b(news|nytimes|bbc|cnn|reuters|aljazeera|npr|youtube|spotify|netflix|prime|hulu|podcast|audible|kindle|goodreads|amazon|walmart|target|bestbuy|costco|ebay|etsy|ikea|shopping|store|food|recipe|restaurant)\b/i,
+        },
+    ];
+
+    function buildHeuristicBookmarkTopics(allBms) {
+        const buckets = HEURISTIC_TOPIC_DEFS.map(def => ({
+            id: def.id,
+            name: def.name,
+            icon: def.icon,
+            accent: def.accent,
+            description: def.description,
+            bookmarkIds: [],
+        }));
+        const byId = Object.fromEntries(buckets.map(b => [b.id, b]));
+
+        (allBms || []).forEach(bm => {
+            const hay = `${bm.name || ''} ${bm.domain || ''} ${bm.url || ''} ${bm.category || ''} ${bm.subfolder || ''} ${bm.ai_tags || ''}`;
+            let placed = false;
+            for (const def of HEURISTIC_TOPIC_DEFS) {
+                if (def.rx.test(hay)) {
+                    byId[def.id].bookmarkIds.push(bm.id);
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) {
+                const cat = String(bm.category || '').toLowerCase();
+                if (cat === 'work') byId['ai-research'].bookmarkIds.push(bm.id);
+                else if (cat === 'tools') byId['dev-tools'].bookmarkIds.push(bm.id);
+                else if (cat === 'dashboard') byId['communication'].bookmarkIds.push(bm.id);
+                else byId['health-life'].bookmarkIds.push(bm.id);
+            }
+        });
+
+        return {
+            source: 'heuristic',
+            updatedAt: new Date().toISOString(),
+            bookmarkCount: (allBms || []).length,
+            topics: buckets.filter(t => t.bookmarkIds.length > 0),
+        };
+    }
+
+    function tokenizeTopicText(str) {
+        return new Set(
+            String(str || '')
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, ' ')
+                .split(/\s+/)
+                .filter(w => w.length >= 3)
+        );
+    }
+
+    function assignBookmarkToBestTopic(bm, topics) {
+        if (!topics || !topics.length) return;
+        const bmTokens = tokenizeTopicText(`${bm.name || ''} ${bm.domain || ''} ${bm.category || ''} ${bm.subfolder || ''} ${bm.ai_tags || ''}`);
+        let bestTopic = topics[0];
+        let bestScore = -1;
+        for (const t of topics) {
+            const tTokens = tokenizeTopicText(`${t.name || ''} ${t.description || ''}`);
+            let overlap = 0;
+            bmTokens.forEach(tok => { if (tTokens.has(tok)) overlap += 1; });
+            if (overlap > bestScore) {
+                bestScore = overlap;
+                bestTopic = t;
+            }
+        }
+        if (bestScore <= 0) {
+            // Fall back to the largest topic bucket so misc links don't distort small focused topics
+            bestTopic = topics.reduce((a, b) => ((b.bookmarkIds.length > a.bookmarkIds.length) ? b : a), topics[0]);
+        }
+        bestTopic.bookmarkIds.push(bm.id);
+    }
+
+    function normalizeAiTopicsResult(rawObj, allBms) {
+        const rawTopics = Array.isArray(rawObj && rawObj.topics) ? rawObj.topics : (Array.isArray(rawObj) ? rawObj : []);
+        const bmMap = new Map(allBms.map(b => [String(b.id), b]));
+        const seenIds = new Set();
+        const accentCycle = Object.keys(AI_TOPIC_ACCENTS);
+
+        let topics = rawTopics
+            .map((t, idx) => {
+                const name = String((t && t.name) || `Topic ${idx + 1}`).trim().slice(0, 48);
+                const rawIcon = String((t && t.icon) || '').trim();
+                const icon = /^fa-[a-z0-9-]+$/i.test(rawIcon) ? rawIcon : 'fa-folder-open';
+                const rawAccent = String((t && t.accent) || '').trim().toLowerCase();
+                const accent = AI_TOPIC_ACCENTS[rawAccent] ? rawAccent : accentCycle[idx % accentCycle.length];
+                const description = String((t && t.description) || '').trim().slice(0, 140);
+                const ids = [];
+                const rawIds = Array.isArray(t && t.bookmarkIds) ? t.bookmarkIds : (Array.isArray(t && t.ids) ? t.ids : []);
+                for (const rawId of rawIds) {
+                    const key = String(rawId);
+                    const bm = bmMap.get(key);
+                    if (bm && !seenIds.has(key)) {
+                        seenIds.add(key);
+                        ids.push(bm.id);
+                    }
+                }
+                return {
+                    id: `ai-topic-${idx + 1}`,
+                    name,
+                    icon,
+                    accent,
+                    description,
+                    bookmarkIds: ids,
+                };
+            })
+            .filter(t => t.name && t.bookmarkIds.length > 0);
+
+        if (!topics.length) {
+            return buildHeuristicBookmarkTopics(allBms);
+        }
+
+        // Clamp to 4–8 topics by folding smallest spillover topics if Gemini returned > 8
+        if (topics.length > 8) {
+            topics.sort((a, b) => b.bookmarkIds.length - a.bookmarkIds.length);
+            const kept = topics.slice(0, 6);
+            const overflow = topics.slice(6);
+            for (const extra of overflow) {
+                for (const id of extra.bookmarkIds) {
+                    const bm = bmMap.get(String(id));
+                    if (bm) assignBookmarkToBestTopic(bm, kept);
+                }
+            }
+            topics = kept;
+        }
+
+        // Assign any bookmark IDs missed by Gemini so 100% of current bookmarks are represented
+        for (const bm of allBms) {
+            if (!seenIds.has(String(bm.id))) {
+                seenIds.add(String(bm.id));
+                assignBookmarkToBestTopic(bm, topics);
+            }
+        }
+
+        return {
+            source: 'gemini',
+            updatedAt: new Date().toISOString(),
+            bookmarkCount: allBms.length,
+            topics: topics.filter(t => t.bookmarkIds.length > 0),
+        };
+    }
+
+    function readCachedAiTopics() {
+        try {
+            const raw = localStorage.getItem(AI_BOOKMARK_TOPICS_CACHE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.topics) && parsed.topics.length) return parsed;
+        } catch (e) { }
+        return null;
+    }
+
+    window.toggleAiTopicExpand = function (topicId) {
+        if (_expandedAiTopicIds.has(topicId)) _expandedAiTopicIds.delete(topicId);
+        else _expandedAiTopicIds.add(topicId);
+        renderDashboardTopicCards();
+    };
+
+    window.classifyBookmarksIntoTopics = async function (force = false) {
+        if (_aiTopicsClassifying) return;
+        const allBms = getAllBookmarks();
+        if (!allBms.length) return;
+
+        const statusEl = document.getElementById('ai-topics-status');
+        const btnEl = document.getElementById('ai-topics-refresh-btn');
+        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+
+        if (!apiKey) {
+            const heuristic = buildHeuristicBookmarkTopics(allBms);
+            try { localStorage.setItem(AI_BOOKMARK_TOPICS_CACHE_KEY, JSON.stringify(heuristic)); } catch (e) { }
+            renderDashboardTopicCards();
+            if (force) {
+                showPortalToast('Add a Gemini API Key in Settings & Security for AI topic discovery. Showing smart local topics.', 'warn');
+            }
+            return;
+        }
+
+        _aiTopicsClassifying = true;
+        _aiTopicsAutoTriggered = true;
+        if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Classifying...</span>';
+        }
+        if (statusEl) statusEl.textContent = 'AI classifying...';
+
+        try {
+            const manifest = allBms.map(bm =>
+                `${bm.id}|${String(bm.name || '').replace(/\|/g, ' ').slice(0, 48)}|${bm.domain || ''}|${bm.category || ''}/${bm.subfolder || ''}|${String(bm.ai_tags || '').replace(/\|/g, ' ').slice(0, 40)}`
+            ).join('\n');
+
+            const prompt = `Classify ALL ${allBms.length} personal bookmarks below into 5 or 6 broad, clear topics (minimum 4, maximum 7 topics — e.g., Health, Financial, Communication, AI & Research, Dev & Tools, Media & Life, adapted to what actually appears in the bookmarks).
+Every bookmark ID MUST appear in exactly one topic.
+
+Return STRICT JSON matching:
+{
+  "topics": [
+    {
+      "name": "Short Topic Title (2-4 words)",
+      "icon": "fa-heart-pulse|fa-landmark|fa-comments|fa-flask|fa-code|fa-newspaper|fa-briefcase|fa-graduation-cap",
+      "accent": "sky|emerald|amber|violet|rose|teal|cyan|indigo",
+      "description": "Concise 8-14 word summary of this topic.",
+      "bookmarkIds": [1, 2, 3]
+    }
+  ]
+}
+
+Bookmarks (id|name|domain|folder|tags):
+${manifest}`;
+
+            const aiResult = await callGeminiJson(
+                apiKey,
+                prompt,
+                'gemini-3.8-flash',
+                (st) => { if (statusEl) statusEl.textContent = st; },
+                { timeoutMs: 35000, maxOutputTokens: 8192 }
+            );
+            const normalized = normalizeAiTopicsResult(aiResult, allBms);
+            try { localStorage.setItem(AI_BOOKMARK_TOPICS_CACHE_KEY, JSON.stringify(normalized)); } catch (e) { }
+            renderDashboardTopicCards();
+            if (force) {
+                showPortalToast(`AI classified ${allBms.length} bookmarks into ${normalized.topics.length} topics.`);
+            }
+        } catch (err) {
+            console.warn('[AI Bookmark Topics]', err);
+            if (!readCachedAiTopics()) {
+                const heuristic = buildHeuristicBookmarkTopics(allBms);
+                try { localStorage.setItem(AI_BOOKMARK_TOPICS_CACHE_KEY, JSON.stringify(heuristic)); } catch (e) { }
+                renderDashboardTopicCards();
+            }
+            if (statusEl) statusEl.textContent = 'Local fallback';
+            if (force) {
+                showPortalToast(`AI classification failed (${err.message}). Using smart local topics.`, 'warn');
+            }
+        } finally {
+            _aiTopicsClassifying = false;
+            if (btnEl) {
+                btnEl.disabled = false;
+                btnEl.innerHTML = '<i class="fas fa-wand-magic-sparkles"></i> <span>AI Classify</span>';
+            }
+        }
+    };
+
+    function renderDashboardTopicCards() {
+        const grid = document.getElementById('dashboard-ai-topics-grid');
+        if (!grid) return;
+
+        const allBms = getAllBookmarks();
+        if (!allBms.length) {
+            grid.innerHTML = '<div class="col-span-full text-center text-xs text-slate-400 py-8">No bookmarks available yet.</div>';
+            return;
+        }
+
+        const bmMap = new Map(allBms.map(b => [String(b.id), b]));
+        const stats = getUsageStats();
+        const pinnedSet = new Set(getPinnedIds());
+
+        let cached = readCachedAiTopics();
+        if (!cached) {
+            cached = buildHeuristicBookmarkTopics(allBms);
+            try { localStorage.setItem(AI_BOOKMARK_TOPICS_CACHE_KEY, JSON.stringify(cached)); } catch (e) { }
+        }
+
+        // Auto-upgrade heuristic cache to Gemini AI once in background if Gemini API key is configured
+        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+        if (apiKey && cached.source !== 'gemini' && !_aiTopicsAutoTriggered && !_aiTopicsClassifying) {
+            _aiTopicsAutoTriggered = true;
+            setTimeout(() => { classifyBookmarksIntoTopics(false); }, 350);
+        }
+
+        // Clone topic buckets and reconcile any newly added / deleted bookmarks without dropping live changes
+        const assignedIds = new Set();
+        const topics = cached.topics
+            .map(t => {
+                const validIds = [];
+                for (const id of (t.bookmarkIds || [])) {
+                    const key = String(id);
+                    const bm = bmMap.get(key);
+                    if (bm && !assignedIds.has(key)) {
+                        assignedIds.add(key);
+                        validIds.push(bm.id);
+                    }
+                }
+                return { ...t, bookmarkIds: validIds };
+            })
+            .filter(t => t.bookmarkIds.length > 0);
+
+        for (const bm of allBms) {
+            if (!assignedIds.has(String(bm.id))) {
+                assignedIds.add(String(bm.id));
+                assignBookmarkToBestTopic(bm, topics);
+            }
+        }
+
+        // Order topic cards by total clicks across their bookmarks (ties broken by bookmark count)
+        const rankedTopics = topics
+            .map(t => {
+                const members = t.bookmarkIds
+                    .map(id => bmMap.get(String(id)))
+                    .filter(Boolean)
+                    .sort((a, b) => compareBookmarksByFavoritesRank(a, b, stats, pinnedSet));
+                const totalClicks = members.reduce((sum, bm) => sum + ((stats[String(bm.id)] && stats[String(bm.id)].count) || 0), 0);
+                return { ...t, members, totalClicks };
+            })
+            .filter(t => t.members.length > 0)
+            .sort((a, b) => (b.totalClicks - a.totalClicks) || (b.members.length - a.members.length));
+
+        const metaBadge = document.getElementById('ai-topics-meta-badge');
+        const statusEl = document.getElementById('ai-topics-status');
+        if (metaBadge) {
+            metaBadge.textContent = `${rankedTopics.length} Topics • ${allBms.length} Links • Top 5/Topic`;
+        }
+        if (statusEl && !_aiTopicsClassifying) {
+            statusEl.textContent = cached.source === 'gemini' ? 'Gemini AI' : 'Smart Local';
+        }
+
+        grid.innerHTML = rankedTopics.map((topic, tIdx) => {
+            const theme = AI_TOPIC_ACCENTS[topic.accent] || AI_TOPIC_ACCENTS.sky;
+            const iconCls = /^fa-[a-z0-9-]+$/i.test(topic.icon || '') ? topic.icon : 'fa-folder-open';
+            const isExpanded = _expandedAiTopicIds.has(topic.id);
+            const limit = isExpanded ? 15 : 5;
+            const visibleLinks = topic.members.slice(0, limit);
+            const hasMore = topic.members.length > 5;
+
+            const rowsHtml = visibleLinks.map((bm, idx) => {
+                const domain = bm.domain || 'web';
+                const faviconUrl = `https://www.google.com/s2/favicons?domain=${domain}&sz=64`;
+                const clicks = (stats[String(bm.id)] && stats[String(bm.id)].count) || 0;
+                const rank = idx + 1;
+                const rankCls = rank === 1 ? 'text-amber-300 font-bold' : 'text-slate-400';
+
+                return `
+                    <div onclick="trackLaunch(${bm.id}, '${escapeHtml(bm.url)}')"
+                        class="group flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-900/70 hover:bg-slate-700/70 border border-slate-800/80 ${theme.hover} cursor-pointer transition"
+                        title="${escapeHtml(bm.name)} (${clicks} clicks) — Click to launch">
+                        <div class="flex items-center gap-2 min-w-0 flex-1">
+                            <span class="text-[10px] font-mono w-4 flex-shrink-0 ${rankCls}">#${rank}</span>
+                            <img src="${faviconUrl}" alt="" onerror="this.onerror=null;this.src='../../images/favicon.png'" class="w-4 h-4 object-contain flex-shrink-0 rounded-sm">
+                            <div class="min-w-0 flex-1">
+                                <div class="text-xs font-medium text-slate-200 group-hover:text-white truncate leading-tight">${escapeHtml(bm.name)}</div>
+                                <div class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(domain)}</div>
+                            </div>
+                        </div>
+                        <span class="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded-full flex items-center gap-0.5 flex-shrink-0">
+                            <i class="fas fa-fire text-[8px]"></i> ${clicks}
+                        </span>
+                    </div>
+                `;
+            }).join('');
+
+            return `
+                <article class="bg-slate-800/60 border ${theme.border} rounded-xl p-4 flex flex-col justify-between gap-3">
+                    <div>
+                        <div class="flex items-start justify-between gap-2 mb-2">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                <div class="w-8 h-8 rounded-lg ${theme.iconBg} flex items-center justify-center text-sm flex-shrink-0">
+                                    <i class="fas ${escapeHtml(iconCls)}"></i>
+                                </div>
+                                <div class="min-w-0">
+                                    <h3 class="text-sm font-bold text-white truncate">${escapeHtml(topic.name)}</h3>
+                                    <p class="text-[11px] text-slate-400 line-clamp-1">${escapeHtml(topic.description || '')}</p>
+                                </div>
+                            </div>
+                            <span class="text-[10px] font-mono px-2 py-0.5 rounded-full border ${theme.badge} flex-shrink-0">
+                                ${topic.members.length} links
+                            </span>
+                        </div>
+                        <div class="space-y-1.5 mt-3">
+                            ${rowsHtml}
+                        </div>
+                    </div>
+                    <div class="pt-2 border-t border-slate-700/60 flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                        <span><i class="fas fa-mouse-pointer text-[9px] mr-1"></i>${topic.totalClicks} topic clicks</span>
+                        ${hasMore ? `<button type="button" onclick="toggleAiTopicExpand('${escapeHtml(topic.id)}')" class="text-sky-400 hover:text-sky-300 font-semibold transition">${isExpanded ? 'Show Top 5' : `Show Top ${Math.min(15, topic.members.length)}`}</button>` : '<span>Top 5 shown</span>'}
+                    </div>
+                </article>
+            `;
+        }).join('');
+    }
+    window.renderDashboardTopicCards = renderDashboardTopicCards;
 
     // N-gram / Trigram Similarity for Typo-Tolerant Soft Matching
     function getTrigrams(str) {
