@@ -23,8 +23,24 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = REPO_ROOT / "data"
 DB_PATH = DATA_DIR / "content.db"
 
-# Default Master Key Derivation
-DEFAULT_PORTAL_PASSCODE = "islam2026"
+# Default Master Key Derivation (never hardcode plaintext passcode in repo)
+SYNC_PASSCODE_FILE = DATA_DIR / ".portal_sync_passcode"
+DEFAULT_PORTAL_PASSCODE = os.environ.get("PORTAL_MASTER_PASSCODE", "")
+
+
+def resolve_portal_passcode(db_path: Path = DB_PATH) -> str:
+    """Resolve portal master passcode from env or gitignored local sync passcode file."""
+    env_pass = os.environ.get("PORTAL_MASTER_PASSCODE", "").strip()
+    if env_pass:
+        return env_pass
+    if SYNC_PASSCODE_FILE.exists():
+        try:
+            file_pass = SYNC_PASSCODE_FILE.read_text(encoding="utf-8").strip()
+            if file_pass:
+                return file_pass
+        except Exception:
+            pass
+    return ""
 
 
 def derive_key(passcode: str, salt: bytes) -> bytes:
@@ -40,6 +56,8 @@ def derive_key(passcode: str, salt: bytes) -> bytes:
 
 def encrypt_secret(plaintext: str, passcode: str = DEFAULT_PORTAL_PASSCODE) -> Dict[str, str]:
     """Encrypt a plaintext string using AES-256-GCM."""
+    if not passcode:
+        raise ValueError("Portal master passcode required (set PORTAL_MASTER_PASSCODE or run python scripts/setup_portal_2fa.py).")
     salt = os.urandom(16)
     key = derive_key(passcode, salt)
     aesgcm = AESGCM(key)
@@ -54,6 +72,8 @@ def encrypt_secret(plaintext: str, passcode: str = DEFAULT_PORTAL_PASSCODE) -> D
 
 def decrypt_secret(encrypted_data: Dict[str, str], passcode: str = DEFAULT_PORTAL_PASSCODE) -> str:
     """Decrypt an AES-256-GCM encrypted payload."""
+    if not passcode:
+        raise ValueError("Portal master passcode required (set PORTAL_MASTER_PASSCODE or run python scripts/setup_portal_2fa.py).")
     salt = base64.b64decode(encrypted_data["salt"])
     nonce = base64.b64decode(encrypted_data["nonce"])
     ciphertext = base64.b64decode(encrypted_data["ciphertext"])
@@ -326,7 +346,8 @@ def init_database(db_path: Path = DB_PATH):
 
 def store_vault_secret(key: str, plaintext: str, description: str = "", passcode: str = DEFAULT_PORTAL_PASSCODE, db_path: Path = DB_PATH):
     """Encrypt and store a secret in the portal_vault table."""
-    enc = encrypt_secret(plaintext, passcode)
+    resolved = passcode or resolve_portal_passcode(db_path)
+    enc = encrypt_secret(plaintext, resolved)
     conn = get_connection(db_path)
     cur = conn.cursor()
     from datetime import datetime
@@ -349,6 +370,7 @@ def store_vault_secret(key: str, plaintext: str, description: str = "", passcode
 
 def read_vault_secret(key: str, passcode: str = DEFAULT_PORTAL_PASSCODE, db_path: Path = DB_PATH) -> Optional[str]:
     """Read and decrypt a secret from the portal_vault table."""
+    resolved = passcode or resolve_portal_passcode(db_path)
     conn = get_connection(db_path)
     cur = conn.cursor()
     cur.execute("SELECT ciphertext, nonce, salt FROM portal_vault WHERE key = ?", (key,))
@@ -362,7 +384,7 @@ def read_vault_secret(key: str, passcode: str = DEFAULT_PORTAL_PASSCODE, db_path
         "ciphertext": row["ciphertext"],
         "nonce": row["nonce"],
         "salt": row["salt"]
-    }, passcode)
+    }, resolved)
 
 
 if __name__ == "__main__":

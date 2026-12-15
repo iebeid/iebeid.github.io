@@ -6,10 +6,13 @@
 *.iml
 .vscode/
 
-#Disabled Pages
-pages/portal/
-js/portal.js
+# Private Portal Data & 2FA Secrets (NEVER COMMIT)
 js/portal_data.js
+js/bookmarks_data.js
+data/bookmarks.json
+data/portal_private_bundle.json
+data/portal_2fa_setup.html
+data/.portal_sync_passcode
 
 # OS Files
 .DS_Store

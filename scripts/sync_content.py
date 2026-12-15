@@ -18,7 +18,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from database_manager import DEFAULT_PORTAL_PASSCODE, encrypt_secret, read_vault_secret
+from database_manager import DEFAULT_PORTAL_PASSCODE, encrypt_secret, read_vault_secret, resolve_portal_passcode
 from reconcile_live_to_db import reconcile_live_to_db
 
 # Paths
@@ -30,6 +30,7 @@ PUBLIC_JS_PATH = DATA_DIR / "public_content.js"
 PORTAL_BOOKMARKS_JSON = DATA_DIR / "bookmarks.json"
 PORTAL_BOOKMARKS_JS = REPO_ROOT / "js" / "bookmarks_data.js"
 PORTAL_DATA_JS = REPO_ROOT / "js" / "portal_data.js"
+PORTAL_PRIVATE_BUNDLE_PATH = DATA_DIR / "portal_private_bundle.json"
 
 
 def check_git_safety():
@@ -689,13 +690,14 @@ def export_public_content(conn: sqlite3.Connection):
     except sqlite3.OperationalError:
         pass
 
-    portal_master_passcode = DEFAULT_PORTAL_PASSCODE
-    try:
-        vault_secret = read_vault_secret("master_passcode", DEFAULT_PORTAL_PASSCODE, DB_PATH)
-        if vault_secret:
-            portal_master_passcode = vault_secret
-    except Exception:
-        pass
+    portal_master_passcode = resolve_portal_passcode(DB_PATH) or DEFAULT_PORTAL_PASSCODE
+    if portal_master_passcode:
+        try:
+            vault_secret = read_vault_secret("master_passcode", portal_master_passcode, DB_PATH)
+            if vault_secret:
+                portal_master_passcode = vault_secret
+        except Exception:
+            pass
 
     portal_projects_bundle = {
         "projects": portal_projects_all,
@@ -749,6 +751,33 @@ def export_public_content(conn: sqlite3.Connection):
             + ";\n"
             + "if (window.__SITE_DATABASE) { Object.assign(window.__SITE_DATABASE, window.__PORTAL_DATABASE); }\n"
         )
+
+    if portal_master_passcode:
+        unified_private = {
+            "_schema": "portal_private_bundle_v1",
+            "_generated_at": datetime.now().isoformat(),
+            "_source": "data/content.db",
+            "portal_database": portal_bundle,
+            "portal_bookmarks": portal_bookmarks_payload,
+        }
+        raw_json = json.dumps(unified_private, ensure_ascii=False, separators=(",", ":"))
+        enc_envelope = encrypt_secret(raw_json, portal_master_passcode)
+        private_bundle_out = {
+            "encrypted": True,
+            "schema": "portal_private_bundle_v1",
+            "algorithm": "AES-256-GCM",
+            "kdf": "PBKDF2-SHA256",
+            "iterations": 100000,
+            "_generated_at": unified_private["_generated_at"],
+            "salt": enc_envelope["salt"],
+            "nonce": enc_envelope["nonce"],
+            "ciphertext": enc_envelope["ciphertext"],
+        }
+        with open(PORTAL_PRIVATE_BUNDLE_PATH, "w", encoding="utf-8") as f:
+            json.dump(private_bundle_out, f, ensure_ascii=False, separators=(",", ":"))
+        print(f"[OK] Generated encrypted Drive private bundle: {PORTAL_PRIVATE_BUNDLE_PATH.name}")
+    else:
+        print("[INFO] Skipped encrypted portal_private_bundle.json (run python scripts/setup_portal_2fa.py to configure 2FA & master passcode).")
 
     print(
         f"[OK] Generated SQLite runtime bundle: {PUBLIC_JSON_PATH.name} & {PUBLIC_JS_PATH.name} "
@@ -912,9 +941,18 @@ def git_commit_and_push(commit_msg: str | None = None, push: bool = True):
     # 1. Stage all tracked and untracked public files (respecting .gitignore)
     subprocess.run(["git", "-C", str(REPO_ROOT), "add", "-A"], check=True)
 
-    # 2. Explicit safety check: ensure data/content.db is never staged
+    # 2. Explicit safety check: ensure private DB, portal bundles, and 2FA secrets are never staged
+    private_paths = [
+        "data/content.db",
+        "js/portal_data.js",
+        "js/bookmarks_data.js",
+        "data/bookmarks.json",
+        "data/portal_private_bundle.json",
+        "data/portal_2fa_setup.html",
+        "data/.portal_sync_passcode",
+    ]
     subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "reset", "-q", "HEAD", "--", "data/content.db"],
+        ["git", "-C", str(REPO_ROOT), "reset", "-q", "HEAD", "--", *private_paths],
         capture_output=True,
         text=True,
     )
