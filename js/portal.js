@@ -4571,7 +4571,7 @@ ${manifest}`;
                                 </button>
                                 <button type="button" onclick="saveSingleBulletinNoteToDb(${note.id})"
                                     class="w-5 h-5 rounded flex items-center justify-center opacity-55 hover:opacity-100 transition"
-                                    title="Save this Post-it to Scratches DB">
+                                    title="Save this Post-it to Persistent Bulletin Board">
                                     <i class="fas fa-database text-[10px]"></i>
                                 </button>
                                 <button type="button" onclick="deleteBulletinNote(${note.id})"
@@ -4647,25 +4647,30 @@ ${manifest}`;
     window.saveSingleBulletinNoteToDb = function (noteId) {
         const note = getBulletinNotes().find(n => n.id === noteId);
         if (!note) return;
-        const content = [note.title ? `# ${note.title}` : '', note.body || ''].filter(Boolean).join('\n').trim();
-        if (!content) {
-            showPortalToast('Write something on this Post-it before saving to DB.', 'warn');
+        const title = (note.title || '').trim();
+        const body = (note.body || '').trim();
+        if (!title && !body) {
+            showPortalToast('Write something on this Post-it before saving to the Persistent Bulletin Board.', 'warn');
             return;
         }
-        const title = (note.title || '').trim() || `Post-it: ${content.split('\n')[0].slice(0, 36)}`;
-        const words = content.split(/\s+/).length;
+        const finalTitle = title || `Post-it: ${body.split('\n')[0].slice(0, 36)}`;
+        const color = BULLETIN_COLORS.includes(note.color) ? note.color : 'yellow';
+        const words = body ? body.split(/\s+/).filter(Boolean).length : 0;
+        const nowIso = new Date().toISOString();
         const db = getScratchesDb().slice();
         db.unshift({
-            id: Date.now(),
-            title,
-            content,
-            timestamp: new Date().toISOString(),
+            id: Date.now() + Math.floor(Math.random() * 100),
+            title: finalTitle,
+            content: body,
+            color,
+            pinned: Boolean(note.pinned),
+            timestamp: nowIso,
             dateStr: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
             wordCount: words,
-            charCount: content.length,
+            charCount: body.length,
         });
         saveScratchesDb(db);
-        showPortalToast(`Saved Post-it "${title}" to Scratches DB!`);
+        showPortalToast(`Saved Post-it "${finalTitle}" to Persistent Bulletin Board!`);
     };
 
     function initScratchpad() {
@@ -4751,47 +4756,63 @@ ${manifest}`;
         return sqliteArchive;
     }
 
-    function saveScratchesDb(entries) {
-        localStorage.setItem(SCRATCHES_DB_KEY, JSON.stringify(entries));
-        renderScratchesDb();
+    function saveScratchesDb(entries, skipRender = false) {
+        const cleanEntries = Array.isArray(entries) ? entries : [];
+        localStorage.setItem(SCRATCHES_DB_KEY, JSON.stringify(cleanEntries));
+        if (window.__SITE_DATABASE && window.__SITE_DATABASE.portal_scratches) {
+            window.__SITE_DATABASE.portal_scratches.archive = cleanEntries;
+        }
+        if (window.__PORTAL_DATABASE && window.__PORTAL_DATABASE.portal_scratches) {
+            window.__PORTAL_DATABASE.portal_scratches.archive = cleanEntries;
+        }
+        if (!skipRender) {
+            renderScratchesDb();
+        } else {
+            const countBadge = document.getElementById('scratches-db-count');
+            if (countBadge) countBadge.textContent = `${cleanEntries.length} Note${cleanEntries.length === 1 ? '' : 's'}`;
+        }
     }
 
     window.commitScratchToDb = function () {
         const buffer = localStorage.getItem(SCRATCHPAD_KEY) || '';
         if (!buffer.trim()) {
-            alert('Active scratchpad buffer is empty. Type some notes before saving to database.');
+            showPortalToast('Your Home Post-it Board is empty. Jot some notes before saving to the Persistent Bulletin Board.', 'warn');
             return;
         }
 
-        const firstLine = buffer.trim().split('\n')[0].slice(0, 40);
+        const firstLine = buffer.trim().split('\n')[0].replace(/^#+\s*/, '').slice(0, 40);
         const defaultTitle = firstLine ? `Snapshot: ${firstLine}` : `Scratch Archive ${new Date().toLocaleDateString()}`;
-        const titlePrompt = prompt('Enter a label / title for this scratchpad snapshot:', defaultTitle);
+        const titlePrompt = prompt('Enter a label / title for this sticky note snapshot:', defaultTitle);
         if (titlePrompt === null) return;
 
         const title = titlePrompt.trim() || defaultTitle;
         const words = buffer.trim().split(/\s+/).length;
         const chars = buffer.length;
+        const firstNote = getBulletinNotes()[0];
+        const color = (firstNote && BULLETIN_COLORS.includes(firstNote.color)) ? firstNote.color : 'yellow';
 
         const newEntry = {
-            id: Date.now(),
+            id: Date.now() + Math.floor(Math.random() * 100),
             title: title,
             content: buffer,
+            color,
+            pinned: false,
             timestamp: new Date().toISOString(),
             dateStr: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
             wordCount: words,
             charCount: chars
         };
 
-        const db = getScratchesDb();
+        const db = getScratchesDb().slice();
         db.unshift(newEntry);
         saveScratchesDb(db);
 
         const dashStatus = document.getElementById('scratch-save-status');
         const fullStatus = document.getElementById('full-scratch-status');
-        if (dashStatus) dashStatus.textContent = 'Committed to DB!';
+        if (dashStatus) dashStatus.textContent = 'Saved to Persistent Board!';
         if (fullStatus) fullStatus.textContent = 'Archived to Database!';
 
-        alert(`Scratch snapshot "${title}" successfully committed to persistent database.`);
+        showPortalToast(`Saved "${title}" to Persistent Bulletin Board!`);
     };
 
     window.loadScratchIntoBuffer = function (entryId) {
@@ -4799,19 +4820,35 @@ ${manifest}`;
         const entry = db.find(e => e.id === entryId);
         if (!entry) return;
 
-        if (confirm(`Load "${entry.title}" into active working buffer? (This will update both Bulletin Board and Scratchpad tabs)`)) {
-            syncActiveScratchStorageAndMirror(entry.content);
-            const rebuilt = parseTextIntoBulletinNotes(entry.content);
-            localStorage.setItem(BULLETIN_NOTES_KEY, JSON.stringify(rebuilt));
+        if (confirm(`Load "${entry.title}" onto your Home Quick Post-it Board?`)) {
+            const contentStr = String(entry.content || '');
+            let loadedNotes;
+            if (/\n{2,}---+\n{2,}/.test(contentStr)) {
+                loadedNotes = parseTextIntoBulletinNotes(contentStr);
+                syncActiveScratchStorageAndMirror(contentStr);
+            } else {
+                const chosenColor = BULLETIN_COLORS.includes(entry.color) ? entry.color : 'yellow';
+                loadedNotes = [{
+                    id: Date.now() + Math.floor(Math.random() * 100),
+                    title: entry.title || '',
+                    body: contentStr,
+                    color: chosenColor,
+                    pinned: false,
+                    updatedAt: new Date().toISOString(),
+                }];
+                syncActiveScratchStorageAndMirror(serializeBulletinNotesToText(loadedNotes));
+            }
+            localStorage.setItem(BULLETIN_NOTES_KEY, JSON.stringify(loadedNotes));
             renderBulletinBoard();
-            alert('Snapshot loaded into active working buffer.');
+            showPortalToast(`Loaded "${entry.title || 'Sticky Note'}" onto your Home Quick Post-it Board.`);
         }
     };
 
     window.deleteScratchEntry = function (entryId) {
-        if (confirm('Permanently delete this scratch archive record from database?')) {
+        if (confirm('Permanently delete this persistent sticky note from the database?')) {
             const db = getScratchesDb().filter(e => e.id !== entryId);
             saveScratchesDb(db);
+            showPortalToast('Deleted persistent sticky note.', 'info');
         }
     };
 
@@ -4819,10 +4856,11 @@ ${manifest}`;
         const db = getScratchesDb();
         const entry = db.find(e => e.id === entryId);
         if (!entry) return;
-        navigator.clipboard.writeText(entry.content).then(() => {
-            alert(`Copied "${entry.title}" content to clipboard.`);
+        const textToCopy = [entry.title ? `# ${entry.title}` : '', entry.content || ''].filter(Boolean).join('\n');
+        navigator.clipboard.writeText(textToCopy).then(() => {
+            showPortalToast(`Copied "${entry.title || 'sticky note'}" to clipboard.`);
         }).catch(() => {
-            prompt('Copy content:', entry.content);
+            prompt('Copy content:', textToCopy);
         });
     };
 
@@ -4838,7 +4876,7 @@ ${manifest}`;
 
     window.exportScratchesDbJSON = function () {
         const db = getScratchesDb();
-        if (db.length === 0) return alert('Scratches database is empty. No records to export.');
+        if (db.length === 0) return alert('Persistent sticky notes board is empty. No records to export.');
         const exportData = {
             total_scratches: db.length,
             exported_at: new Date().toISOString(),
@@ -4853,60 +4891,166 @@ ${manifest}`;
         URL.revokeObjectURL(url);
     };
 
+    window.addPersistentScratchNote = function (color = 'yellow') {
+        const chosen = BULLETIN_COLORS.includes(color) ? color : 'yellow';
+        const searchInput = document.getElementById('scratch-db-search');
+        if (searchInput && searchInput.value) {
+            searchInput.value = '';
+        }
+        const nowIso = new Date().toISOString();
+        const newNote = {
+            id: Date.now() + Math.floor(Math.random() * 100),
+            title: '',
+            content: '',
+            color: chosen,
+            pinned: false,
+            timestamp: nowIso,
+            dateStr: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+            wordCount: 0,
+            charCount: 0,
+        };
+        const db = getScratchesDb().slice();
+        db.unshift(newNote);
+        saveScratchesDb(db, false);
+        const container = document.getElementById('scratches-db-container');
+        if (container) container.scrollTop = 0;
+        const cardTextarea = document.querySelector(`.bulletin-sticky-note[data-db-note-id="${newNote.id}"] textarea`);
+        if (cardTextarea) cardTextarea.focus();
+    };
+
+    window.updatePersistentScratchField = function (entryId, field, value) {
+        if (field !== 'title' && field !== 'content') return;
+        const db = getScratchesDb().slice();
+        const idx = db.findIndex(e => e.id === entryId);
+        if (idx === -1) return;
+        const strVal = String(value || '');
+        const updated = {
+            ...db[idx],
+            [field]: strVal,
+            timestamp: new Date().toISOString(),
+            dateStr: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        };
+        const bodyText = String(updated.content || '');
+        updated.wordCount = bodyText.trim() ? bodyText.trim().split(/\s+/).length : 0;
+        updated.charCount = bodyText.length;
+        db[idx] = updated;
+        saveScratchesDb(db, true);
+    };
+
+    window.setPersistentScratchColor = function (entryId, color) {
+        if (!BULLETIN_COLORS.includes(color)) return;
+        const db = getScratchesDb().slice();
+        const idx = db.findIndex(e => e.id === entryId);
+        if (idx === -1) return;
+        db[idx] = { ...db[idx], color, timestamp: new Date().toISOString() };
+        saveScratchesDb(db, false);
+    };
+
+    window.togglePersistentScratchPin = function (entryId) {
+        const db = getScratchesDb().slice();
+        const idx = db.findIndex(e => e.id === entryId);
+        if (idx === -1) return;
+        db[idx] = { ...db[idx], pinned: !db[idx].pinned, timestamp: new Date().toISOString() };
+        saveScratchesDb(db, false);
+    };
+
     function renderScratchesDb() {
         const container = document.getElementById('scratches-db-container');
         const countBadge = document.getElementById('scratches-db-count');
         if (!container) return;
 
         const db = getScratchesDb();
-        if (countBadge) countBadge.textContent = `${db.length} Records`;
+        if (countBadge) countBadge.textContent = `${db.length} Note${db.length === 1 ? '' : 's'}`;
 
         const query = (document.getElementById('scratch-db-search')?.value || '').toLowerCase().trim();
         const filtered = db.filter(e => {
             if (!query) return true;
-            return e.title.toLowerCase().includes(query) || e.content.toLowerCase().includes(query);
-        });
+            return (e.title || '').toLowerCase().includes(query) || (e.content || '').toLowerCase().includes(query);
+        }).slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
 
         if (filtered.length === 0) {
             container.innerHTML = `
-                <div class="p-8 text-center text-xs text-slate-500 rounded-xl bg-slate-800/30 border border-slate-800 space-y-1">
-                    <i class="fas fa-database text-slate-600 text-lg mb-1 block"></i>
-                    <p class="font-semibold text-slate-400">No persistent scratches found</p>
-                    <p class="text-[11px] text-slate-500">Click "Commit / Save to Database" above or in Dashboard to archive notes here permanently.</p>
+                <div class="col-span-full py-12 px-4 text-center rounded-xl border border-dashed border-slate-700/70 bg-slate-900/40 space-y-2.5">
+                    <div class="w-10 h-10 rounded-full bg-sky-500/15 text-sky-400 mx-auto flex items-center justify-center text-base">
+                        <i class="fas fa-thumbtack"></i>
+                    </div>
+                    <p class="text-xs font-semibold text-slate-300">${query ? 'No persistent sticky notes match your search' : 'No persistent sticky notes yet'}</p>
+                    <p class="text-[11px] text-slate-400">Save individual Post-it notes from Home (database icon) or click <strong>New Note</strong> above to pin persistent notes here.</p>
                 </div>
             `;
             return;
         }
 
-        container.innerHTML = filtered.map(item => `
-            <div class="p-3.5 rounded-xl bg-slate-800/80 border border-slate-700/80 hover:border-slate-600 transition space-y-2">
-                <div class="flex items-start justify-between gap-3">
-                    <div class="flex-1 min-w-0">
-                        <div class="flex items-center gap-2">
-                            <span class="text-xs font-bold text-white truncate">${escapeHtml(item.title)}</span>
-                            <span class="text-[10px] font-mono text-slate-500 flex-shrink-0">${item.dateStr}</span>
+        const dotClasses = {
+            yellow: 'bg-yellow-400 border-yellow-700',
+            mint: 'bg-emerald-400 border-emerald-700',
+            sky: 'bg-sky-400 border-sky-700',
+            rose: 'bg-rose-400 border-rose-700',
+            lavender: 'bg-purple-400 border-purple-700',
+        };
+
+        container.innerHTML = filtered.map((item, idx) => {
+            const color = BULLETIN_COLORS.includes(item.color)
+                ? item.color
+                : BULLETIN_COLORS[Math.abs(Number(item.id) || idx) % BULLETIN_COLORS.length];
+            const dateLabel = item.dateStr || (item.timestamp
+                ? new Date(item.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                : 'Saved');
+            const colorDots = BULLETIN_COLORS.map(c => `
+                <button type="button" onclick="setPersistentScratchColor(${item.id}, '${c}')"
+                    class="w-3 h-3 rounded-full border ${dotClasses[c]} ${c === color ? 'ring-2 ring-slate-900/70 scale-110' : 'opacity-60 hover:opacity-100'} transition"
+                    title="Switch to ${c} paper"></button>
+            `).join('');
+
+            return `
+                <div class="bulletin-sticky-note sticky-${color}" data-db-note-id="${item.id}">
+                    <span class="bulletin-pin" aria-hidden="true"></span>
+                    <div>
+                        <div class="flex items-center justify-between gap-1 mb-1.5">
+                            <input type="text" value="${escapeHtml(item.title || '')}"
+                                oninput="updatePersistentScratchField(${item.id}, 'title', this.value)"
+                                placeholder="Sticky note title..."
+                                class="flex-1 min-w-0 text-xs font-extrabold px-1.5 py-0.5 rounded outline-none" />
+                            <div class="flex items-center gap-0.5 flex-shrink-0">
+                                <button type="button" onclick="togglePersistentScratchPin(${item.id})"
+                                    class="w-5 h-5 rounded flex items-center justify-center transition ${item.pinned ? 'bg-slate-900/20 opacity-100' : 'opacity-50 hover:opacity-100'}"
+                                    title="${item.pinned ? 'Unpin note' : 'Pin to top'}">
+                                    <i class="fas fa-thumbtack text-[10px]"></i>
+                                </button>
+                                <button type="button" onclick="extractScratchpadToTodos(true, ${item.id})"
+                                    class="w-5 h-5 rounded flex items-center justify-center opacity-60 hover:opacity-100 transition"
+                                    title="Extract to-dos from this sticky note">
+                                    <i class="fas fa-tasks text-[10px]"></i>
+                                </button>
+                                <button type="button" onclick="loadScratchIntoBuffer(${item.id})"
+                                    class="w-5 h-5 rounded flex items-center justify-center opacity-55 hover:opacity-100 transition"
+                                    title="Send to Home Quick Board">
+                                    <i class="fas fa-upload text-[10px]"></i>
+                                </button>
+                                <button type="button" onclick="copyScratchEntry(${item.id})"
+                                    class="w-5 h-5 rounded flex items-center justify-center opacity-55 hover:opacity-100 transition"
+                                    title="Copy note text">
+                                    <i class="far fa-copy text-[10px]"></i>
+                                </button>
+                                <button type="button" onclick="deleteScratchEntry(${item.id})"
+                                    class="w-5 h-5 rounded flex items-center justify-center opacity-55 hover:opacity-100 hover:text-rose-700 transition"
+                                    title="Delete persistent note">
+                                    <i class="fas fa-times text-[11px]"></i>
+                                </button>
+                            </div>
                         </div>
-                        <div class="text-[11px] text-slate-400 font-mono mt-0.5">
-                            ${item.wordCount || 0} words &bull; ${item.charCount || 0} chars
-                        </div>
+                        <textarea rows="6"
+                            oninput="updatePersistentScratchField(${item.id}, 'content', this.value)"
+                            placeholder="Write persistent notes, outlines, or action items..."
+                            class="w-full text-xs leading-relaxed px-1.5 py-1 rounded outline-none resize-y font-sans">${escapeHtml(item.content || '')}</textarea>
                     </div>
-                    <div class="flex items-center gap-1.5 flex-shrink-0">
-                        <button onclick="loadScratchIntoBuffer(${item.id})" class="px-2.5 py-1 rounded bg-sky-600/20 hover:bg-sky-600/40 text-sky-300 text-[11px] font-semibold border border-sky-500/30 transition" title="Load into active buffer">
-                            <i class="fas fa-upload mr-1"></i> Load
-                        </button>
-                        <button onclick="copyScratchEntry(${item.id})" class="p-1.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-300 text-xs transition" title="Copy text">
-                            <i class="far fa-copy"></i>
-                        </button>
-                        <button onclick="deleteScratchEntry(${item.id})" class="p-1.5 rounded bg-slate-700 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 text-xs transition" title="Delete record">
-                            <i class="fas fa-trash-alt"></i>
-                        </button>
+                    <div class="mt-2 pt-1.5 border-t border-black/10 flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1">${colorDots}</div>
+                        <span class="text-[10px] font-mono opacity-65 truncate">${escapeHtml(dateLabel)}</span>
                     </div>
                 </div>
-                <div class="text-xs text-slate-300 font-mono bg-slate-900/80 p-2.5 rounded-lg max-h-24 overflow-y-auto whitespace-pre-wrap border border-slate-800">
-                    ${escapeHtml(item.content.slice(0, 300))}${item.content.length > 300 ? '...' : ''}
-                </div>
-            </div>
-        `).join('');
+            `;
+        }).join('');
     }
 
     window.downloadScratchpad = function() {
@@ -13219,60 +13363,104 @@ ${JSON.stringify(payload)}`;
         return out.slice(0, 25);
     }
 
-    window.extractScratchpadToTodos = async function (showToast = true) {
-        const dashVal = document.getElementById('dashboard-scratchpad')?.value;
-        const fullVal = document.getElementById('full-scratchpad')?.value;
-        const raw = (dashVal || fullVal || localStorage.getItem(SCRATCHPAD_KEY) || '').trim();
+    window.extractScratchpadToTodos = async function (showToast = true, singleEntryId = null) {
+        const db = getScratchesDb().slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+        const hasSingleId = singleEntryId !== null && singleEntryId !== undefined;
+        const targetEntry = hasSingleId ? db.find(e => e.id === singleEntryId) : null;
+
+        let raw = '';
+        if (hasSingleId) {
+            if (targetEntry) {
+                raw = [targetEntry.title ? `# ${targetEntry.title}` : '', targetEntry.content || ''].filter(Boolean).join('\n').trim();
+            }
+        } else {
+            raw = db.map(e => {
+                const t = String(e.title || '').trim();
+                const c = String(e.content || '').trim();
+                if (!t && !c) return '';
+                return t && c ? `## ${t}\n${c}` : (t ? `## ${t}` : c);
+            }).filter(Boolean).join('\n\n---\n\n').trim();
+        }
+
         if (!raw) {
-            if (showToast) showPortalToast('Your scratchpad is empty — write some notes or action items first.', 'warn');
+            if (showToast) {
+                showPortalToast(
+                    hasSingleId
+                        ? 'This persistent sticky note is empty.'
+                        : 'Your Persistent Bulletin Board is empty — save Post-it notes from Home or pin notes here first.',
+                    'warn'
+                );
+            }
             return 0;
         }
+
+        const extractBtn = document.getElementById('studio-scratchpad-extract-todos-btn');
+        const origBtnHtml = extractBtn ? extractBtn.innerHTML : '';
+        if (extractBtn) {
+            extractBtn.disabled = true;
+            extractBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Extracting...</span>';
+        }
+
         let extracted = [];
-        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
-        if (apiKey && typeof callGeminiJson === 'function') {
-            try {
-                const todayIso = toIsoDateLocal(new Date());
-                const prompt = `Today is ${todayIso}. Extract all actionable TO-DO items from these personal scratchpad notes.
+        try {
+            const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+            if (apiKey && typeof callGeminiJson === 'function') {
+                try {
+                    const todayIso = toIsoDateLocal(new Date());
+                    const prompt = `Today is ${todayIso}. Extract all actionable TO-DO items from these persistent sticky notes.
 Each item should start with an imperative verb, preserve any specific names/dates, and not invent things not in the notes.
-Return ONLY JSON: {"action_items":[{"task":"...","due":"YYYY-MM-DD or empty","priority":"high|normal|milestone","context":"2-4 word topic"}]}\n\nSCRATCHPAD:\n${raw.slice(0, 6000)}`;
-                const res = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', null, { timeoutMs: 25000, maxOutputTokens: 4096 });
-                if (Array.isArray(res?.action_items)) {
-                    extracted = res.action_items.map(a => ({
-                        task: String(a.task || '').trim().slice(0, 200),
-                        due: normalizeInboxDueDate(a.due),
-                        priority: ['high', 'milestone'].includes(String(a.priority || '').toLowerCase()) ? String(a.priority).toLowerCase() : 'normal',
-                        context: String(a.context || 'Scratchpad').trim().slice(0, 40),
-                    })).filter(a => a.task.length >= 4);
+Return ONLY JSON: {"action_items":[{"task":"...","due":"YYYY-MM-DD or empty","priority":"high|normal|milestone","context":"2-4 word topic"}]}\n\nPERSISTENT STICKY NOTES:\n${raw.slice(0, 8000)}`;
+                    const res = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', null, { timeoutMs: 25000, maxOutputTokens: 4096 });
+                    if (Array.isArray(res?.action_items)) {
+                        extracted = res.action_items.map(a => ({
+                            task: String(a.task || '').trim().slice(0, 200),
+                            due: normalizeInboxDueDate(a.due),
+                            priority: ['high', 'milestone'].includes(String(a.priority || '').toLowerCase()) ? String(a.priority).toLowerCase() : 'normal',
+                            context: String(a.context || (targetEntry && targetEntry.title ? targetEntry.title.slice(0, 40) : 'Persistent Notes')).trim().slice(0, 40),
+                        })).filter(a => a.task.length >= 4);
+                    }
+                } catch (e) {
+                    console.warn('[Persistent Sticky Notes To-Dos] Gemini fallback:', e);
                 }
-            } catch (e) {
-                console.warn('[Scratchpad To-Dos] Gemini fallback:', e);
+            }
+            if (!extracted.length) extracted = parseScratchpadTasksLocally(raw);
+
+            const tasks = getStoredTasks().slice();
+            let added = 0;
+            const defaultCtx = (targetEntry && targetEntry.title) ? targetEntry.title.slice(0, 40) : 'Persistent Notes';
+            extracted.forEach((it, idx) => {
+                if (findMatchingTask(tasks, it.task) || isInboxTaskDismissed(it.task)) return;
+                const id = Date.now() + idx + 300;
+                tasks.unshift({
+                    id,
+                    task_id: `scratch-task-${id}`,
+                    text: it.task,
+                    priority: it.priority || 'normal',
+                    done: false,
+                    source: 'scratchpad',
+                    due: it.due || '',
+                    context: it.context || defaultCtx,
+                    created_at: new Date().toISOString(),
+                });
+                added++;
+            });
+            saveTasks(tasks);
+            if (showToast) {
+                const targetDesc = targetEntry ? `"${targetEntry.title || 'sticky note'}"` : 'your persistent bulletin board';
+                showPortalToast(
+                    added
+                        ? `Extracted ${added} to-do${added === 1 ? '' : 's'} from ${targetDesc}`
+                        : `No new to-dos found in ${targetDesc} (or already synced)`,
+                    added ? 'success' : 'info'
+                );
+            }
+            return added;
+        } finally {
+            if (extractBtn) {
+                extractBtn.disabled = false;
+                extractBtn.innerHTML = origBtnHtml;
             }
         }
-        if (!extracted.length) extracted = parseScratchpadTasksLocally(raw);
-
-        const tasks = getStoredTasks().slice();
-        let added = 0;
-        extracted.forEach((it, idx) => {
-            if (findMatchingTask(tasks, it.task) || isInboxTaskDismissed(it.task)) return;
-            const id = Date.now() + idx + 300;
-            tasks.unshift({
-                id,
-                task_id: `scratch-task-${id}`,
-                text: it.task,
-                priority: it.priority || 'normal',
-                done: false,
-                source: 'scratchpad',
-                due: it.due || '',
-                context: it.context || 'Scratchpad',
-                created_at: new Date().toISOString(),
-            });
-            added++;
-        });
-        saveTasks(tasks);
-        if (showToast) {
-            showPortalToast(added ? `Extracted ${added} to-do${added === 1 ? '' : 's'} from your scratchpad` : 'No new to-dos found in your scratchpad (or already synced)', added ? 'success' : 'info');
-        }
-        return added;
     };
 
     window.syncAllTodoSources = async function (withAiMerge = false) {
