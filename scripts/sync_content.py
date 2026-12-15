@@ -6,6 +6,7 @@ HTML templates, CSS stylesheets, navigation hierarchy, pages, and portal bookmar
 while keeping data/content.db private and gitignored.
 """
 
+import re
 import sys
 import json
 import sqlite3
@@ -31,6 +32,23 @@ PORTAL_BOOKMARKS_JSON = DATA_DIR / "bookmarks.json"
 PORTAL_BOOKMARKS_JS = REPO_ROOT / "js" / "bookmarks_data.js"
 PORTAL_DATA_JS = REPO_ROOT / "js" / "portal_data.js"
 PORTAL_PRIVATE_BUNDLE_PATH = DATA_DIR / "portal_private_bundle.json"
+PORTAL_SHELL_HTML = REPO_ROOT / "pages" / "portal" / "portal.html"
+
+
+def bump_portal_cache_buster():
+    """Update ?v=<timestamp> on local script tags in pages/portal/portal.html so browsers & CDN fetch fresh assets."""
+    if not PORTAL_SHELL_HTML.exists():
+        return
+    html = PORTAL_SHELL_HTML.read_text(encoding="utf-8")
+    ver = datetime.now().strftime("%Y%m%d%H%M%S")
+    updated, count = re.subn(
+        r'(<script\s+src="\.\./\.\./(?:data|js)/[^"?]+\.js)\?v=[^"]+(")',
+        rf"\g<1>?v={ver}\2",
+        html,
+    )
+    if count > 0 and updated != html:
+        PORTAL_SHELL_HTML.write_text(updated, encoding="utf-8")
+        print(f"[OK] Updated {count} script cache-buster(s) in {PORTAL_SHELL_HTML.name} -> ?v={ver}")
 
 
 def check_git_safety():
@@ -743,6 +761,8 @@ def export_public_content(conn: sqlite3.Connection):
 
     with open(PUBLIC_JS_PATH, "w", encoding="utf-8") as f:
         f.write("window.__SITE_DATABASE = " + json.dumps(export_bundle, indent=2, ensure_ascii=False) + ";\n")
+
+    bump_portal_cache_buster()
 
     with open(PORTAL_DATA_JS, "w", encoding="utf-8") as f:
         f.write(
