@@ -1,0 +1,56 @@
+{
+  "summary": {
+    "num_complexes_compared": 3,
+    "mean_protgram_contact_density": 0.766582,
+    "mean_xlpm_contact_density": 0.015051,
+    "mean_interface_coverage": 1.0,
+    "mean_agreement_jaccard": 0.019468
+  },
+  "per_complex": [
+    {
+      "pair_id": "P04637__P38398",
+      "protein_a": "P04637",
+      "protein_b": "P38398",
+      "length_a": 140,
+      "length_b": 140,
+      "xlpm_source": "tryptic_xlpm_simulation",
+      "protgram_contact_density": 0.752806,
+      "xlpm_contact_density": 0.007959,
+      "protgram_interface_coverage": 1.0,
+      "interface_gain_ratio": 94.5833,
+      "method_agreement_jaccard": 0.010573,
+      "docking_clash_pairs": 751,
+      "docking_dist_error_a": 1.6751
+    },
+    {
+      "pair_id": "P04637__Q99728",
+      "protein_a": "P04637",
+      "protein_b": "Q99728",
+      "length_a": 140,
+      "length_b": 140,
+      "xlpm_source": "tryptic_xlpm_simulation",
+      "protgram_contact_density": 0.765051,
+      "xlpm_contact_density": 0.009235,
+      "protgram_interface_coverage": 1.0,
+      "interface_gain_ratio": 82.8453,
+      "method_agreement_jaccard": 0.012071,
+      "docking_clash_pairs": 640,
+      "docking_dist_error_a": 1.7246
+    },
+    {
+      "pair_id": "P38398__Q99728",
+      "protein_a": "P38398",
+      "protein_b": "Q99728",
+      "length_a": 140,
+      "length_b": 140,
+      "xlpm_source": "tryptic_xlpm_simulation",
+      "protgram_contact_density": 0.781888,
+      "xlpm_contact_density": 0.027959,
+      "protgram_interface_coverage": 1.0,
+      "interface_gain_ratio": 27.9653,
+      "method_agreement_jaccard": 0.035759,
+      "docking_clash_pairs": 588,
+      "docking_dist_error_a": 1.5672
+    }
+  ]
+}

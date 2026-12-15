@@ -1,0 +1,38 @@
+{
+  "phase": 7,
+  "xlpm_summary": {
+    "num_complexes_compared": 3,
+    "mean_protgram_contact_density": 0.766582,
+    "mean_xlpm_contact_density": 0.015051,
+    "mean_interface_coverage": 1.0,
+    "mean_agreement_jaccard": 0.019468
+  },
+  "xlpm_exports": {
+    "P04637__P38398": {
+      "tandemresult_txt": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/xlpm_export/P04637__P38398_tandemresult.txt",
+      "fasta_path": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/xlpm_export/P04637__P38398.fasta",
+      "num_fragment_blocks": 73,
+      "num_exported_sites": 120
+    },
+    "P04637__Q99728": {
+      "tandemresult_txt": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/xlpm_export/P04637__Q99728_tandemresult.txt",
+      "fasta_path": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/xlpm_export/P04637__Q99728.fasta",
+      "num_fragment_blocks": 69,
+      "num_exported_sites": 120
+    },
+    "P38398__Q99728": {
+      "tandemresult_txt": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/xlpm_export/P38398__Q99728_tandemresult.txt",
+      "fasta_path": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/xlpm_export/P38398__Q99728.fasta",
+      "num_fragment_blocks": 89,
+      "num_exported_sites": 120
+    }
+  },
+  "artifacts": {
+    "overview_figure": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/figures/pipeline_overview_dashboard.png",
+    "contact_xlpm_figure": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/figures/phase5_contact_and_xlpm_comparison.png",
+    "therapeutic_figure": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/figures/phase6_therapeutic_landscape.png",
+    "html_report": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/protgram_7phase_report.html"
+  },
+  "comparison_csv": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/xlpm_comparison_table.csv",
+  "comparison_json": "results/seven_phase_real_run/phases/phase_7_visualization_benchmarks/xlpm_comparison_metrics.json"
+}

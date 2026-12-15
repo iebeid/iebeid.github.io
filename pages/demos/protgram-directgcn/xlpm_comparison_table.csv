@@ -1,0 +1,4 @@
+pair_id,protein_a,protein_b,length_a,length_b,xlpm_source,protgram_contact_density,xlpm_contact_density,protgram_interface_coverage,interface_gain_ratio,method_agreement_jaccard,docking_clash_pairs,docking_dist_error_a
+P04637__P38398,P04637,P38398,140,140,tryptic_xlpm_simulation,0.752806,0.007959,1.0,94.5833,0.010573,751,1.6751
+P04637__Q99728,P04637,Q99728,140,140,tryptic_xlpm_simulation,0.765051,0.009235,1.0,82.8453,0.012071,640,1.7246
+P38398__Q99728,P38398,Q99728,140,140,tryptic_xlpm_simulation,0.781888,0.027959,1.0,27.9653,0.035759,588,1.5672
