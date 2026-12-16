@@ -1831,9 +1831,18 @@
     window.copyToClipboard = copyToClipboard;
 
     // -------------------------------------------------------------------------
-    // 5B. DUPLICATE & SAME-DOMAIN BOOKMARK MERGER
+    // 5B. IDENTICAL & NEAR-IDENTICAL BOOKMARK MERGER (+ AI REVIEW)
     // -------------------------------------------------------------------------
     let _pendingMergeGroups = [];
+
+    const MULTI_TENANT_PLATFORMS = new Set([
+        'github.com', 'gitlab.com', 'bitbucket.org',
+        'mail.google.com', 'drive.google.com', 'docs.google.com', 'calendar.google.com',
+        'youtube.com', 'youtu.be', 'linkedin.com', 'x.com', 'twitter.com', 'reddit.com',
+        'medium.com', 'substack.com', 'arxiv.org', 'nature.com', 'springer.com',
+        'link.springer.com', 'dl.acm.org', 'ieeexplore.ieee.org', 'sciencedirect.com',
+        'computer.org', 'grants.nih.gov', 'nsf.gov', 'amazon.com', 'en.wikipedia.org',
+    ]);
 
     function normalizeBookmarkDomainKey(rawUrl) {
         const s = String(rawUrl || '').trim();
@@ -1853,11 +1862,66 @@
         try {
             const parsed = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
             const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-            const path = (parsed.pathname || '/').replace(/\/+$/, '') || '/';
-            return `${host}${path}${parsed.search || ''}`;
+            const path = (parsed.pathname || '/').replace(/\/(index\.(html?|php|aspx?))$/i, '').replace(/\/+$/, '') || '/';
+            const keptParams = [];
+            parsed.searchParams.forEach((v, k) => {
+                const kl = k.toLowerCase();
+                if (/^(utm_|fbclid|gclid|mc_cid|mc_eid|ref|source|si|ved|usg|skipsyncredirect|hl|_ga)/.test(kl)) return;
+                keptParams.push(`${kl}=${v}`);
+            });
+            keptParams.sort();
+            const qs = keptParams.length ? `?${keptParams.join('&')}` : '';
+            return `${host}${path}${qs}`;
         } catch (e) {
             return s.toLowerCase().replace(/\/+$/, '');
         }
+    }
+
+    function normalizeBookmarkPathOnly(rawUrl) {
+        const s = String(rawUrl || '').trim();
+        if (!s) return '/';
+        try {
+            const parsed = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+            return (parsed.pathname || '/').replace(/\/(index\.(html?|php|aspx?))$/i, '').replace(/\/+$/, '') || '/';
+        } catch (e) {
+            return '/';
+        }
+    }
+
+    function titleSimilarityScore(t1, t2) {
+        const tokenize = (str) => new Set(
+            String(str || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length >= 3)
+        );
+        const a = tokenize(t1);
+        const b = tokenize(t2);
+        if (!a.size || !b.size) return 0;
+        let inter = 0;
+        a.forEach(w => { if (b.has(w)) inter++; });
+        const union = a.size + b.size - inter;
+        return union > 0 ? inter / union : 0;
+    }
+
+    function classifyPairRelation(a, b, domainKey) {
+        const exactA = normalizeExactUrlKey(a.url);
+        const exactB = normalizeExactUrlKey(b.url);
+        if (exactA && exactA === exactB) return 'Exact URL Duplicate';
+
+        const pathA = normalizeBookmarkPathOnly(a.url);
+        const pathB = normalizeBookmarkPathOnly(b.url);
+        if (pathA === pathB) return 'Near-Identical URL';
+
+        const sim = titleSimilarityScore(a.name, b.name);
+        if (sim >= 0.72) return 'Near-Identical Title';
+
+        const isRootA = pathA === '/' || /^\/(en-us|home|login|signin|portal|account)$/i.test(pathA);
+        const isRootB = pathB === '/' || /^\/(en-us|home|login|signin|portal|account)$/i.test(pathB);
+        if (!MULTI_TENANT_PLATFORMS.has(domainKey)) {
+            if (isRootA || isRootB) return 'Root + Subpage';
+            if (pathA.startsWith(pathB + '/') || pathB.startsWith(pathA + '/')) {
+                return 'Near-Identical Path';
+            }
+        }
+        return null;
     }
 
     function pickPrimaryBookmarkIndex(items, usageStats, pinnedSet) {
@@ -1888,7 +1952,7 @@
         return bestIdx;
     }
 
-    function findDuplicateBookmarkGroups() {
+    function findDuplicateBookmarkGroups(mode = 'near') {
         const allBms = getAllBookmarks();
         const usageStats = getUsageStats();
         const pinnedSet = new Set(getPinnedIds().map(String));
@@ -1904,16 +1968,61 @@
         const groups = [];
         byDomain.forEach((items, domainKey) => {
             if (items.length < 2) return;
-            const exactSet = new Set(items.map(i => normalizeExactUrlKey(i.url)));
-            const isPureExactDup = exactSet.size === 1;
-            const primaryIdx = pickPrimaryBookmarkIndex(items, usageStats, pinnedSet);
-            groups.push({
-                domainKey,
-                kind: isPureExactDup ? 'Exact URL Duplicate' : 'Same Domain',
-                items,
-                primaryId: items[primaryIdx].id,
-                selected: true,
-            });
+
+            if (mode === 'domain') {
+                const primaryIdx = pickPrimaryBookmarkIndex(items, usageStats, pinnedSet);
+                const hasNearPair = items.some((a, i) => items.slice(i + 1).some(b => classifyPairRelation(a, b, domainKey) !== null));
+                groups.push({
+                    domainKey,
+                    kind: hasNearPair ? 'Near-Identical / Same Domain' : 'Same Domain',
+                    items,
+                    primaryId: items[primaryIdx].id,
+                    selected: hasNearPair,
+                    aiReviewed: false,
+                    aiReason: '',
+                });
+                return;
+            }
+
+            // mode === 'near': cluster connected components of identical & near-identical pairs
+            const n = items.length;
+            const visited = new Array(n).fill(false);
+            for (let i = 0; i < n; i++) {
+                if (visited[i]) continue;
+                const compIndices = [i];
+                const relKinds = new Set();
+                visited[i] = true;
+                const queue = [i];
+                while (queue.length) {
+                    const cur = queue.shift();
+                    for (let j = 0; j < n; j++) {
+                        if (visited[j]) continue;
+                        const rel = classifyPairRelation(items[cur], items[j], domainKey);
+                        if (rel) {
+                            visited[j] = true;
+                            compIndices.push(j);
+                            relKinds.add(rel);
+                            queue.push(j);
+                        }
+                    }
+                }
+                if (compIndices.length > 1) {
+                    const compItems = compIndices.map(idx => items[idx]);
+                    const primaryIdx = pickPrimaryBookmarkIndex(compItems, usageStats, pinnedSet);
+                    const kindLabel = relKinds.has('Exact URL Duplicate') && relKinds.size === 1
+                        ? 'Exact URL Duplicate'
+                        : Array.from(relKinds)[0] || 'Near-Identical';
+                    groups.push({
+                        domainKey,
+                        kind: kindLabel,
+                        items: compItems,
+                        primaryId: compItems[primaryIdx].id,
+                        selected: true,
+                        aiReviewed: false,
+                        aiReason: '',
+                    });
+                }
+            }
         });
 
         groups.sort((a, b) => (b.items.length - a.items.length) || a.domainKey.localeCompare(b.domainKey));
@@ -1937,13 +2046,14 @@
         }
 
         if (_pendingMergeGroups.length === 0) {
+            const mode = document.getElementById('bm-merge-mode-select')?.value || 'near';
             listEl.innerHTML = `
                 <div class="py-10 px-4 text-center rounded-xl border border-dashed border-slate-700 bg-slate-800/40 space-y-2">
                     <div class="w-10 h-10 rounded-full bg-emerald-500/15 text-emerald-400 mx-auto flex items-center justify-center text-base">
                         <i class="fas fa-check-circle"></i>
                     </div>
-                    <p class="text-sm font-semibold text-white">No duplicate or same-domain bookmarks found</p>
-                    <p class="text-xs text-slate-400">Every bookmark in your directory already points to a unique domain.</p>
+                    <p class="text-sm font-semibold text-white">${mode === 'near' ? 'No identical or near-identical bookmarks found' : 'No same-domain bookmark groups found'}</p>
+                    <p class="text-xs text-slate-400">${mode === 'near' ? 'Switch the dropdown above to "All Same-Domain Groups" + click AI Review if you want Gemini to inspect related links.' : 'Every bookmark in your directory already points to a unique domain.'}</p>
                 </div>
             `;
             return;
@@ -1953,7 +2063,7 @@
         const pinnedSet = new Set(getPinnedIds().map(String));
 
         listEl.innerHTML = _pendingMergeGroups.map((group, gIdx) => {
-            const badgeCls = group.kind === 'Exact URL Duplicate'
+            const badgeCls = group.kind.includes('Exact')
                 ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
                 : 'bg-amber-500/15 text-amber-300 border-amber-500/30';
 
@@ -1980,30 +2090,104 @@
             }).join('');
 
             return `
-                <div class="p-3.5 rounded-xl bg-slate-800/70 border border-slate-700/80 space-y-2.5">
-                    <div class="flex items-center justify-between gap-3">
-                        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+                <div class="p-3.5 rounded-xl bg-slate-800/70 border ${group.aiReviewed ? (group.selected ? 'border-teal-500/40' : 'border-slate-700/60 opacity-75') : 'border-slate-700/80'} space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <label class="inline-flex flex-wrap items-center gap-2 cursor-pointer select-none">
                             <input type="checkbox" ${group.selected ? 'checked' : ''} onchange="toggleSingleMergeGroup(${gIdx}, this.checked)" class="rounded border-slate-600 bg-slate-900 text-amber-500 focus:ring-amber-500" />
                             <span class="text-xs font-bold text-white font-mono">${escapeHtml(group.domainKey)}</span>
                             <span class="text-[10px] px-2 py-0.5 rounded-full border ${badgeCls} font-semibold">${escapeHtml(group.kind)}</span>
+                            ${group.aiReviewed ? `<span class="text-[10px] px-2 py-0.5 rounded-full border ${group.selected ? 'bg-teal-500/15 text-teal-300 border-teal-500/30' : 'bg-slate-700/60 text-slate-300 border-slate-600'} font-semibold"><i class="fas fa-wand-magic-sparkles mr-1"></i>${group.selected ? 'AI: Merge' : 'AI: Keep Separate'}</span>` : ''}
                         </label>
                         <span class="text-[11px] font-mono text-slate-400">${group.items.length} &rarr; 1</span>
                     </div>
+                    ${group.aiReason ? `<p class="text-[11px] text-teal-300/90 bg-teal-500/10 border border-teal-500/20 rounded-lg px-2.5 py-1.5"><i class="fas fa-robot mr-1.5"></i>${escapeHtml(group.aiReason)}</p>` : ''}
                     <div class="space-y-1.5">${rowsHtml}</div>
                 </div>
             `;
         }).join('');
     }
 
+    window.refreshBookmarkMergeGroups = function () {
+        const mode = document.getElementById('bm-merge-mode-select')?.value || 'near';
+        _pendingMergeGroups = findDuplicateBookmarkGroups(mode);
+        renderBookmarkMergeGroups();
+    };
+
     window.openBookmarkMergeModal = function () {
         if (typeof window.switchTab === 'function') window.switchTab('tab-bookmarks');
-        _pendingMergeGroups = findDuplicateBookmarkGroups();
+        refreshBookmarkMergeGroups();
         const panel = document.getElementById('bm-merge-panel');
         if (panel) {
             panel.classList.remove('hidden');
             panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
-        renderBookmarkMergeGroups();
+    };
+
+    window.aiReviewDuplicateBookmarks = async function () {
+        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+        if (!apiKey || typeof callGeminiJson !== 'function') {
+            showPortalToast('Configure your Gemini API Key in Settings & Security to run AI Review.', 'warn');
+            return;
+        }
+        if (!_pendingMergeGroups.length) {
+            showPortalToast('No candidate groups to review.', 'info');
+            return;
+        }
+
+        const btn = document.getElementById('bm-merge-ai-btn');
+        const origHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>AI Reviewing...</span>';
+        }
+
+        try {
+            const compactGroups = _pendingMergeGroups.slice(0, 40).map((g, idx) => ({
+                group_index: idx,
+                domain: g.domainKey,
+                heuristic: g.kind,
+                bookmarks: g.items.map(b => ({
+                    id: String(b.id),
+                    name: b.name || '',
+                    url: b.url || '',
+                    category: b.category || '',
+                })),
+            }));
+
+            const prompt = `You are curating a personal bookmark directory. For each candidate group of bookmarks sharing a host, decide whether they are identical/near-identical/redundant (should_merge: true) OR genuinely distinct destinations that should stay separate (should_merge: false).
+Guidelines:
+- MERGE (true): identical URLs, tracking-param variants, root landing page + login/documents/subpage of the SAME single service (e.g. fidelity.com + fidelity.com/documents), duplicate news articles, or duplicate personal profile links.
+- KEEP SEPARATE (false): distinct email accounts (different u/0, u/3 Gmail inboxes), distinct GitHub repositories, distinct journals/articles/grants on a shared platform.
+For each group, return primary_id (the cleanest/root/best bookmark id to keep if merged) and a concise reason (max 12 words).
+Return ONLY JSON: {"decisions":[{"group_index":0,"should_merge":true,"primary_id":"...","reason":"..."}]}
+
+GROUPS:
+${JSON.stringify(compactGroups)}`;
+
+            const res = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', null, { timeoutMs: 30000, maxOutputTokens: 4096 });
+            const decisions = Array.isArray(res?.decisions) ? res.decisions : [];
+            let applied = 0;
+            decisions.forEach(d => {
+                const g = _pendingMergeGroups[Number(d.group_index)];
+                if (!g) return;
+                g.selected = Boolean(d.should_merge);
+                g.aiReviewed = true;
+                g.aiReason = String(d.reason || '').trim();
+                const matchedPrimary = g.items.find(b => String(b.id) === String(d.primary_id));
+                if (matchedPrimary) g.primaryId = matchedPrimary.id;
+                applied++;
+            });
+            renderBookmarkMergeGroups();
+            const mergeCount = _pendingMergeGroups.filter(g => g.selected).length;
+            showPortalToast(`AI reviewed ${applied} group${applied === 1 ? '' : 's'}: recommended merging ${mergeCount}.`);
+        } catch (err) {
+            showPortalToast(`AI Review failed: ${err.message || err}`, 'error');
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+            }
+        }
     };
 
     window.closeBookmarkMergePanel = function () {
@@ -2083,8 +2267,8 @@
             const extraNotes = mergedLinksNotes.filter(line => !baseDesc.includes(line)).join('\n');
             if (extraNotes) {
                 baseDesc = baseDesc
-                    ? `${baseDesc}\n\nMerged same-domain links:\n${extraNotes}`
-                    : `Merged same-domain links:\n${extraNotes}`;
+                    ? `${baseDesc}\n\nMerged near-identical links:\n${extraNotes}`
+                    : `Merged near-identical links:\n${extraNotes}`;
             }
 
             const mergedTags = Array.from(tagSet).join(', ');
@@ -2147,8 +2331,7 @@
         } catch (e) { }
 
         renderAll();
-        _pendingMergeGroups = findDuplicateBookmarkGroups();
-        renderBookmarkMergeGroups();
+        refreshBookmarkMergeGroups();
         showPortalToast(`Merged ${absorbedCount} bookmark${absorbedCount === 1 ? '' : 's'} across ${mergedGroupCount} group${mergedGroupCount === 1 ? '' : 's'}! Sync to Drive to persist to cloud.`);
     };
 
