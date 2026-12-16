@@ -1651,9 +1651,17 @@
             baseList = bmSource.bookmarks;
         }
         const custom = getCustomBookmarks();
-        const deletedSet = new Set(getDeletedBookmarkIds());
+        const deletedSet = new Set(getDeletedBookmarkIds().map(String));
         
-        let combined = [...custom, ...baseList].filter(bm => !deletedSet.has(bm.id));
+        const seenIds = new Set();
+        let combined = [];
+        [...custom, ...baseList].forEach(bm => {
+            if (!bm) return;
+            const idKey = String(bm.id);
+            if (deletedSet.has(idKey) || seenIds.has(idKey)) return;
+            seenIds.add(idKey);
+            combined.push({ ...bm });
+        });
         
         const dynamicTags = JSON.parse(localStorage.getItem('portal_ai_tags_cache') || '{}');
         combined = combined.map(bm => {
@@ -1821,6 +1829,328 @@
         });
     }
     window.copyToClipboard = copyToClipboard;
+
+    // -------------------------------------------------------------------------
+    // 5B. DUPLICATE & SAME-DOMAIN BOOKMARK MERGER
+    // -------------------------------------------------------------------------
+    let _pendingMergeGroups = [];
+
+    function normalizeBookmarkDomainKey(rawUrl) {
+        const s = String(rawUrl || '').trim();
+        if (!s) return '';
+        try {
+            const parsed = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+            const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+            return host || s.toLowerCase();
+        } catch (e) {
+            return s.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0].split(':')[0];
+        }
+    }
+
+    function normalizeExactUrlKey(rawUrl) {
+        const s = String(rawUrl || '').trim();
+        if (!s) return '';
+        try {
+            const parsed = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+            const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+            const path = (parsed.pathname || '/').replace(/\/+$/, '') || '/';
+            return `${host}${path}${parsed.search || ''}`;
+        } catch (e) {
+            return s.toLowerCase().replace(/\/+$/, '');
+        }
+    }
+
+    function pickPrimaryBookmarkIndex(items, usageStats, pinnedSet) {
+        let bestIdx = 0;
+        let bestScore = -Infinity;
+        items.forEach((bm, idx) => {
+            const urlStr = String(bm.url || '').trim();
+            let pathLen = 999;
+            let isRoot = false;
+            let hasQuery = false;
+            try {
+                const u = new URL(/^https?:\/\//i.test(urlStr) ? urlStr : `https://${urlStr}`);
+                const cleanPath = (u.pathname || '/').replace(/\/+$/, '');
+                isRoot = cleanPath === '';
+                pathLen = cleanPath.length;
+                hasQuery = Boolean(u.search || u.hash);
+            } catch (e) { }
+            const clicks = (usageStats[String(bm.id)] && usageStats[String(bm.id)].count)
+                ? Number(usageStats[String(bm.id)].count)
+                : Number(bm.clicks || 0);
+            const isPinned = pinnedSet.has(String(bm.id)) || Boolean(bm.pinned);
+            const score = (isRoot ? 1000 : 0) + (!hasQuery ? 200 : 0) + (isPinned ? 150 : 0) + (clicks * 10) - (pathLen * 2) - urlStr.length;
+            if (score > bestScore) {
+                bestScore = score;
+                bestIdx = idx;
+            }
+        });
+        return bestIdx;
+    }
+
+    function findDuplicateBookmarkGroups() {
+        const allBms = getAllBookmarks();
+        const usageStats = getUsageStats();
+        const pinnedSet = new Set(getPinnedIds().map(String));
+        const byDomain = new Map();
+
+        allBms.forEach(bm => {
+            const domainKey = normalizeBookmarkDomainKey(bm.url) || normalizeExactUrlKey(bm.url);
+            if (!domainKey) return;
+            if (!byDomain.has(domainKey)) byDomain.set(domainKey, []);
+            byDomain.get(domainKey).push(bm);
+        });
+
+        const groups = [];
+        byDomain.forEach((items, domainKey) => {
+            if (items.length < 2) return;
+            const exactSet = new Set(items.map(i => normalizeExactUrlKey(i.url)));
+            const isPureExactDup = exactSet.size === 1;
+            const primaryIdx = pickPrimaryBookmarkIndex(items, usageStats, pinnedSet);
+            groups.push({
+                domainKey,
+                kind: isPureExactDup ? 'Exact URL Duplicate' : 'Same Domain',
+                items,
+                primaryId: items[primaryIdx].id,
+                selected: true,
+            });
+        });
+
+        groups.sort((a, b) => (b.items.length - a.items.length) || a.domainKey.localeCompare(b.domainKey));
+        return groups;
+    }
+
+    function renderBookmarkMergeGroups() {
+        const listEl = document.getElementById('bm-merge-groups-list');
+        const summaryEl = document.getElementById('bm-merge-summary');
+        const confirmBtn = document.getElementById('bm-merge-confirm-btn');
+        if (!listEl) return;
+
+        const selectedGroups = _pendingMergeGroups.filter(g => g.selected);
+        const totalToAbsorb = selectedGroups.reduce((sum, g) => sum + (g.items.length - 1), 0);
+        if (summaryEl) {
+            summaryEl.textContent = `${_pendingMergeGroups.length} group${_pendingMergeGroups.length === 1 ? '' : 's'} • ${totalToAbsorb} to merge`;
+        }
+        if (confirmBtn) {
+            confirmBtn.disabled = selectedGroups.length === 0;
+            confirmBtn.classList.toggle('opacity-50', selectedGroups.length === 0);
+        }
+
+        if (_pendingMergeGroups.length === 0) {
+            listEl.innerHTML = `
+                <div class="py-10 px-4 text-center rounded-xl border border-dashed border-slate-700 bg-slate-800/40 space-y-2">
+                    <div class="w-10 h-10 rounded-full bg-emerald-500/15 text-emerald-400 mx-auto flex items-center justify-center text-base">
+                        <i class="fas fa-check-circle"></i>
+                    </div>
+                    <p class="text-sm font-semibold text-white">No duplicate or same-domain bookmarks found</p>
+                    <p class="text-xs text-slate-400">Every bookmark in your directory already points to a unique domain.</p>
+                </div>
+            `;
+            return;
+        }
+
+        const usageStats = getUsageStats();
+        const pinnedSet = new Set(getPinnedIds().map(String));
+
+        listEl.innerHTML = _pendingMergeGroups.map((group, gIdx) => {
+            const badgeCls = group.kind === 'Exact URL Duplicate'
+                ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                : 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+
+            const rowsHtml = group.items.map(bm => {
+                const isPrimary = String(bm.id) === String(group.primaryId);
+                const clicks = (usageStats[String(bm.id)] && usageStats[String(bm.id)].count)
+                    ? Number(usageStats[String(bm.id)].count)
+                    : Number(bm.clicks || 0);
+                const isPinned = pinnedSet.has(String(bm.id)) || Boolean(bm.pinned);
+                return `
+                    <label class="flex items-start gap-2.5 p-2 rounded-lg border cursor-pointer transition ${isPrimary ? 'bg-amber-500/10 border-amber-500/40' : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'}">
+                        <input type="radio" name="merge-primary-${gIdx}" ${isPrimary ? 'checked' : ''} onchange="setMergeGroupPrimary(${gIdx}, ${Number.isFinite(Number(bm.id)) ? bm.id : `'${escapeHtml(String(bm.id))}'`})" class="mt-1 text-amber-500 focus:ring-amber-500 bg-slate-800 border-slate-600" />
+                        <div class="flex-1 min-w-0">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="text-xs font-semibold text-white truncate">${escapeHtml(bm.name || 'Untitled')}</span>
+                                ${isPrimary ? '<span class="text-[10px] px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 font-bold">Primary (Keep)</span>' : '<span class="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">Merge &amp; Absorb</span>'}
+                                ${isPinned ? '<i class="fas fa-star text-amber-400 text-[10px]" title="Pinned"></i>' : ''}
+                                <span class="text-[10px] font-mono text-slate-400">${escapeHtml(bm.category || 'Bookmarks')} &bull; ${clicks} clicks</span>
+                            </div>
+                            <div class="text-[11px] font-mono text-sky-400 truncate mt-0.5">${escapeHtml(bm.url || '')}</div>
+                        </div>
+                    </label>
+                `;
+            }).join('');
+
+            return `
+                <div class="p-3.5 rounded-xl bg-slate-800/70 border border-slate-700/80 space-y-2.5">
+                    <div class="flex items-center justify-between gap-3">
+                        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+                            <input type="checkbox" ${group.selected ? 'checked' : ''} onchange="toggleSingleMergeGroup(${gIdx}, this.checked)" class="rounded border-slate-600 bg-slate-900 text-amber-500 focus:ring-amber-500" />
+                            <span class="text-xs font-bold text-white font-mono">${escapeHtml(group.domainKey)}</span>
+                            <span class="text-[10px] px-2 py-0.5 rounded-full border ${badgeCls} font-semibold">${escapeHtml(group.kind)}</span>
+                        </label>
+                        <span class="text-[11px] font-mono text-slate-400">${group.items.length} &rarr; 1</span>
+                    </div>
+                    <div class="space-y-1.5">${rowsHtml}</div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    window.openBookmarkMergeModal = function () {
+        if (typeof window.switchTab === 'function') window.switchTab('tab-bookmarks');
+        _pendingMergeGroups = findDuplicateBookmarkGroups();
+        const panel = document.getElementById('bm-merge-panel');
+        if (panel) {
+            panel.classList.remove('hidden');
+            panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        renderBookmarkMergeGroups();
+    };
+
+    window.closeBookmarkMergePanel = function () {
+        const panel = document.getElementById('bm-merge-panel');
+        if (panel) panel.classList.add('hidden');
+    };
+
+    window.toggleSingleMergeGroup = function (gIdx, checked) {
+        if (_pendingMergeGroups[gIdx]) {
+            _pendingMergeGroups[gIdx].selected = Boolean(checked);
+            renderBookmarkMergeGroups();
+        }
+    };
+
+    window.toggleAllMergeGroups = function (checked) {
+        _pendingMergeGroups.forEach(g => { g.selected = Boolean(checked); });
+        renderBookmarkMergeGroups();
+    };
+
+    window.setMergeGroupPrimary = function (gIdx, bmId) {
+        if (_pendingMergeGroups[gIdx]) {
+            _pendingMergeGroups[gIdx].primaryId = bmId;
+            renderBookmarkMergeGroups();
+        }
+    };
+
+    window.mergeSelectedBookmarkGroups = function () {
+        const selected = _pendingMergeGroups.filter(g => g.selected && g.items.length > 1);
+        if (!selected.length) {
+            showPortalToast('Select at least one duplicate or same-domain group to merge.', 'warn');
+            return;
+        }
+
+        let custom = getCustomBookmarks().slice();
+        const deleted = getDeletedBookmarkIds().slice();
+        const deletedStrSet = new Set(deleted.map(String));
+        let pinned = getPinnedIds().slice();
+        let remembered = getRememberedIds().slice();
+        const usageStats = getUsageStats();
+        let dynamicTags = {};
+        try { dynamicTags = JSON.parse(localStorage.getItem('portal_ai_tags_cache') || '{}'); } catch (e) { }
+
+        let mergedGroupCount = 0;
+        let absorbedCount = 0;
+
+        selected.forEach(group => {
+            const primary = group.items.find(b => String(b.id) === String(group.primaryId)) || group.items[0];
+            const absorbed = group.items.filter(b => String(b.id) !== String(primary.id));
+            if (!primary || !absorbed.length) return;
+
+            let totalClicks = 0;
+            let maxLastUsed = 0;
+            let anyPinned = false;
+            let anyRemembered = false;
+            const tagSet = new Set();
+            const mergedLinksNotes = [];
+
+            group.items.forEach(bm => {
+                const idStr = String(bm.id);
+                const st = usageStats[idStr];
+                const bmClicks = st && st.count ? Number(st.count) : Number(bm.clicks || 0);
+                totalClicks += bmClicks;
+                if (st && st.lastUsed && st.lastUsed > maxLastUsed) maxLastUsed = st.lastUsed;
+                if (pinned.some(pid => String(pid) === idStr) || bm.pinned) anyPinned = true;
+                if (remembered.some(rid => String(rid) === idStr) || bm.remembered) anyRemembered = true;
+                String(bm.ai_tags || '').split(',').map(t => t.trim()).filter(Boolean).forEach(t => tagSet.add(t));
+            });
+
+            absorbed.forEach(bm => {
+                const u = String(bm.url || '').trim();
+                if (u && normalizeExactUrlKey(u) !== normalizeExactUrlKey(primary.url)) {
+                    mergedLinksNotes.push(`• ${bm.name || 'Link'}: ${u}`);
+                }
+            });
+
+            let baseDesc = String(primary.description || '').trim();
+            const extraNotes = mergedLinksNotes.filter(line => !baseDesc.includes(line)).join('\n');
+            if (extraNotes) {
+                baseDesc = baseDesc
+                    ? `${baseDesc}\n\nMerged same-domain links:\n${extraNotes}`
+                    : `Merged same-domain links:\n${extraNotes}`;
+            }
+
+            const mergedTags = Array.from(tagSet).join(', ');
+            const mergedPrimary = {
+                ...primary,
+                domain: group.domainKey || primary.domain || 'web',
+                clicks: totalClicks,
+                pinned: anyPinned,
+                remembered: anyRemembered,
+                ai_tags: mergedTags || primary.ai_tags || '',
+                description: baseDesc,
+                isCustom: true,
+            };
+
+            const existingCustomIdx = custom.findIndex(c => String(c.id) === String(primary.id));
+            if (existingCustomIdx !== -1) {
+                custom[existingCustomIdx] = { ...custom[existingCustomIdx], ...mergedPrimary };
+            } else {
+                custom.unshift(mergedPrimary);
+            }
+
+            usageStats[String(primary.id)] = {
+                count: totalClicks,
+                lastUsed: maxLastUsed || Date.now(),
+            };
+            dynamicTags[primary.id] = mergedPrimary.ai_tags;
+
+            const absorbedStrIds = new Set(absorbed.map(a => String(a.id)));
+            custom = custom.filter(c => !absorbedStrIds.has(String(c.id)));
+            pinned = pinned.filter(pid => !absorbedStrIds.has(String(pid)));
+            remembered = remembered.filter(rid => !absorbedStrIds.has(String(rid)));
+            if (anyPinned && !pinned.some(pid => String(pid) === String(primary.id))) {
+                pinned.push(primary.id);
+            }
+            if (anyRemembered && !remembered.some(rid => String(rid) === String(primary.id))) {
+                remembered.push(primary.id);
+            }
+            absorbed.forEach(a => {
+                const idStr = String(a.id);
+                if (!deletedStrSet.has(idStr)) {
+                    deleted.push(a.id);
+                    deletedStrSet.add(idStr);
+                }
+                delete usageStats[idStr];
+                delete dynamicTags[a.id];
+            });
+
+            mergedGroupCount++;
+            absorbedCount += absorbed.length;
+        });
+
+        saveCustomBookmarks(custom);
+        saveDeletedBookmarkIds(deleted);
+        localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(pinned));
+        saveRememberedIds(remembered);
+        saveUsageStats(usageStats);
+        try {
+            localStorage.setItem('portal_ai_tags_cache', JSON.stringify(dynamicTags));
+            localStorage.removeItem('portal_ai_topics_cache_v1');
+        } catch (e) { }
+
+        renderAll();
+        _pendingMergeGroups = findDuplicateBookmarkGroups();
+        renderBookmarkMergeGroups();
+        showPortalToast(`Merged ${absorbedCount} bookmark${absorbedCount === 1 ? '' : 's'} across ${mergedGroupCount} group${mergedGroupCount === 1 ? '' : 's'}! Sync to Drive to persist to cloud.`);
+    };
 
     // -------------------------------------------------------------------------
     // 6. ADD & EDIT BOOKMARK MODAL, FORM & REFRESH TAGS
