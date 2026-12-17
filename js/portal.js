@@ -5625,10 +5625,10 @@ ${manifest}`;
     // Task List Logic (Hydrated from SQLite portal_tasks)
     function getStoredTasks() {
         const stored = localStorage.getItem(TASKS_KEY);
-        if (stored) {
+        if (stored !== null) {
             try {
                 const parsed = JSON.parse(stored);
-                if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+                if (Array.isArray(parsed)) return parsed;
             } catch (e) { }
         }
         const sqliteTasks = (window.__SITE_DATABASE && Array.isArray(window.__SITE_DATABASE.portal_tasks))
@@ -5643,6 +5643,12 @@ ${manifest}`;
     function saveTasks(tasks) {
         localStorage.setItem(TASKS_KEY, JSON.stringify(tasks));
         renderTasks();
+        try {
+            if (_inboxNewsFilter === 'actions' && typeof getCachedInboxBundle === 'function' && typeof renderDashboardInboxNews === 'function') {
+                const cachedInbox = getCachedInboxBundle();
+                if (cachedInbox) renderDashboardInboxNews(cachedInbox);
+            }
+        } catch (e) { }
     }
 
     window.setTaskFilter = function (filter) {
@@ -5714,10 +5720,11 @@ ${manifest}`;
             const inboxChip = pillarChip + srcChip;
             const dueChip = t.done ? '' : renderTaskDueChip(t.due);
 
+            const safeTaskId = escapeHtml(String(t.id));
             return `
                 <li class="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/60 gap-3 group">
                     <label class="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0" title="${escapeHtml(isInbox ? `${t.text}\n${inboxTitle}` : (t.text || ''))}">
-                        <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTask(${t.id})" 
+                        <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTask('${safeTaskId}')" 
                             class="rounded border-slate-700 bg-slate-900 text-emerald-600 focus:ring-emerald-500 h-4 w-4">
                         <span class="text-xs text-slate-200 truncate ${t.done ? 'line-through text-slate-500' : ''}">
                             ${escapeHtml(t.text)}
@@ -5727,7 +5734,7 @@ ${manifest}`;
                         ${dueChip}
                         ${inboxChip}
                         ${priorityBadge}
-                        <button onclick="deleteTask(${t.id})" class="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-rose-400 text-xs transition">
+                        <button onclick="deleteTask('${safeTaskId}')" class="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-rose-400 text-xs transition">
                             <i class="fas fa-times"></i>
                         </button>
                     </div>
@@ -5753,7 +5760,7 @@ ${manifest}`;
 
     window.toggleTask = function (id) {
         const tasks = getStoredTasks();
-        const task = tasks.find(t => t.id === id);
+        const task = tasks.find(t => String(t.id) === String(id));
         if (task) {
             task.done = !task.done;
             saveTasks(tasks);
@@ -5763,8 +5770,8 @@ ${manifest}`;
     window.deleteTask = function (id) {
         const all = getStoredTasks();
         // Remember dismissed inbox to-dos so the next inbox scan doesn't re-add them
-        rememberDismissedInboxTasks(all.filter(t => t.id === id));
-        const tasks = all.filter(t => t.id !== id);
+        rememberDismissedInboxTasks(all.filter(t => String(t.id) === String(id)));
+        const tasks = all.filter(t => String(t.id) !== String(id));
         saveTasks(tasks);
     };
 
@@ -7665,6 +7672,7 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
     window.confirmVaultCsvImport = async function() {
         if (!vaultMasterPassword || pendingCsvParsedRecords.length === 0) return;
         const btn = document.getElementById('vault-confirm-import-btn');
+        const origHtml = btn ? btn.innerHTML : '';
         if (btn) {
             btn.disabled = true;
             btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Encrypting...';
@@ -7703,7 +7711,7 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
         showPortalToast(`Encrypted & imported ${importedCount} credentials (AES-256-GCM)`);
         if (btn) {
             btn.disabled = false;
-            btn.textContent = 'Encrypt & Import';
+            btn.innerHTML = origHtml || 'Encrypt &amp; Import';
         }
     };
 
@@ -8541,13 +8549,14 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
     window.triggerPortalSiteSync = async function () {
         if (!portalProjectsState.liveMode) return;
         const btn = document.getElementById('projects-sync-btn');
+        const origHtml = btn ? btn.innerHTML : '';
         if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Syncing...'; }
         try {
             const resp = await portalServerPost('/api/sync', { export_only: true });
             const data = await resp.json();
             showPortalToast(data.ok ? 'Website bundles synced & verified!' : 'Sync reported errors (check terminal)', data.ok ? 'success' : 'error');
         } finally {
-            if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-sync-alt"></i> Sync &amp; Build Site'; }
+            if (btn) { btn.disabled = false; btn.innerHTML = origHtml || '<i class="fas fa-database"></i> Local SQLite Sync'; }
         }
     };
 
@@ -9733,18 +9742,18 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
     let _stickyWorkingFlashModel = null;
     const _deprioritizedGeminiModels = new Set();
 
-    async function discoverGeminiFlashModels(apiKey, preferred = 'gemini-3.8-flash') {
+    async function discoverGeminiFlashModels(apiKey, preferred = 'gemini-2.5-flash') {
         const defaults = [
             _stickyWorkingFlashModel,
             preferred,
+            'gemini-2.5-flash',
+            'gemini-2.5-flash-lite',
+            'gemini-3-flash-preview',
+            'gemini-3-flash',
             'gemini-3.8-flash',
             'gemini-3.6-flash',
             'gemini-3.5-flash',
-            'gemini-3-flash-preview',
-            'gemini-3-flash',
-            'gemini-2.5-flash',
             'gemini-3.5-flash-lite',
-            'gemini-2.5-flash-lite',
         ];
         if (!_cachedGeminiFlashModels) {
             try {
@@ -9784,7 +9793,7 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
         }
     }
 
-    async function callGeminiJson(apiKey, promptText, model = 'gemini-3.8-flash', onStatus = null, opts = null) {
+    async function callGeminiJson(apiKey, promptText, model = 'gemini-2.5-flash', onStatus = null, opts = null) {
         const candidates = await discoverGeminiFlashModels(apiKey, model);
         const timeoutMs = (opts && Number(opts.timeoutMs)) || 26000;
         const maxOutputTokens = (opts && Number(opts.maxOutputTokens)) || 8192;
@@ -11098,7 +11107,7 @@ ${compactCorpus}`;
             Promise.all(rssFeeds.map(f => safeJson(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(f.url)}`).then(d => ({ ...f, data: d })))),
             safeJson(`https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(compQuery)}&tags=story&hitsPerPage=6`),
             safeJson(`https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(sciQuery || 'AI')}&tags=story&hitsPerPage=5`),
-            safeJson(`https://api.openalex.org/works?search=${encodeURIComponent(sciQuery || 'protein graph neural network')}&sort=publication_date:desc&per-page=4`),
+            safeJson(`https://api.openalex.org/works?search=${encodeURIComponent(sciQuery || 'protein graph neural network')}&filter=from_publication_date:${rdDaysAgoIso(60)},to_publication_date:${toIsoDateLocal(new Date())}&sort=publication_date:desc&per-page=4`),
         ]);
 
         const items = [];
@@ -11464,13 +11473,14 @@ ${compactCorpus}`;
         _dashboardNewsBusy = true;
         const refreshBtn = document.getElementById('news-refresh-btn');
         const rebuildBtn = document.getElementById('news-rebuild-profile-btn');
+        const origRefreshHtml = refreshBtn ? refreshBtn.innerHTML : '';
         if (refreshBtn) { refreshBtn.disabled = true; refreshBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Curating...</span>'; }
         if (rebuildBtn) rebuildBtn.disabled = true;
 
         try {
             const profileRecord = await ensureSemanticInterestProfile(apiKey, forceRebuildProfile);
             const prof = profileRecord.profile || {};
-            const todayISO = new Date().toISOString().slice(0, 10);
+            const todayISO = toIsoDateLocal(new Date());
             const todayHuman = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
             setNewsStatusBanner(`Stage 2/2: Fetching live feeds (UN News, ReliefWeb, New Humanitarian, Guardian Modern Slavery, CNBC, TechCrunch, Nature, ScienceDaily, HN, OpenAlex)...`);
@@ -11590,7 +11600,7 @@ Return ONLY a JSON object:
             showPortalToast(`Curated news failed: ${err.message}`, 'error');
         } finally {
             _dashboardNewsBusy = false;
-            if (refreshBtn) { refreshBtn.disabled = false; refreshBtn.innerHTML = '<i class="fas fa-sync-alt"></i> <span>Refresh</span>'; }
+            if (refreshBtn) { refreshBtn.disabled = false; refreshBtn.innerHTML = origRefreshHtml || '<i class="fas fa-sync-alt"></i> <span>Refresh News</span>'; }
             if (rebuildBtn) rebuildBtn.disabled = false;
         }
     };
@@ -13513,8 +13523,8 @@ ${JSON.stringify(compact)}`;
     // =========================================================================
     const RESEARCH_TOPICS_KEY = 'portal_research_topics_v1';
     const RESEARCH_PREFS_KEY = 'portal_research_prefs_v1';
-    const RESEARCH_CACHE_KEY = 'portal_research_desk_cache_v1';
-    const RESEARCH_TTL_MS = 6 * 3600 * 1000;
+    const RESEARCH_CACHE_KEY = 'portal_research_desk_cache_v2';
+    const RESEARCH_TTL_MS = 2 * 3600 * 1000;
     const RD_ARXIV_OPENALEX_SOURCE = 'S4306400194'; // arXiv's source id inside OpenAlex
     const RD_OA_SELECT = 'id,doi,title,publication_date,authorships,primary_location,cited_by_count,abstract_inverted_index,type,open_access';
     const RD_MAILTO = 'islam.akef%40gmail.com';
@@ -13607,11 +13617,12 @@ ${JSON.stringify(compact)}`;
     }
 
     async function rdFetchOpenAlex(topic, view, windowDays, arxivOnly) {
-        const days = view === 'sota' ? 730 : windowDays;
-        const per = view === 'sota' ? 25 : 15;
-        let filter = `from_publication_date:${rdDaysAgoIso(days)},type:article%7Cpreprint%7Creview`;
+        const days = view === 'sota' ? 365 : windowDays;
+        const per = view === 'sota' ? 25 : 18;
+        let filter = `from_publication_date:${rdDaysAgoIso(days)},to_publication_date:${toIsoDateLocal(new Date())},type:article%7Cpreprint%7Creview`;
         if (arxivOnly) filter += `,locations.source.id:${RD_ARXIV_OPENALEX_SOURCE}`;
-        const url = `https://api.openalex.org/works?search=${encodeURIComponent(topic.q)}&filter=${filter}&sort=relevance_score:desc&per-page=${per}&select=${RD_OA_SELECT}&mailto=${RD_MAILTO}`;
+        const sort = view === 'sota' ? 'cited_by_count:desc' : 'publication_date:desc';
+        const url = `https://api.openalex.org/works?search=${encodeURIComponent(topic.q)}&filter=${filter}&sort=${sort}&per-page=${per}&select=${RD_OA_SELECT}&mailto=${RD_MAILTO}`;
         const data = await rdFetchJson(url);
         return (data.results || []).map(w => {
             const loc = w.primary_location || {};
@@ -13637,7 +13648,7 @@ ${JSON.stringify(compact)}`;
     }
 
     async function rdFetchEuropePmc(topic, view, windowDays) {
-        const days = view === 'sota' ? 730 : windowDays;
+        const days = view === 'sota' ? 365 : windowDays;
         const toks = topic.q.toLowerCase().split(/\s+/).filter(w => w.length >= 3 && !RD_STOP.has(w)).slice(0, 5);
         const termQ = toks.map(t => `TITLE_ABS:"${t}"`).join(' AND ');
         const query = `(${termQ}) AND (FIRST_PDATE:[${rdDaysAgoIso(days)} TO ${toIsoDateLocal(new Date())}])`;
@@ -13726,7 +13737,7 @@ ${JSON.stringify(compact)}`;
     }
 
     async function rdFetchCrossref(topic, view, windowDays) {
-        const days = view === 'sota' ? 730 : windowDays;
+        const days = view === 'sota' ? 365 : windowDays;
         const rows = view === 'sota' ? 12 : 10;
         const sort = view === 'sota' ? 'is-referenced-by-count' : 'published';
         const url = `https://api.crossref.org/works?query=${encodeURIComponent(topic.q)}&filter=from-pub-date:${rdDaysAgoIso(days)}&sort=${sort}&order=desc&rows=${rows}&select=DOI,title,published,created,author,container-title,is-referenced-by-count,type,abstract&mailto=${RD_MAILTO}`;
@@ -13750,6 +13761,69 @@ ${JSON.stringify(compact)}`;
                 topicIds: [topic.id],
             });
         });
+    }
+
+    async function rdFetchSemanticScholar(topic, view, windowDays) {
+        const days = view === 'sota' ? 365 : windowDays;
+        const fromIso = rdDaysAgoIso(days);
+        const toIso = toIsoDateLocal(new Date());
+        const limit = view === 'sota' ? 20 : 15;
+        const fields = 'title,url,externalIds,publicationDate,authors,venue,abstract,citationCount,isOpenAccess,publicationTypes';
+        const url = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(topic.q)}&publicationDateOrYear=${fromIso}:${toIso}&fields=${fields}&limit=${limit}`;
+        const data = await rdFetchJson(url, 20000);
+        return (data.data || []).map(p => {
+            const ext = p.externalIds || {};
+            const doi = ext.DOI || '';
+            const types = Array.isArray(p.publicationTypes) ? p.publicationTypes.join(' ').toLowerCase() : '';
+            const isPreprint = /arxiv|biorxiv|medrxiv/i.test(p.venue || '') || Boolean(ext.ArXiv);
+            return rdMakeItem({
+                title: p.title,
+                doi,
+                url: doi ? `https://doi.org/${doi}` : (p.url || (ext.ArXiv ? `https://arxiv.org/abs/${ext.ArXiv}` : '')),
+                date: p.publicationDate || '',
+                authors: (p.authors || []).map(a => a.name),
+                venue: p.venue || (ext.ArXiv ? 'arXiv' : ''),
+                abstract: p.abstract || '',
+                cited: p.citationCount || 0,
+                type: /review/i.test(types) ? 'review' : (isPreprint ? 'preprint' : 'article'),
+                oa: Boolean(p.isOpenAccess),
+                sources: ['Semantic Scholar'],
+                topicIds: [topic.id],
+            });
+        });
+    }
+
+    async function rdFetchDblp(topic, view, windowDays) {
+        const days = view === 'sota' ? 365 : windowDays;
+        const minYear = Number(rdDaysAgoIso(days).slice(0, 4));
+        const h = view === 'sota' ? 15 : 12;
+        const url = `https://dblp.org/search/publ/api?q=${encodeURIComponent(topic.q)}&format=json&h=${h}`;
+        const data = await rdFetchJson(url, 18000);
+        const hits = (data.result && data.result.hits && data.result.hits.hit) || [];
+        return hits.map(hit => {
+            const info = hit.info || {};
+            const yr = parseInt(info.year, 10) || 0;
+            if (yr < minYear) return null;
+            const rawAuthors = info.authors && info.authors.author;
+            const authors = Array.isArray(rawAuthors)
+                ? rawAuthors.map(a => (typeof a === 'string' ? a : a.text)).filter(Boolean)
+                : (rawAuthors ? [typeof rawAuthors === 'string' ? rawAuthors : rawAuthors.text].filter(Boolean) : []);
+            const doi = info.doi || '';
+            return rdMakeItem({
+                title: info.title,
+                doi,
+                url: doi ? `https://doi.org/${doi}` : (info.ee || info.url || ''),
+                date: yr ? `${yr}-01-01` : '',
+                authors,
+                venue: info.venue || '',
+                abstract: '',
+                cited: 0,
+                type: /corr/i.test(String(info.venue || '')) ? 'preprint' : 'article',
+                oa: /corr/i.test(String(info.venue || '')),
+                sources: ['DBLP'],
+                topicIds: [topic.id],
+            });
+        }).filter(Boolean);
     }
 
     async function rdFetchBookmarkJournals(topics) {
@@ -13799,7 +13873,7 @@ ${JSON.stringify(compact)}`;
     }
 
     function rdSourceStatusHtml(status) {
-        const names = { openalex: 'OpenAlex', arxiv: 'arXiv', epmc: 'Europe PMC', crossref: 'Crossref', bookmarks: 'Bookmark Journals' };
+        const names = { openalex: 'OpenAlex', s2: 'Semantic Scholar', arxiv: 'arXiv', epmc: 'Europe PMC', crossref: 'Crossref', dblp: 'DBLP', bookmarks: 'Bookmark Journals' };
         return Object.keys(names).filter(k => status && status[k]).map(k => {
             const s = status[k];
             const cls = s.fail === 0 && s.ok === s.total ? 'np-src-ok' : (s.ok + s.fail < s.total ? 'np-src-wait' : (s.ok ? 'np-src-wait' : 'np-src-fail'));
@@ -13826,7 +13900,7 @@ ${JSON.stringify(compact)}`;
         _researchBusy = true;
         const btn = document.getElementById('research-refresh-btn');
         if (btn) { btn.disabled = true; btn.textContent = 'Filing\u2026'; }
-        const status = { openalex: { ok: 0, fail: 0, total: 0 }, epmc: { ok: 0, fail: 0, total: 0 }, crossref: { ok: 0, fail: 0, total: 0 }, bookmarks: { ok: 0, fail: 0, total: 0 } };
+        const status = { openalex: { ok: 0, fail: 0, total: 0 }, s2: { ok: 0, fail: 0, total: 0 }, epmc: { ok: 0, fail: 0, total: 0 }, crossref: { ok: 0, fail: 0, total: 0 }, dblp: { ok: 0, fail: 0, total: 0 }, bookmarks: { ok: 0, fail: 0, total: 0 } };
         if (prefs.view === 'latest') status.arxiv = { ok: 0, fail: 0, total: 0 };
         let raw = [];
         let live = null;
@@ -13854,8 +13928,10 @@ ${JSON.stringify(compact)}`;
         topics.forEach((t, i) => {
             jobs.push(job('openalex', i * 160, () => rdFetchOpenAlex(t, prefs.view, prefs.windowDays, false)));
             if (prefs.view === 'latest') jobs.push(job('arxiv', i * 160 + 80, () => rdFetchOpenAlex(t, prefs.view, prefs.windowDays, true)));
+            jobs.push(job('s2', i * 220 + 60, () => rdFetchSemanticScholar(t, prefs.view, prefs.windowDays)));
             jobs.push(job('epmc', i * 120, () => rdFetchEuropePmc(t, prefs.view, prefs.windowDays)));
             jobs.push(job('crossref', i * 140 + 40, () => rdFetchCrossref(t, prefs.view, prefs.windowDays)));
+            jobs.push(job('dblp', i * 180 + 100, () => rdFetchDblp(t, prefs.view, prefs.windowDays)));
         });
         jobs.push(job('bookmarks', 50, () => rdFetchBookmarkJournals(topics)));
         try {
@@ -14115,8 +14191,8 @@ ${JSON.stringify(payload)}`;
     // =========================================================================
     // EGYPT LOCAL NEWS (ARABIC): Al-Ahram, Akhbar El-Yom & Egypt Arabic Press
     // =========================================================================
-    const EGYPT_NEWS_CACHE_KEY = 'portal_egypt_news_cache_v1';
-    const EGYPT_NEWS_TTL_MS = 2 * 3600 * 1000;
+    const EGYPT_NEWS_CACHE_KEY = 'portal_egypt_news_cache_v2';
+    const EGYPT_NEWS_TTL_MS = 30 * 60 * 1000;
     let _egyptNewsBusy = false;
     let _egyptNewsFilter = 'all';
 
@@ -14180,9 +14256,11 @@ ${JSON.stringify(payload)}`;
         } finally { clearTimeout(timer); }
     }
 
-    async function egFetchFeed(rssUrl) {
-        try { return await egFetchRssViaJson(rssUrl); }
-        catch (e) { return await egFetchRssViaProxy(rssUrl); }
+    async function egFetchFeed(rssUrl, force = false) {
+        const sep = rssUrl.includes('?') ? '&' : '?';
+        const bustedUrl = force ? `${rssUrl}${sep}_cb=${Date.now()}` : `${rssUrl}${sep}_cb=${Math.floor(Date.now() / 600000)}`;
+        try { return await egFetchRssViaProxy(bustedUrl); }
+        catch (e) { return await egFetchRssViaJson(bustedUrl); }
     }
 
     window.refreshEgyptLocalNews = async function (force = false) {
@@ -14200,14 +14278,14 @@ ${JSON.stringify(payload)}`;
         if (stEl) stEl.textContent = 'جارٍ جلب أحدث أخبار مصر من بوابة الأهرام وأخبار اليوم والصحف المصرية…';
 
         const feeds = [
-            'https://news.google.com/rss/search?q=site:gate.ahram.org.eg&hl=ar&gl=EG&ceid=EG:ar',
-            'https://news.google.com/rss/search?q=site:akhbarelyom.com&hl=ar&gl=EG&ceid=EG:ar',
-            'https://news.google.com/rss/search?q=site:youm7.com+OR+site:almasryalyoum.com+OR+site:masrawy.com&hl=ar&gl=EG&ceid=EG:ar',
-            'https://news.google.com/rss/search?q=site:shorouknews.com+OR+site:elbalad.news+OR+site:bbc.com/arabic&hl=ar&gl=EG&ceid=EG:ar',
+            'https://news.google.com/rss/search?q=site:gate.ahram.org.eg+when:1d&hl=ar&gl=EG&ceid=EG:ar',
+            'https://news.google.com/rss/search?q=site:akhbarelyom.com+when:1d&hl=ar&gl=EG&ceid=EG:ar',
+            'https://news.google.com/rss/search?q=(site:youm7.com+OR+site:almasryalyoum.com+OR+site:masrawy.com)+when:1d&hl=ar&gl=EG&ceid=EG:ar',
+            'https://news.google.com/rss/search?q=(site:shorouknews.com+OR+site:elbalad.news+OR+site:bbc.com/arabic)+when:1d&hl=ar&gl=EG&ceid=EG:ar',
             'https://news.google.com/rss?hl=ar&gl=EG&ceid=EG:ar',
         ];
         try {
-            const settled = await Promise.allSettled(feeds.map(u => egFetchFeed(u)));
+            const settled = await Promise.allSettled(feeds.map(u => egFetchFeed(u, force)));
             const merged = [];
             const seen = new Set();
             settled.forEach((res, idx) => {
@@ -14218,14 +14296,19 @@ ${JSON.stringify(payload)}`;
                     const key = it.title.replace(/[^\u0600-\u06FFa-z0-9]+/gi, '').slice(0, 50);
                     if (!key || seen.has(key)) return;
                     seen.add(key);
+                    it._ts = Date.parse(it.date) || 0;
                     merged.push(it);
                 });
             });
             if (!merged.length) throw new Error('تعذر الاتصال بمصادر الأخبار المصرية حالياً');
-            const newsHour = await synthesizeEgyptNewsHour(merged.slice(0, 30));
+            merged.sort((a, b) => (b._ts || 0) - (a._ts || 0));
+            const cutoff = Date.now() - 48 * 3600 * 1000;
+            const fresh = merged.filter(it => !it._ts || it._ts >= cutoff);
+            const finalItems = fresh.length >= 6 ? fresh : merged;
+            const newsHour = await synthesizeEgyptNewsHour(finalItems.slice(0, 30));
             const bundle = {
                 generatedAt: new Date().toISOString(),
-                items: merged.slice(0, 32),
+                items: finalItems.slice(0, 32),
                 newsHour,
                 brief: newsHour.summary || (cached && cached.brief ? cached.brief : null),
             };
@@ -14560,12 +14643,31 @@ ${JSON.stringify(payload)}`;
                 raw = [targetEntry.title ? `# ${targetEntry.title}` : '', targetEntry.content || ''].filter(Boolean).join('\n').trim();
             }
         } else {
-            raw = db.map(e => {
+            const normChunk = (t, c) => `${String(t || '').trim().toLowerCase()}||${String(c || '').trim().toLowerCase()}`;
+            const seenChunks = new Set();
+            const chunks = [];
+            db.forEach(e => {
                 const t = String(e.title || '').trim();
                 const c = String(e.content || '').trim();
-                if (!t && !c) return '';
-                return t && c ? `## ${t}\n${c}` : (t ? `## ${t}` : c);
-            }).filter(Boolean).join('\n\n---\n\n').trim();
+                if (!t && !c) return;
+                const k = normChunk(t, c);
+                if (seenChunks.has(k)) return;
+                seenChunks.add(k);
+                chunks.push(t && c ? `## ${t}\n${c}` : (t ? `## ${t}` : c));
+            });
+            try {
+                const quickNotes = (typeof getBulletinNotes === 'function' ? getBulletinNotes() : []).slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+                quickNotes.forEach(n => {
+                    const t = String(n.title || '').trim();
+                    const b = String(n.body || '').trim();
+                    if (!t && !b) return;
+                    const k = normChunk(t, b);
+                    if (seenChunks.has(k)) return;
+                    seenChunks.add(k);
+                    chunks.push(t && b ? `## ${t}\n${b}` : (t ? `## ${t}` : b));
+                });
+            } catch (e) { }
+            raw = chunks.join('\n\n---\n\n').trim();
         }
 
         if (!raw) {
@@ -14672,7 +14774,7 @@ Return ONLY JSON: {"action_items":[{"task":"...","due":"YYYY-MM-DD or empty","pr
         const kept = [];
         let mergedCount = 0;
         for (const t of active) {
-            const dup = kept.find(k => inboxTaskSimilarity(k.text || k.title, t.text || t.title) >= 0.62);
+            const dup = kept.find(k => inboxTaskSimilarity(k.text || k.title, t.text || t.title) >= 0.78);
             if (dup) {
                 mergedCount++;
                 if (!dup.due && t.due) dup.due = t.due;
@@ -14696,8 +14798,12 @@ Return ONLY JSON: {"action_items":[{"task":"...","due":"YYYY-MM-DD or empty","pr
             showPortalToast('Need at least 2 active tasks to merge & rank.', 'info');
             return;
         }
-        const btn = document.getElementById('agenda-ai-merge-btn');
-        if (btn) { btn.disabled = true; btn.textContent = 'Merging & Ranking\u2026'; }
+        const mergeBtns = Array.from(document.querySelectorAll('[data-ai-merge-btn], #agenda-ai-merge-btn'));
+        mergeBtns.forEach(b => {
+            b.disabled = true;
+            b.dataset.prevHtml = b.innerHTML;
+            b.textContent = 'Merging & Ranking\u2026';
+        });
         const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
         try {
             if (!apiKey || typeof callGeminiJson !== 'function') {
@@ -14717,7 +14823,7 @@ Return ONLY JSON: {"action_items":[{"task":"...","due":"YYYY-MM-DD or empty","pr
             }));
             const prompt = `You are a thoughtful life-and-executive coach for Dr. Islam Akef Ebeid. Today is ${todayIso}.
 Review his active to-do list from all sources (manual, email inbox, Save-for-Later links, scratchpad):
-1. MERGE & CONSOLIDATE related or duplicate items into ONE clear, actionable task (list all merged "from_indices"). Keep genuinely distinct tasks separate.
+1. MERGE ONLY TRUE DUPLICATES — items that refer to the exact same specific action, deliverable, link, or email thread (for example, the same task synced from both Inbox and Scratchpad). NEVER merge distinct tasks just because they share a broad topic, category, person, or project; when in doubt, keep tasks separate. List merged indices in "from_indices".
 2. RANK every resulting task by importance to a human's life (1-100 "life_score") with the goal of making his life easier, healthier, calmer, and more fulfilling:
    - 85-100: Health, family, well-being, critical deadlines, high-stakes commitments to people.
    - 65-84: Meaningful career/research/teaching progress, grants, creative & fulfilling work.
@@ -14726,18 +14832,36 @@ Review his active to-do list from all sources (manual, email inbox, Save-for-Lat
 3. Assign "life_pillar": one of "Health & Family", "Urgent Deadline", "Career & Research", "Growth & Fulfillment", "Admin & Logistics", "Quick Review".
 
 Return ONLY JSON:
-{"tasks":[{"text":"Clear imperative task","from_indices":[0,2],"priority":"high|milestone|normal","due":"YYYY-MM-DD or empty","life_score":88,"life_pillar":"Career & Research"}]}
+{"tasks":[{"text":"Clear imperative task","from_indices":[0],"priority":"high|milestone|normal","due":"YYYY-MM-DD or empty","life_score":88,"life_pillar":"Career & Research"}]}
 
 ACTIVE TASKS:
 ${JSON.stringify(payload)}`;
             const res = await callGeminiJson(apiKey, prompt, _stickyWorkingFlashModel || 'gemini-3.8-flash', null, { timeoutMs: 35000, maxOutputTokens: 8192 });
             if (Array.isArray(res?.tasks) && res.tasks.length) {
-                const consolidated = res.tasks.map((rt, i) => {
-                    const indices = Array.isArray(rt.from_indices) ? rt.from_indices.map(Number).filter(n => n >= 0 && n < active.length) : [];
-                    const origs = indices.map(n => active[n]).filter(Boolean);
-                    const primary = origs[0] || {};
-                    const mergedSources = Array.from(new Set(origs.flatMap(o => [o.source || 'manual', ...(o.merged_sources || [])])));
-                    return {
+                const tasksAreSameAction = (a, b) => {
+                    if (!a || !b) return false;
+                    if (a.permalink && b.permalink && a.permalink === b.permalink) return true;
+                    if (a.email_subject && b.email_subject && a.email_subject.trim().toLowerCase() === b.email_subject.trim().toLowerCase()) return true;
+                    return inboxTaskSimilarity(a.text || a.title, b.text || b.title) >= 0.35;
+                };
+                const usedIndices = new Set();
+                const consolidated = [];
+                res.tasks.forEach((rt, i) => {
+                    const rawIndices = Array.isArray(rt.from_indices) ? rt.from_indices.map(Number).filter(n => n >= 0 && n < active.length && !usedIndices.has(n)) : [];
+                    const origs = rawIndices.map(n => ({ idx: n, task: active[n] })).filter(x => x.task);
+                    if (!origs.length) return;
+                    const primaryEntry = origs[0];
+                    const compatible = [primaryEntry];
+                    const splitOut = [];
+                    origs.slice(1).forEach(entry => {
+                        if (tasksAreSameAction(primaryEntry.task, entry.task)) compatible.push(entry);
+                        else splitOut.push(entry);
+                    });
+                    compatible.forEach(x => usedIndices.add(x.idx));
+                    const compatTasks = compatible.map(x => x.task);
+                    const primary = compatTasks[0];
+                    const mergedSources = Array.from(new Set(compatTasks.flatMap(o => [o.source || 'manual', ...(o.merged_sources || [])])));
+                    consolidated.push({
                         id: primary.id || (Date.now() + i),
                         task_id: primary.task_id || `merged-task-${Date.now() + i}`,
                         text: String(rt.text || primary.text || '').trim().slice(0, 220),
@@ -14746,18 +14870,32 @@ ${JSON.stringify(payload)}`;
                         done: false,
                         source: primary.source || (mergedSources[0] || 'manual'),
                         merged_sources: mergedSources.length > 1 ? mergedSources : undefined,
-                        permalink: origs.map(o => o.permalink).find(Boolean) || '',
-                        sender: origs.map(o => o.sender).find(Boolean) || '',
-                        email_subject: origs.map(o => o.email_subject).find(Boolean) || '',
+                        permalink: compatTasks.map(o => o.permalink).find(Boolean) || '',
+                        sender: compatTasks.map(o => o.sender).find(Boolean) || '',
+                        email_subject: compatTasks.map(o => o.email_subject).find(Boolean) || '',
                         context: primary.context || '',
                         ai_life_score: Math.max(1, Math.min(100, Number(rt.life_score) || 50)),
                         life_pillar: String(rt.life_pillar || '').trim().slice(0, 32),
                         created_at: primary.created_at || new Date().toISOString(),
-                    };
-                }).filter(t => t.text);
-                const mergedDiff = Math.max(0, active.length - consolidated.length);
-                saveTasks([...consolidated, ...done]);
-                showPortalToast(`AI consolidated ${active.length} tasks into ${consolidated.length} (${mergedDiff} merged) & ranked by life importance`);
+                    });
+                    splitOut.forEach(entry => {
+                        usedIndices.add(entry.idx);
+                        const o = entry.task;
+                        consolidated.push({
+                            ...o,
+                            ai_life_score: o.ai_life_score || Math.max(1, Math.min(100, Number(rt.life_score) || 50)),
+                            life_pillar: o.life_pillar || String(rt.life_pillar || '').trim().slice(0, 32),
+                        });
+                    });
+                });
+                // Never silently drop any active task omitted by the AI
+                active.forEach((t, idx) => {
+                    if (!usedIndices.has(idx)) consolidated.push({ ...t });
+                });
+                const cleanConsolidated = consolidated.filter(t => t.text || t.title);
+                const mergedDiff = Math.max(0, active.length - cleanConsolidated.length);
+                saveTasks([...cleanConsolidated, ...done]);
+                showPortalToast(`AI consolidated ${active.length} tasks into ${cleanConsolidated.length} (${mergedDiff} merged) & ranked by life importance`);
                 return;
             }
         } catch (err) {
@@ -14766,7 +14904,15 @@ ${JSON.stringify(payload)}`;
             saveTasks(loc.tasks);
             showPortalToast(`Merged ${loc.mergedCount} similar task(s) locally & ranked by life importance`, 'info');
         } finally {
-            if (btn) { btn.disabled = false; btn.textContent = 'AI Merge & Rank'; }
+            mergeBtns.forEach(b => {
+                b.disabled = false;
+                if (b.dataset.prevHtml !== undefined) {
+                    b.innerHTML = b.dataset.prevHtml;
+                    delete b.dataset.prevHtml;
+                } else {
+                    b.textContent = '2. AI Deduplicate & Rank';
+                }
+            });
         }
     };
 
@@ -14785,7 +14931,7 @@ ${JSON.stringify(payload)}`;
     }
 
     function npTaskRow(t) {
-        const id = Number(t.id);
+        const id = escapeHtml(String(t.id));
         const inbox = t.source === 'inbox';
         const rem = t.source === 'remember';
         const scr = t.source === 'scratchpad';
@@ -14802,12 +14948,12 @@ ${JSON.stringify(payload)}`;
         ].filter(Boolean).join('');
         return `
             <div class="np-task ${t.done ? 'is-done' : ''}">
-                <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTask(${id})" aria-label="Mark done">
+                <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTask('${id}')" aria-label="Mark done">
                 <div class="np-task-body">
                     <div class="np-task-text">${escapeHtml(t.text || t.title || '')}</div>
                     ${chips ? `<div class="np-task-meta">${chips}</div>` : ''}
                 </div>
-                <button type="button" class="np-x" onclick="deleteTask(${id})" title="Remove task">&#10005;</button>
+                <button type="button" class="np-x" onclick="deleteTask('${id}')" title="Remove task">&#10005;</button>
             </div>`;
     }
 
@@ -14855,15 +15001,33 @@ ${JSON.stringify(payload)}`;
         refreshEgyptLocalNews(false);
     };
 
+    let _morningEditionBusy = false;
     window.refreshMorningNewsEdition = async function () {
+        if (_morningEditionBusy) return;
+        _morningEditionBusy = true;
+        const edBtn = document.getElementById('np-refresh-edition-btn');
+        const origEdHtml = edBtn ? edBtn.innerHTML : '';
+        if (edBtn) {
+            edBtn.disabled = true;
+            edBtn.textContent = 'Refreshing\u2026';
+        }
         showPortalToast('Refreshing today\u2019s edition\u2026', 'info');
         setNewsDate();
-        const jobs = [];
-        if (typeof window.refreshDashboardWeather === 'function') jobs.push(Promise.resolve(window.refreshDashboardWeather(true)));
-        if (typeof window.refreshDashboardCuratedNews === 'function') jobs.push(Promise.resolve(window.refreshDashboardCuratedNews(false)));
-        jobs.push(refreshResearchDesk(true));
-        jobs.push(refreshEgyptLocalNews(true));
-        await Promise.allSettled(jobs);
+        try {
+            renderNewsAgenda(getStoredTasks());
+            const jobs = [];
+            if (typeof window.refreshDashboardWeather === 'function') jobs.push(Promise.resolve(window.refreshDashboardWeather(true)));
+            if (typeof window.refreshDashboardCuratedNews === 'function') jobs.push(Promise.resolve(window.refreshDashboardCuratedNews(false)));
+            jobs.push(refreshResearchDesk(true));
+            jobs.push(refreshEgyptLocalNews(true));
+            await Promise.allSettled(jobs);
+        } finally {
+            _morningEditionBusy = false;
+            if (edBtn) {
+                edBtn.disabled = false;
+                edBtn.innerHTML = origEdHtml || 'Refresh Edition';
+            }
+        }
     };
 
     window.__initDashboardIntelWidgets = function () {
@@ -14897,7 +15061,7 @@ ${JSON.stringify(payload)}`;
             if (prof) renderSemanticInterestProfileUI(prof);
         } catch (e) { }
 
-        const todayISO = new Date().toISOString().slice(0, 10);
+        const todayISO = toIsoDateLocal(new Date());
         try {
             const cachedNews = JSON.parse(localStorage.getItem(NEWS_CACHE_KEY) || 'null');
             if (cachedNews && cachedNews.dateKey === todayISO && Array.isArray(cachedNews.stories) && cachedNews.stories.length) {
