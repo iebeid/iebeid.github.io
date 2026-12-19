@@ -781,14 +781,33 @@ def export_public_content(conn: sqlite3.Connection):
                     """,
                     (latest_ed,),
                 ).fetchall()
+                cat_caps = {
+                    "global": 10,
+                    "local_us": 8,
+                    "local_eg": 8,
+                    "personal_admin": 12,
+                    "science_latest": 12,
+                    "science_sota": 12,
+                }
+                seen_norm_titles = set()
                 for nr in ni_rows:
+                    cat = nr[5]
+                    if cat not in morning_news_bundle["categories"]:
+                        continue
+                    if len(morning_news_bundle["categories"][cat]) >= cat_caps.get(cat, 10):
+                        continue
+                    norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", (nr[2] or "").lower())[:70]
+                    if norm_t and norm_t in seen_norm_titles:
+                        continue
+                    if norm_t:
+                        seen_norm_titles.add(norm_t)
                     item_obj = {
                         "id": nr[0],
                         "source_name": nr[1],
                         "title": nr[2],
                         "url": nr[3],
                         "brief_summary": nr[4],
-                        "category": nr[5],
+                        "category": cat,
                         "language": nr[6],
                         "authors": nr[7],
                         "venue": nr[8],
@@ -798,8 +817,7 @@ def export_public_content(conn: sqlite3.Connection):
                         "edition_date": nr[12],
                     }
                     morning_news_bundle["items"].append(item_obj)
-                    if nr[5] in morning_news_bundle["categories"]:
-                        morning_news_bundle["categories"][nr[5]].append(item_obj)
+                    morning_news_bundle["categories"][cat].append(item_obj)
         prof_path = DATA_DIR / "interest_profile.json"
         if prof_path.exists():
             prof_data = json.loads(prof_path.read_text(encoding="utf-8"))

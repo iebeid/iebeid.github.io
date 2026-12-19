@@ -157,7 +157,7 @@ def call_gemini_json(api_key: str, prompt: str, models=None, timeout: int = 20) 
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "maxOutputTokens": 4096,
+                "maxOutputTokens": 8192,
             },
         }
         req = urllib.request.Request(

@@ -5721,8 +5721,13 @@ ${manifest}`;
             const dueChip = t.done ? '' : renderTaskDueChip(t.due);
 
             const safeTaskId = escapeHtml(String(t.id));
+            const isMergeSel = _taskMergeMode && !t.done && _taskMergeSelectedIds.has(String(t.id));
+            const mergeToggle = (_taskMergeMode && !t.done)
+                ? `<button type="button" onclick="toggleTaskForMerge('${safeTaskId}')" class="px-1.5 py-0.5 rounded text-[10px] font-bold border transition flex-shrink-0 ${isMergeSel ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-slate-900 text-slate-300 border-slate-600 hover:border-amber-400'}">${isMergeSel ? 'Selected' : 'Select'}</button>`
+                : '';
             return `
-                <li class="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/60 gap-3 group">
+                <li class="flex items-center justify-between p-2.5 rounded-lg ${isMergeSel ? 'bg-amber-500/15 border border-amber-400/60' : 'bg-slate-800/80 border border-slate-700/60'} gap-3 group">
+                    ${mergeToggle}
                     <label class="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0" title="${escapeHtml(isInbox ? `${t.text}\n${inboxTitle}` : (t.text || ''))}">
                         <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTask('${safeTaskId}')" 
                             class="rounded border-slate-700 bg-slate-900 text-emerald-600 focus:ring-emerald-500 h-4 w-4">
@@ -14930,11 +14935,102 @@ ${JSON.stringify(payload)}`;
         return `<span class="np-chip">Due ${label}</span>`;
     }
 
+    // ---- Manual Task Merge (shared across Morning News Agenda & Scratchpad Hub) ----
+    let _taskMergeMode = false;
+    const _taskMergeSelectedIds = new Set();
+
+    function updateTaskMergeButtons() {
+        const count = _taskMergeSelectedIds.size;
+        document.querySelectorAll('[data-task-merge-toggle]').forEach(btn => {
+            btn.classList.toggle('is-on', _taskMergeMode);
+            btn.textContent = _taskMergeMode ? 'Cancel Merge' : 'Merge Tasks';
+        });
+        document.querySelectorAll('[data-task-merge-confirm]').forEach(btn => {
+            const show = _taskMergeMode && count >= 2;
+            btn.classList.toggle('hidden', !show);
+            btn.textContent = `Merge Selected (${count})`;
+        });
+    }
+
+    window.toggleTaskMergeMode = function () {
+        _taskMergeMode = !_taskMergeMode;
+        if (!_taskMergeMode) _taskMergeSelectedIds.clear();
+        updateTaskMergeButtons();
+        renderTasks();
+    };
+
+    window.toggleTaskForMerge = function (id) {
+        const key = String(id);
+        if (_taskMergeSelectedIds.has(key)) _taskMergeSelectedIds.delete(key);
+        else _taskMergeSelectedIds.add(key);
+        updateTaskMergeButtons();
+        renderTasks();
+    };
+
+    window.mergeSelectedTasks = function () {
+        if (_taskMergeSelectedIds.size < 2) {
+            showPortalToast('Select at least 2 active tasks to merge.', 'info');
+            return;
+        }
+        const all = getStoredTasks().slice();
+        const selected = all.filter(t => _taskMergeSelectedIds.has(String(t.id)));
+        if (selected.length < 2) return;
+
+        const defaultTitle = selected[0].text || selected[0].title || '';
+        const chosenTitle = window.prompt(
+            `Merge ${selected.length} tasks into one.\nEdit the merged task title:`,
+            defaultTitle
+        );
+        if (chosenTitle === null) return; // cancelled
+        const finalTitle = chosenTitle.trim() || defaultTitle;
+
+        const prioRank = { normal: 1, high: 2, milestone: 3 };
+        let bestPrio = 'normal';
+        let earliestDue = '';
+        let permalink = '';
+        const srcSet = new Set();
+        selected.forEach(t => {
+            const p = String(t.priority || 'normal').toLowerCase();
+            if ((prioRank[p] || 1) > (prioRank[bestPrio] || 1)) bestPrio = p;
+            if (t.due && /^\d{4}-\d{2}-\d{2}$/.test(String(t.due))) {
+                if (!earliestDue || String(t.due) < earliestDue) earliestDue = String(t.due);
+            }
+            if (!permalink && t.permalink) permalink = t.permalink;
+            srcSet.add(t.source || 'manual');
+            if (Array.isArray(t.merged_sources)) t.merged_sources.forEach(s => srcSet.add(s));
+        });
+
+        const primary = selected[0];
+        const mergedTask = {
+            ...primary,
+            text: finalTitle.slice(0, 240),
+            priority: bestPrio,
+            due: earliestDue || primary.due || '',
+            permalink: permalink || primary.permalink || '',
+            merged_sources: srcSet.size > 1 ? Array.from(srcSet) : primary.merged_sources,
+            done: false,
+        };
+
+        const mergedIds = new Set(selected.map(t => String(t.id)));
+        const remaining = all.filter(t => !mergedIds.has(String(t.id)));
+        remaining.unshift(mergedTask);
+
+        _taskMergeMode = false;
+        _taskMergeSelectedIds.clear();
+        updateTaskMergeButtons();
+        saveTasks(remaining);
+        showPortalToast(`Merged ${selected.length} tasks into "${finalTitle.slice(0, 50)}" (synced with Hub).`);
+    };
+
     function npTaskRow(t) {
         const id = escapeHtml(String(t.id));
         const inbox = t.source === 'inbox';
         const rem = t.source === 'remember';
         const scr = t.source === 'scratchpad';
+        const isMergeSel = _taskMergeMode && !t.done && _taskMergeSelectedIds.has(id);
+        const mergeBtn = (_taskMergeMode && !t.done)
+            ? `<button type="button" class="np-btn ${isMergeSel ? 'is-on' : ''}" style="padding:2px 6px;font-size:.62rem" onclick="toggleTaskForMerge('${id}')">${isMergeSel ? 'Selected' : 'Select'}</button>`
+            : '';
         const subj = inbox ? `From ${t.sender || t.inbox || 'email'}${t.email_subject ? ` \u2014 ${t.email_subject}` : ''}` : (t.context || '');
         const chips = [
             !t.done && t._lifePillar ? `<span class="np-chip" title="Dynamic life-importance score: ${t._lifeScore}/100">${escapeHtml(t._lifePillar)} &middot; ${t._lifeScore}</span>` : '',
@@ -14947,7 +15043,8 @@ ${JSON.stringify(payload)}`;
             t.context && !rem ? `<span class="np-chip">${escapeHtml(t.context)}</span>` : '',
         ].filter(Boolean).join('');
         return `
-            <div class="np-task ${t.done ? 'is-done' : ''}">
+            <div class="np-task ${t.done ? 'is-done' : ''}"${isMergeSel ? ' style="outline:1px solid var(--np-accent);background:rgba(245,158,11,.08)"' : ''}>
+                ${mergeBtn}
                 <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTask('${id}')" aria-label="Mark done">
                 <div class="np-task-body">
                     <div class="np-task-text">${escapeHtml(t.text || t.title || '')}</div>
@@ -15005,10 +15102,12 @@ ${JSON.stringify(payload)}`;
     }
 
     function mnCardHtml(it, isRtl = false) {
+        const rel = Number(it.relevance_score || 0);
         const metaBits = [
             it.source_name ? escapeHtml(it.source_name) : '',
             it.published_at ? escapeHtml(String(it.published_at).slice(0, 16)) : '',
             it.cited_by_count > 0 ? `${Number(it.cited_by_count).toLocaleString()} citations` : '',
+            rel > 0 ? `${rel}% match` : '',
         ].filter(Boolean).join(' &middot; ');
         const authors = it.authors ? `<div class="np-by">${escapeHtml(it.authors)}</div>` : '';
         const href = it.url ? escapeHtml(it.url) : '#';
@@ -15048,17 +15147,20 @@ ${JSON.stringify(payload)}`;
             srcMetaEl.textContent = `${mn.source_count || 0} sources · ${total} items`;
         }
 
+        const byRelevance = (arr) => (Array.isArray(arr) ? arr.slice().sort((a, b) => (Number(b.relevance_score || 0) - Number(a.relevance_score || 0)) || (Number(b.cited_by_count || 0) - Number(a.cited_by_count || 0))) : []);
+
         const renderList = (el, list, emptyMsg, isRtl = false) => {
             if (!el) return;
-            if (!Array.isArray(list) || !list.length) {
+            const sorted = byRelevance(list);
+            if (!sorted.length) {
                 el.innerHTML = `<div class="np-empty">${emptyMsg}</div>`;
                 return;
             }
-            el.innerHTML = `<div class="np-research-cols">${list.map(x => mnCardHtml(x, isRtl)).join('')}</div>`;
+            el.innerHTML = `<div class="np-research-cols">${sorted.map(x => mnCardHtml(x, isRtl)).join('')}</div>`;
         };
 
         if (globalEl) {
-            const gl = cats.global || [];
+            const gl = byRelevance(cats.global || []);
             if (!gl.length) {
                 globalEl.innerHTML = '<div class="np-empty">No global edition items yet. Run <code>python scripts/build_morning_news.py</code> to fetch from <code>newssources</code>.</div>';
             } else {

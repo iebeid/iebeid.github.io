@@ -104,7 +104,7 @@ def parse_rss_or_atom(xml_text: str, source_name: str, scope_hint: str, lang: st
             items.append({
                 "title": title[:260],
                 "url": link,
-                "raw_text": desc[:600],
+                "raw_text": desc[:1400],
                 "published_at": pub[:40],
                 "scope_hint": scope_hint,
                 "language": lang,
@@ -136,7 +136,7 @@ def parse_rss_or_atom(xml_text: str, source_name: str, scope_hint: str, lang: st
         items.append({
             "title": title[:260],
             "url": link,
-            "raw_text": desc[:600],
+            "raw_text": desc[:1400],
             "published_at": pub[:40],
             "scope_hint": scope_hint,
             "language": lang,
@@ -551,8 +551,10 @@ def local_categorize_and_summarize(item: dict, keywords: list) -> dict:
             cat = "global"
 
     raw = (item.get("brief_summary") or item.get("raw_text") or "").strip()
-    if len(raw) > 280:
-        raw = raw[:277].rsplit(" ", 1)[0] + "…"
+    if len(raw) > 520:
+        cut = raw[:520]
+        last_period = max(cut.rfind(". "), cut.rfind("؟ "), cut.rfind("۔ "), cut.rfind("، "))
+        raw = (cut[: last_period + 1] if last_period > 220 else cut.rsplit(" ", 1)[0] + "…").strip()
 
     hay = f"{item.get('title', '')} {raw}".lower()
     hits = sum(1 for kw in keywords if kw and kw.lower() in hay)
@@ -566,8 +568,8 @@ def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> 
         return [local_categorize_and_summarize(it, keywords) for it in items]
 
     out = [None] * len(items)
-    batch_size = 45
-    summary_ctx = str(profile.get("semantic_summary") or "")[:500]
+    batch_size = 20
+    summary_ctx = str(profile.get("semantic_summary") or "")[:650]
     batches = [(start, items[start : start + batch_size]) for start in range(0, len(items), batch_size)]
 
     def _process_batch(start_and_chunk):
@@ -575,15 +577,15 @@ def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> 
         payload = [
             {
                 "i": start + offset,
-                "title": it["title"][:160],
-                "snippet": (it.get("raw_text") or "")[:240],
+                "title": it["title"][:180],
+                "snippet": (it.get("raw_text") or "")[:750],
                 "source": it.get("source_name", ""),
                 "hint": it.get("scope_hint", "auto"),
                 "lang": it.get("language", "en"),
             }
             for offset, it in enumerate(chunk)
         ]
-        prompt = f"""Summarize and categorize each news/paper item for Dr. Islam Akef Ebeid.
+        prompt = f"""You are a concise, informative executive news editor summarizing and ranking items for Dr. Islam Akef Ebeid.
 User profile: {summary_ctx}
 
 Rules:
@@ -594,8 +596,12 @@ Rules:
   - "personal_admin": personal/administrative email items
   - "science_latest": recent scholarly research papers or preprints
   - "science_sota": highly-cited / state-of-the-art research papers
-- "brief_summary": 1-2 crisp factual sentences (Arabic if lang="ar").
-- "relevance_score": integer 0-100 based on fit with the user profile.
+- "brief_summary": Write 3 to 4 COMPLETE, well-formed sentences (45-85 words) giving real context: what happened (or what the paper introduces/finds), the key people/methods/organizations involved, and why it matters. Do NOT repeat the headline verbatim or cut off mid-sentence. Keep Arabic if lang="ar".
+- "relevance_score": integer 10-98 using the FULL range (avoid clustering everything at 70-80):
+  - 85-98: direct hit on his core research (proteomics, GNNs, biomedical KGs, ER/data quality, AI life sciences), direct university/funding/admin relevance, or major breaking impact
+  - 60-84: strong overlap with his domains, AI/computing/higher-ed, key Egypt/US news
+  - 35-59: moderately useful general/world news
+  - 10-34: tangentially related or low-signal filler (will be filtered out)
 
 Return ONLY JSON: {{"items":[{{"i":0,"brief_summary":"...","category":"global","relevance_score":72}}]}}
 
@@ -611,7 +617,7 @@ ITEMS:
                     if cat not in VALID_CATEGORIES:
                         cat = local_categorize_and_summarize(items[idx], keywords)["category"]
                     rows.append((idx, {
-                        "brief_summary": str(row.get("brief_summary") or "").strip()[:400],
+                        "brief_summary": str(row.get("brief_summary") or "").strip()[:900],
                         "category": cat,
                         "relevance_score": max(0, min(100, int(row.get("relevance_score") or 50))),
                     }))
