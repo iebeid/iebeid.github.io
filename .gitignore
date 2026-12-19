@@ -13,6 +13,8 @@ data/bookmarks.json
 data/portal_private_bundle.json
 data/portal_2fa_setup.html
 data/.portal_sync_passcode
+data/.env
+data/interest_profile.json
 
 # OS Files
 .DS_Store

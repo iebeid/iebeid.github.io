@@ -742,6 +742,71 @@ def export_public_content(conn: sqlite3.Connection):
         "xlpm_datasets": xlpm_datasets,
     }
 
+    # Export consolidated Morning News (STRICTLY PRIVATE: portal_bundle only)
+    morning_news_bundle = {
+        "edition_date": None,
+        "generated_at": None,
+        "source_count": 0,
+        "items": [],
+        "categories": {
+            "global": [],
+            "local_us": [],
+            "local_eg": [],
+            "personal_admin": [],
+            "science_latest": [],
+            "science_sota": [],
+        },
+        "profile_summary": "",
+    }
+    try:
+        tbl_names = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "newssources" in tbl_names:
+            morning_news_bundle["source_count"] = cur.execute(
+                "SELECT COUNT(*) FROM newssources WHERE enabled = 1"
+            ).fetchone()[0]
+        if "news_items" in tbl_names:
+            latest_ed = cur.execute("SELECT MAX(edition_date) FROM news_items").fetchone()[0]
+            if latest_ed:
+                morning_news_bundle["edition_date"] = latest_ed
+                morning_news_bundle["generated_at"] = cur.execute(
+                    "SELECT MAX(created_at) FROM news_items WHERE edition_date = ?", (latest_ed,)
+                ).fetchone()[0]
+                ni_rows = cur.execute(
+                    """
+                    SELECT id, source_name, title, url, brief_summary, category, language,
+                           authors, venue, cited_by_count, published_at, relevance_score, edition_date
+                    FROM news_items
+                    WHERE edition_date = ?
+                    ORDER BY relevance_score DESC, cited_by_count DESC, id DESC
+                    """,
+                    (latest_ed,),
+                ).fetchall()
+                for nr in ni_rows:
+                    item_obj = {
+                        "id": nr[0],
+                        "source_name": nr[1],
+                        "title": nr[2],
+                        "url": nr[3],
+                        "brief_summary": nr[4],
+                        "category": nr[5],
+                        "language": nr[6],
+                        "authors": nr[7],
+                        "venue": nr[8],
+                        "cited_by_count": nr[9],
+                        "published_at": nr[10],
+                        "relevance_score": nr[11],
+                        "edition_date": nr[12],
+                    }
+                    morning_news_bundle["items"].append(item_obj)
+                    if nr[5] in morning_news_bundle["categories"]:
+                        morning_news_bundle["categories"][nr[5]].append(item_obj)
+        prof_path = DATA_DIR / "interest_profile.json"
+        if prof_path.exists():
+            prof_data = json.loads(prof_path.read_text(encoding="utf-8"))
+            morning_news_bundle["profile_summary"] = str(prof_data.get("semantic_summary") or "")
+    except Exception as e:
+        print(f"[WARN] Could not export morning_news slice: {e}")
+
     portal_bundle = {
         "portal_tasks": portal_tasks,
         "portal_scratches": {
@@ -753,6 +818,7 @@ def export_public_content(conn: sqlite3.Connection):
         "portal_passwords": portal_passwords,
         "portal_projects_bundle": portal_projects_bundle,
         "site_placement_slots": site_placement_slots,
+        "morning_news": morning_news_bundle,
     }
 
     PUBLIC_JSON_PATH.parent.mkdir(parents=True, exist_ok=True)

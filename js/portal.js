@@ -14995,95 +14995,119 @@ ${JSON.stringify(payload)}`;
         if (el) el.textContent = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
     }
 
-    window.__onMorningNewsShown = function () {
-        try { setNewsDate(); renderNewsAgenda(getStoredTasks()); } catch (e) { }
-        refreshResearchDesk(false);
-        refreshEgyptLocalNews(false);
-    };
+    // ---- Consolidated Backend-Driven Morning News Renderer -----------------------
+    let _consolidatedScienceTab = 'latest';
 
-    let _morningEditionBusy = false;
-    window.refreshMorningNewsEdition = async function () {
-        if (_morningEditionBusy) return;
-        _morningEditionBusy = true;
-        const edBtn = document.getElementById('np-refresh-edition-btn');
-        const origEdHtml = edBtn ? edBtn.innerHTML : '';
-        if (edBtn) {
-            edBtn.disabled = true;
-            edBtn.textContent = 'Refreshing\u2026';
-        }
-        showPortalToast('Refreshing today\u2019s edition\u2026', 'info');
-        setNewsDate();
-        try {
-            renderNewsAgenda(getStoredTasks());
-            const jobs = [];
-            if (typeof window.refreshDashboardWeather === 'function') jobs.push(Promise.resolve(window.refreshDashboardWeather(true)));
-            if (typeof window.refreshDashboardCuratedNews === 'function') jobs.push(Promise.resolve(window.refreshDashboardCuratedNews(false)));
-            jobs.push(refreshResearchDesk(true));
-            jobs.push(refreshEgyptLocalNews(true));
-            await Promise.allSettled(jobs);
-        } finally {
-            _morningEditionBusy = false;
-            if (edBtn) {
-                edBtn.disabled = false;
-                edBtn.innerHTML = origEdHtml || 'Refresh Edition';
+    function getConsolidatedMorningNews() {
+        return (window.__PORTAL_DATABASE && window.__PORTAL_DATABASE.morning_news)
+            || (window.__SITE_DATABASE && window.__SITE_DATABASE.morning_news)
+            || null;
+    }
+
+    function mnCardHtml(it, isRtl = false) {
+        const metaBits = [
+            it.source_name ? escapeHtml(it.source_name) : '',
+            it.published_at ? escapeHtml(String(it.published_at).slice(0, 16)) : '',
+            it.cited_by_count > 0 ? `${Number(it.cited_by_count).toLocaleString()} citations` : '',
+        ].filter(Boolean).join(' &middot; ');
+        const authors = it.authors ? `<div class="np-by">${escapeHtml(it.authors)}</div>` : '';
+        const href = it.url ? escapeHtml(it.url) : '#';
+        const dirAttr = isRtl ? ' dir="rtl" lang="ar"' : '';
+        return `
+            <article class="np-item"${dirAttr}>
+                <a class="np-hl" href="${href}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title || '')}</a>
+                ${authors}
+                ${metaBits ? `<div class="np-meta">${metaBits}</div>` : ''}
+                ${it.brief_summary ? `<p>${escapeHtml(it.brief_summary)}</p>` : ''}
+            </article>`;
+    }
+
+    function renderConsolidatedMorningNews() {
+        const mn = getConsolidatedMorningNews();
+        const updEl = document.getElementById('np-updated');
+        const srcMetaEl = document.getElementById('np-source-meta');
+        const globalEl = document.getElementById('news-global-body');
+        const usEl = document.getElementById('news-local-us-body');
+        const egEl = document.getElementById('news-local-eg-body');
+        const personalEl = document.getElementById('news-personal-body');
+        const sciEl = document.getElementById('news-science-body');
+        if (!globalEl && !usEl && !egEl && !personalEl && !sciEl) return;
+
+        if (!mn) return;
+        const cats = mn.categories || {};
+        if (updEl) {
+            if (mn.generated_at) {
+                const t = new Date(mn.generated_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+                updEl.textContent = `Updated ${t}`;
+            } else {
+                updEl.textContent = 'Ready for first run';
             }
         }
+        if (srcMetaEl) {
+            const total = Array.isArray(mn.items) ? mn.items.length : 0;
+            srcMetaEl.textContent = `${mn.source_count || 0} sources · ${total} items`;
+        }
+
+        const renderList = (el, list, emptyMsg, isRtl = false) => {
+            if (!el) return;
+            if (!Array.isArray(list) || !list.length) {
+                el.innerHTML = `<div class="np-empty">${emptyMsg}</div>`;
+                return;
+            }
+            el.innerHTML = `<div class="np-research-cols">${list.map(x => mnCardHtml(x, isRtl)).join('')}</div>`;
+        };
+
+        if (globalEl) {
+            const gl = cats.global || [];
+            if (!gl.length) {
+                globalEl.innerHTML = '<div class="np-empty">No global edition items yet. Run <code>python scripts/build_morning_news.py</code> to fetch from <code>newssources</code>.</div>';
+            } else {
+                const lead = gl[0];
+                const rest = gl.slice(1, 13);
+                globalEl.innerHTML = `<div class="np-research-top"><div class="np-lead">${mnCardHtml(lead)}</div><div class="np-side">${rest.slice(0, 4).map(x => mnCardHtml(x)).join('')}</div></div>` +
+                    (rest.length > 4 ? `<div class="np-research-cols">${rest.slice(4).map(x => mnCardHtml(x)).join('')}</div>` : '');
+            }
+        }
+
+        renderList(usEl, (cats.local_us || []).slice(0, 10), 'No US local items in this edition yet.');
+        renderList(egEl, (cats.local_eg || []).slice(0, 10), 'لا توجد أخبار مصرية في هذه النسخة بعد.', true);
+        renderList(personalEl, (cats.personal_admin || []).slice(0, 12), 'No personal or administrative email briefs yet. Configure <code>GMAIL_BRIDGE_URL</code> and <code>GMAIL_BRIDGE_TOKEN</code> in <code>data/.env</code>.');
+
+        if (sciEl) {
+            const latBtn = document.getElementById('science-tab-latest');
+            const sotaBtn = document.getElementById('science-tab-sota');
+            if (latBtn) latBtn.classList.toggle('is-on', _consolidatedScienceTab === 'latest');
+            if (sotaBtn) sotaBtn.classList.toggle('is-on', _consolidatedScienceTab === 'sota');
+            const sciList = _consolidatedScienceTab === 'sota' ? (cats.science_sota || []) : (cats.science_latest || []);
+            renderList(
+                sciEl,
+                sciList.slice(0, 16),
+                _consolidatedScienceTab === 'sota'
+                    ? 'No state-of-the-art papers cached in this edition yet.'
+                    : 'No latest research papers cached in this edition yet.'
+            );
+        }
+    }
+
+    window.setConsolidatedScienceTab = function (tab) {
+        _consolidatedScienceTab = tab === 'sota' ? 'sota' : 'latest';
+        renderConsolidatedMorningNews();
+    };
+
+    window.__onMorningNewsShown = function () {
+        try { setNewsDate(); renderNewsAgenda(getStoredTasks()); renderConsolidatedMorningNews(); } catch (e) { }
     };
 
     window.__initDashboardIntelWidgets = function () {
-        // 0. The Morning News edition chrome, Science Desk (cached) & Agenda
-        try { setNewsDate(); renderResearchDesk(); renderNewsAgenda(getStoredTasks()); try { const eg = JSON.parse(localStorage.getItem(EGYPT_NEWS_CACHE_KEY) || 'null'); if (eg) renderEgyptLocalNews(eg); } catch (e2) {} } catch (e) { console.warn('[Morning News] init', e); }
-
-        // 1. Weather, Forecast & Location
-        detectDashboardWeatherLocation(false);
-
-        // 2. Multi-Inbox News Synthesis (2-Stage Email Extraction -> Synthesized News)
-        hydrateInboxBridgeForm();
         try {
-            const cachedInbox = JSON.parse(localStorage.getItem(INBOX_NEWS_CACHE_KEY) || 'null');
-            if (cachedInbox && cachedInbox.synthesis) {
-                renderDashboardInboxNews(cachedInbox);
-            } else if (getInboxBridges().some(b => b.enabled !== false)) {
-                const bodyEl = document.getElementById('dashboard-inbox-news-body');
-                if (bodyEl) {
-                    bodyEl.innerHTML = `
-                        <div class="bg-slate-950/60 border border-slate-800/80 rounded-xl p-5 text-center space-y-2.5">
-                            <p class="text-xs text-slate-300">Your Gmail inbox bridge is connected. Click <strong>Synthesize News</strong> to extract summaries from every email and generate your synthesized news briefing.</p>
-                            <button type="button" onclick="refreshDashboardInboxNews(true)" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Synthesize Inbox News Now</button>
-                        </div>`;
-                }
-            }
-        } catch (e) { }
-
-        // 3. Semantic Curated News
-        try {
-            const prof = JSON.parse(localStorage.getItem(NEWS_PROFILE_KEY) || 'null');
-            if (prof) renderSemanticInterestProfileUI(prof);
-        } catch (e) { }
-
-        const todayISO = toIsoDateLocal(new Date());
-        try {
-            const cachedNews = JSON.parse(localStorage.getItem(NEWS_CACHE_KEY) || 'null');
-            if (cachedNews && cachedNews.dateKey === todayISO && Array.isArray(cachedNews.stories) && cachedNews.stories.length) {
-                renderDashboardCuratedNews(cachedNews);
-                return;
-            }
-        } catch (e) { }
-
-        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
-        if (apiKey) {
-            refreshDashboardCuratedNews(false);
-        } else {
-            const listEl = document.getElementById('dashboard-news-list');
-            if (listEl) {
-                listEl.innerHTML = `
-                    <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-5 text-center space-y-2.5">
-                        <p class="text-xs text-slate-300">Add your <strong>Gemini API Key</strong> in Settings &amp; Security to parse your website content and generate today&apos;s semantic news briefing.</p>
-                        <button type="button" onclick="switchTab('tab-settings')" class="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold">Open Settings &amp; Security</button>
-                    </div>
-                `;
-            }
+            setNewsDate();
+            renderNewsAgenda(getStoredTasks());
+            renderConsolidatedMorningNews();
+        } catch (e) {
+            console.warn('[Morning News] init', e);
         }
+        // Keep Weather widget intact as requested
+        detectDashboardWeatherLocation(false);
     };
 
 })();
