@@ -36,6 +36,9 @@ dist/
 
 # Local SQLite Content & Vault Databases (Never Commit / Private)
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 content.db
@@ -43,3 +46,11 @@ data/*.db
 data/*.sqlite
 data/*.sqlite3
 data/ai_discovery_cache.json
+
+# Google Drive Cloud Shortcut Stubs (unreadable by Git)
+*.gscript
+*.gdoc
+*.gsheet
+*.gslides
+*.gdraw
+*.gform

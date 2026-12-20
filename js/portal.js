@@ -138,12 +138,25 @@
             throw new Error('2FA Gateway URL is not configured.');
         }
         // Use text/plain so Google Apps Script Web Apps do not fail CORS preflight (OPTIONS)
-        const resp = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify(payload || {}),
-            cache: 'no-store',
-        });
+        let resp;
+        try {
+            resp = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify(payload || {}),
+                redirect: 'follow',
+            });
+        } catch (err) {
+            const rawMsg = (err && err.message) ? err.message : String(err);
+            if (/failed to fetch|networkerror|load failed/i.test(rawMsg)) {
+                const isDevUrl = /\/dev(\?|$)/i.test(url);
+                const hint = isDevUrl
+                    ? 'Your URL ends in /dev (test URL). Use the deployed /exec URL instead.'
+                    : 'Check that: (1) Apps Script is deployed as a Web App ending in /exec with "Who has access: Anyone", (2) no ad-blocker/Brave Shields is blocking script.google.com, and (3) your browser is online.';
+                throw new Error(`${rawMsg}. ${hint}`);
+            }
+            throw err;
+        }
         const raw = await resp.text();
         let data;
         try {
@@ -473,6 +486,8 @@
                     remember: Boolean(remember),
                 });
             } catch (netErr) {
+                const gwPanel = document.getElementById('gateway-config-panel');
+                if (gwPanel) gwPanel.classList.remove('hidden');
                 return { ok: false, error: `Could not reach 2FA Gateway: ${netErr.message}` };
             }
             if (!gwRes || !gwRes.ok) {
