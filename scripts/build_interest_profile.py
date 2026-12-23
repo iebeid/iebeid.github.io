@@ -7,7 +7,9 @@ Also creates and idempotently seeds the `newssources` and `news_items` tables.
 """
 
 import argparse
+import concurrent.futures
 import hashlib
+import html as html_lib
 import json
 import os
 import re
@@ -33,6 +35,35 @@ IGNORED_DOMAINS = {
     "youtube.com", "www.youtube.com", "youtu.be", "wikipedia.org", "en.wikipedia.org",
     "localhost", "127.0.0.1", "chrome", "bit.ly", "t.co",
 }
+
+UTILITY_NON_NEWS_DOMAINS = {
+    "zoom.us", "teams.microsoft.com", "chase.com", "bankofamerica.com",
+    "fidelity.com", "paypal.com", "venmo.com", "usps.com", "ups.com",
+    "fedex.com", "amazon.com", "walmart.com", "target.com", "instructure.com",
+    "slack.com", "discord.com", "whatsapp.com", "dropbox.com", "box.com",
+    "icloud.com", "onedrive.live.com", "outlook.live.com", "outlook.office.com",
+    "live.com", "apple.com", "netflix.com", "spotify.com", "ebay.com",
+    "craigslist.org", "zillow.com", "airbnb.com", "uber.com", "lyft.com",
+    "experian.com", "equifax.com", "transunion.com", "turbotax.intuit.com",
+    "upstart.com", "capitalone.com", "citi.com", "discover.com", "wellsfargo.com",
+    "vanguard.com", "schwab.com", "mint.intuit.com", "irs.gov", "ssa.gov",
+    "overleaf.com", "zotero.org", "mendeley.com", "orcid.org", "notion.so",
+    "trello.com", "asana.com", "figma.com", "canva.com", "miro.com",
+    "calendly.com", "docusign.com", "docusign.net", "adobe.com", "github.com",
+    "gitlab.com", "bitbucket.org", "stackoverflow.com", "linkedin.com",
+    "facebook.com", "instagram.com", "twitter.com", "x.com", "reddit.com",
+    "pinterest.com", "tiktok.com", "chatgpt.com", "claude.ai", "gemini.google.com",
+    "colab.research.google.com", "kaggle.com", "huggingface.co",
+}
+
+UTILITY_HOST_REGEX = re.compile(
+    r"^(accounts|login|signin|auth|sso|mail|webmail|drive|docs|sheets|slides|"
+    r"calendar|maps|my|portal|canvas|app|console|admin|billing|pay|checkout|"
+    r"support|help|status|id|secure|online)\.",
+    re.I,
+)
+
+PROBE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 BOOKMARK_FEED_CATALOG = [
     ("dallasnews.com", "Dallas Morning News", "https://www.dallasnews.com/arc/outboundfeeds/rss/?outputType=xml", "local_us", "en"),
@@ -231,13 +262,38 @@ def ensure_news_tables(conn: sqlite3.Connection):
             cited_by_count INTEGER NOT NULL DEFAULT 0,
             published_at TEXT,
             relevance_score INTEGER NOT NULL DEFAULT 50,
+            topic_tag TEXT NOT NULL DEFAULT '',
+            rank_score REAL NOT NULL DEFAULT 0,
+            rank_position INTEGER NOT NULL DEFAULT 999,
             edition_date TEXT NOT NULL,
             dedupe_hash TEXT NOT NULL UNIQUE,
             created_at TEXT NOT NULL,
             FOREIGN KEY (source_id) REFERENCES newssources(id)
         )
     """)
+    # Idempotent migrations for existing news_items tables
+    existing_cols = {r[1] for r in cur.execute("PRAGMA table_info(news_items)").fetchall()}
+    if "topic_tag" not in existing_cols:
+        cur.execute("ALTER TABLE news_items ADD COLUMN topic_tag TEXT NOT NULL DEFAULT ''")
+    if "rank_score" not in existing_cols:
+        cur.execute("ALTER TABLE news_items ADD COLUMN rank_score REAL NOT NULL DEFAULT 0")
+    if "rank_position" not in existing_cols:
+        cur.execute("ALTER TABLE news_items ADD COLUMN rank_position INTEGER NOT NULL DEFAULT 999")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS bookmark_feed_probes (
+            domain TEXT PRIMARY KEY,
+            sample_url TEXT NOT NULL DEFAULT '',
+            sample_title TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            feed_url TEXT NOT NULL DEFAULT '',
+            feed_name TEXT NOT NULL DEFAULT '',
+            scope_hint TEXT NOT NULL DEFAULT 'global',
+            language TEXT NOT NULL DEFAULT 'en',
+            probed_at TEXT NOT NULL
+        )
+    """)
     cur.execute("CREATE INDEX IF NOT EXISTS idx_news_items_edition_cat ON news_items(edition_date, category)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_news_items_edition_rank ON news_items(edition_date, category, rank_position)")
     conn.commit()
 
 
@@ -284,38 +340,45 @@ def collect_corpus(conn: sqlite3.Connection) -> dict:
     ).fetchall()
     course_lines = [f"{c or ''} {t or ''}".strip() for c, t in course_rows if t or c]
 
-    # 3. Bookmarks (431)
+    # 3. Bookmarks (ALL unique domains stratified for diversity)
     bm_rows = cur.execute(
-        "SELECT title, url, subfolder, domain, ai_tags FROM portal_bookmarks"
+        "SELECT title, url, subfolder, domain, ai_tags, category FROM portal_bookmarks"
     ).fetchall()
     domain_counts = Counter()
-    bm_sample_lines = []
+    domain_samples = {}
     bm_blob_parts = []
-    for title, url, subfolder, domain, ai_tags in bm_rows:
+    for title, url, subfolder, domain, ai_tags, category in bm_rows:
         dom = (domain or "").strip().lower()
         if not dom and url:
             try:
                 dom = urllib.parse.urlparse(url).netloc.lower()
             except Exception:
                 dom = ""
+        if ":" in dom:
+            dom = dom.split(":", 1)[0]
         if dom.startswith("www."):
             dom = dom[4:]
         if dom and dom not in IGNORED_DOMAINS:
             domain_counts[dom] += 1
-        if title:
-            bm_sample_lines.append(f"{title} ({dom or subfolder or ''})")
+            if dom not in domain_samples and title:
+                clean_t = re.sub(r"\s+", " ", str(title)).strip()[:65]
+                cat_lbl = (subfolder or category or "").strip()
+                domain_samples[dom] = f"{clean_t} ({dom}{' | ' + cat_lbl if cat_lbl and cat_lbl.lower() not in ('bookmarks', 'general', dom) else ''})"
         bm_blob_parts.append(f"{title or ''} {url or ''} {subfolder or ''} {ai_tags or ''}".lower())
 
-    top_domains = [d for d, _ in domain_counts.most_common(35)]
-    top_domain_lines = [f"{d} ({c})" for d, c in domain_counts.most_common(40)]
+    # Stratify: include every unique non-ignored domain (up to 260) ordered by diversity
+    all_dom_keys = sorted(domain_samples.keys(), key=lambda d: (-domain_counts[d], d))
+    stratified_lines = [domain_samples[d] for d in all_dom_keys[:260]]
+    top_domains = [d for d, _ in domain_counts.most_common(60)]
+    top_domain_lines = [f"{d} ({c})" for d, c in domain_counts.most_common(60)]
 
     corpus_text = "\n\n".join(filter(None, [
-        "=== WEBSITE PAGES (NON-PORTAL) ===\n" + "\n".join(page_chunks)[:5500],
-        "=== PORTFOLIO PROJECTS ===\n" + "\n".join(proj_lines)[:2500],
-        "=== PUBLICATIONS ===\n" + "\n".join(pub_lines)[:1600] if pub_lines else "",
-        "=== COURSES ===\n" + "\n".join(course_lines)[:1000] if course_lines else "",
-        "=== TOP BOOKMARK DOMAINS (COUNT) ===\n" + ", ".join(top_domain_lines)[:1800],
-        "=== SAMPLE BOOKMARKS ===\n" + " | ".join(bm_sample_lines[:140])[:2600],
+        "=== WEBSITE PAGES (NON-PORTAL) ===\n" + "\n".join(page_chunks)[:4000],
+        "=== PORTFOLIO PROJECTS ===\n" + "\n".join(proj_lines)[:1800],
+        "=== PUBLICATIONS ===\n" + "\n".join(pub_lines)[:1200] if pub_lines else "",
+        "=== COURSES ===\n" + "\n".join(course_lines)[:800] if course_lines else "",
+        "=== ALL TOP BOOKMARK DOMAINS (COUNT) ===\n" + ", ".join(top_domain_lines)[:2200],
+        "=== DIVERSE STRATIFIED BOOKMARKS (ONE PER UNIQUE DOMAIN) ===\n" + " | ".join(stratified_lines)[:4800],
     ]))
 
     return {
@@ -414,23 +477,25 @@ def generate_interest_profile(conn: sqlite3.Connection, force: bool = False) -> 
     api_key = get_config_value("GEMINI_API_KEY")
     profile_body = None
     if api_key:
-        prompt = f"""Analyze ALL of the following non-portal website pages, projects, publications, courses, and 431 browser bookmarks for Dr. Islam Akef Ebeid.
-Do NOT invent hard-coded mandates or topics that are not evidenced by the website or bookmarks below.
+        prompt = f"""Analyze ALL of the following non-portal website pages, projects, publications, courses, and domain-stratified browser bookmarks ({corpus['bookmarks_parsed']} total across {len(corpus['top_domains'])}+ domains) for Dr. Islam Akef Ebeid.
+Ensure genuine DIVERSITY: reflect NOT only his academic/CS/biomedical research, but ALSO the broader topics evidenced in his bookmarks (technology, industry, finance/investing, health/wellness, local Texas/Dallas-Denton & Egypt civic/news, higher education, humanitarian/global affairs, ethics, humanities, Islamic studies, culture, and travel).
+Do NOT invent mandates or topics not evidenced by the website or bookmarks below.
 
 Return ONLY a JSON object with this exact shape:
 {{
-  "semantic_summary": "3-4 concise sentences describing his academic, technical, business, and personal interests strictly from the corpus.",
+  "semantic_summary": "4-5 concise sentences describing his academic, technical, business, civic, cultural, and personal interests across BOTH his website and diverse bookmarks.",
   "core_themes": [
     {{"topic": "Short Theme Name", "focus": "What matters to track", "search_query": "2-5 crisp keywords"}}
   ],
-  "companies_and_orgs": ["10-15 real organizations, cloud/AI vendors, universities, publishers, or platforms evidenced in the bookmarks/site"],
-  "bookmark_domains": ["6-10 broad industry/life domains inferred from the bookmarks"],
-  "research_keywords": ["6-8 academic literature search queries suitable for OpenAlex, Semantic Scholar, Europe PMC, Crossref, and DBLP"],
-  "news_keywords": ["10-16 high-signal keywords for filtering global and local news"],
+  "companies_and_orgs": ["15-25 real organizations, AI/cloud vendors, universities, publishers, financial/health/civic institutions evidenced in the bookmarks/site"],
+  "bookmark_domains": ["10-16 broad industry, news, and life domains inferred across all bookmarks"],
+  "research_keywords": ["8-10 academic literature search queries suitable for OpenAlex, Semantic Scholar, Europe PMC, Crossref, and DBLP"],
+  "news_keywords": ["20-30 diverse high-signal keywords spanning research, tech, finance, health, higher ed, Texas/US, Egypt/MENA, and civic/cultural topics"],
   "suggested_rss_feeds": [
     {{"name": "Publication Name", "url": "https://...rss-or-atom-url", "scope_hint": "global|local_us|local_eg|science"}}
   ]
 }}
+REQUIREMENTS: Produce 8 to 12 diverse items in "core_themes" (do not collapse everything into just biomedical AI).
 
 CORPUS:
 {corpus['corpus_text']}"""
@@ -481,7 +546,270 @@ CORPUS:
     return out
 
 
-def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: str) -> int:
+def _normalize_bookmark_domain(url: str, domain: str = "") -> str:
+    dom = (domain or "").strip().lower()
+    if not dom and url:
+        try:
+            dom = urllib.parse.urlparse(url).netloc.lower()
+        except Exception:
+            dom = ""
+    if ":" in dom:
+        dom = dom.split(":", 1)[0]
+    if dom.startswith("www."):
+        dom = dom[4:]
+    return dom
+
+
+def _is_utility_domain(dom: str) -> bool:
+    if not dom or "." not in dom:
+        return True
+    if dom in IGNORED_DOMAINS or dom in UTILITY_NON_NEWS_DOMAINS:
+        return True
+    if UTILITY_HOST_REGEX.search(dom):
+        return True
+    for base in UTILITY_NON_NEWS_DOMAINS:
+        if dom.endswith("." + base):
+            return True
+    return False
+
+
+def _infer_scope_and_lang(dom: str, title: str = "", url: str = "") -> tuple:
+    blob = f"{dom} {title} {url}".lower()
+    if dom.endswith(".eg") or re.search(r"[\u0600-\u06FF]", title or "") or re.search(r"(ahram|akhbarelyom|youm7|almasry|masrawy|egypt)", dom):
+        lang = "ar" if (dom.endswith(".eg") or re.search(r"[\u0600-\u06FF]", title or "")) else "en"
+        return "local_eg", lang
+    if re.search(r"(nature\.com|science\.org|cell\.com|springer|elsevier|sciencedirect|wiley|acm\.org|ieee\.org|arxiv|biorxiv|medrxiv|nih\.gov|nsf\.gov|ncbi|pubmed|frontiersin|plos|mdpi|taylor|tandfonline|sagepub|oup\.com|cambridge\.org|research|journal|university|\.edu$|amia\.org|aaai\.org|kdd\.org|asist\.org|mcbios|iscb)", dom):
+        return "science", "en"
+    if re.search(r"(dallas|denton|texas|austin|houston|tx\.gov|us\.gov|\.gov$|npr\.org|nytimes|wsj|washingtonpost|cnbc|bloomberg|techcrunch|theverge|wired|arstechnica|axios|politico|forbes)", dom):
+        return "local_us", "en"
+    return "global", "en"
+
+
+def _fetch_head_bytes(url: str, timeout: int = 5, max_bytes: int = 131072) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": PROBE_USER_AGENT, "Accept": "text/html,application/rss+xml,application/atom+xml,application/xml,*/*"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(max_bytes)
+        return raw.decode("utf-8", errors="ignore")
+
+
+def _looks_like_feed_xml(body: str) -> bool:
+    if not body:
+        return False
+    head = body[:4000].lower()
+    return ("<rss" in head or "<feed" in head or "<rdf:rdf" in head) and ("<item" in body.lower() or "<entry" in body.lower())
+
+
+def _probe_single_bookmark_domain(item: dict) -> dict:
+    dom = item["domain"]
+    sample_url = item["sample_url"]
+    sample_title = item["sample_title"]
+    scope_hint, lang = _infer_scope_and_lang(dom, sample_title, sample_url)
+    base = f"https://{dom}"
+    discovered_feed = ""
+
+    # 1. Inspect homepage (or sample URL) for <link rel="alternate" type="application/(rss|atom)+xml">
+    try:
+        html_txt = _fetch_head_bytes(base + "/", timeout=5)
+        for m in re.finditer(r"<link\b[^>]*>", html_txt[:65536], re.I):
+            tag = m.group(0)
+            if re.search(r'type=["\']application/(rss|atom)\+xml["\']', tag, re.I):
+                hm = re.search(r'href=["\']([^"\']+)["\']', tag, re.I)
+                if hm:
+                    cand = urllib.parse.urljoin(base + "/", html_lib.unescape(hm.group(1).strip()))
+                    if cand.startswith("https://") or cand.startswith("http://"):
+                        try:
+                            fbody = _fetch_head_bytes(cand, timeout=5)
+                            if _looks_like_feed_xml(fbody):
+                                discovered_feed = cand
+                                break
+                        except Exception:
+                            pass
+    except Exception:
+        pass
+
+    # 2. Try common feed endpoints if HTML discovery didn't yield one
+    if not discovered_feed:
+        for path in ("/feed", "/rss.xml", "/atom.xml"):
+            cand = base + path
+            try:
+                fbody = _fetch_head_bytes(cand, timeout=4)
+                if _looks_like_feed_xml(fbody):
+                    discovered_feed = cand
+                    break
+            except Exception:
+                continue
+
+    if discovered_feed:
+        clean_name = dom.split(".")[0].capitalize()
+        if sample_title and 3 <= len(sample_title) <= 45 and not re.search(r"http|login|sign in", sample_title, re.I):
+            clean_name = f"{dom} ({sample_title[:28]})"
+        return {
+            **item,
+            "status": "native_rss",
+            "feed_url": discovered_feed,
+            "feed_name": clean_name,
+            "scope_hint": scope_hint,
+            "language": lang,
+        }
+    return {
+        **item,
+        "status": "needs_ai",
+        "feed_url": "",
+        "feed_name": "",
+        "scope_hint": scope_hint,
+        "language": lang,
+    }
+
+
+def discover_bookmark_news_sources(conn: sqlite3.Connection, api_key: str = "", rescan: bool = False) -> int:
+    """
+    Checks all unique domains across portal_bookmarks for native RSS/Atom feeds
+    or news/publisher eligibility (via Gemini classification -> Google News site: RSS).
+    Caches every probe result in bookmark_feed_probes so subsequent runs are instant.
+    """
+    ensure_news_tables(conn)
+    cur = conn.cursor()
+    now_iso = datetime.now().isoformat(timespec="seconds")
+
+    bm_rows = cur.execute("SELECT title, url, domain, subfolder, category FROM portal_bookmarks").fetchall()
+    by_domain = {}
+    for title, url, domain, subfolder, category in bm_rows:
+        dom = _normalize_bookmark_domain(url or "", domain or "")
+        if not dom:
+            continue
+        if dom not in by_domain:
+            by_domain[dom] = {
+                "domain": dom,
+                "sample_url": str(url or "").strip(),
+                "sample_title": re.sub(r"\s+", " ", str(title or "")).strip()[:100],
+            }
+
+    existing_probes = {}
+    if not rescan:
+        for r in cur.execute("SELECT domain, status, feed_url, feed_name, scope_hint, language FROM bookmark_feed_probes").fetchall():
+            existing_probes[r[0]] = r
+
+    to_probe = []
+    cached_upserts = []
+    for dom, info in sorted(by_domain.items()):
+        if not rescan and dom in existing_probes:
+            continue
+        if _is_utility_domain(dom):
+            cached_upserts.append((dom, info["sample_url"], info["sample_title"], "non_news", "", "", "global", "en", now_iso))
+            continue
+        matched_cat = None
+        for match_sub, cname, cfeed, cscope, clang in BOOKMARK_FEED_CATALOG:
+            if match_sub in dom or match_sub in info["sample_url"].lower():
+                matched_cat = (cname, cfeed, cscope, clang)
+                break
+        if matched_cat:
+            cached_upserts.append((dom, info["sample_url"], info["sample_title"], "native_rss", matched_cat[1], matched_cat[0], matched_cat[2], matched_cat[3], now_iso))
+            continue
+        to_probe.append(info)
+
+    if to_probe:
+        print(f"[INFO] Probing {len(to_probe)} unprobed bookmark domains for RSS/Atom news feeds...")
+        probed_results = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+            for res in ex.map(_probe_single_bookmark_domain, to_probe):
+                probed_results.append(res)
+
+        needs_ai = []
+        for r in probed_results:
+            if r["status"] == "native_rss":
+                cached_upserts.append((r["domain"], r["sample_url"], r["sample_title"], "native_rss", r["feed_url"], r["feed_name"], r["scope_hint"], r["language"], now_iso))
+            else:
+                needs_ai.append(r)
+
+        # Batch-classify remaining domains with Gemini (up to 50 per call)
+        ai_verdicts = {}
+        if api_key and needs_ai:
+            for start in range(0, len(needs_ai), 50):
+                chunk = needs_ai[start : start + 50]
+                compact = [
+                    {"domain": c["domain"], "sample_title": c["sample_title"][:70], "sample_url": c["sample_url"][:90]}
+                    for c in chunk
+                ]
+                prompt = (
+                    "Evaluate each bookmarked domain and decide whether it is a news outlet, magazine, "
+                    "tech/industry blog, scholarly journal, university news hub, research institute, think tank, "
+                    "or civic/cultural publisher that regularly publishes timely news or articles worth tracking "
+                    "in a personal Morning News briefing.\n"
+                    "Exclude login portals, web apps, software tools, shopping sites, personal drives, "
+                    "static documentation, package registries, banks, and personal profile pages.\n"
+                    'Return ONLY JSON: {"domains":[{"domain":"...","is_news":true,"name":"Clean Name","scope_hint":"global|local_us|local_eg|science","language":"en|ar"}]}\n\n'
+                    f"DOMAINS:\n{json.dumps(compact, ensure_ascii=False)}"
+                )
+                try:
+                    resp = call_gemini_json(api_key, prompt, timeout=22)
+                    for row in resp.get("domains") or []:
+                        if isinstance(row, dict) and row.get("domain"):
+                            ai_verdicts[str(row["domain"]).strip().lower()] = row
+                except Exception as e:
+                    print(f"[WARN] Bookmark domain AI classification skipped/fallback: {e}")
+                    break
+
+        for r in needs_ai:
+            dom = r["domain"]
+            v = ai_verdicts.get(dom)
+            if v and v.get("is_news"):
+                sc = str(v.get("scope_hint") or r["scope_hint"]).strip()
+                if sc not in {"global", "local_us", "local_eg", "science"}:
+                    sc = r["scope_hint"]
+                lg = "ar" if (str(v.get("language") or r["language"]).strip().lower() == "ar" or sc == "local_eg") else "en"
+                if lg == "ar":
+                    gurl = f"https://news.google.com/rss/search?q=site:{urllib.parse.quote(dom)}+when:7d&hl=ar&gl=EG&ceid=EG:ar"
+                else:
+                    gurl = f"https://news.google.com/rss/search?q=site:{urllib.parse.quote(dom)}+when:7d&hl=en-US&gl=US&ceid=US:en"
+                fname = str(v.get("name") or dom).strip()
+                cached_upserts.append((dom, r["sample_url"], r["sample_title"], "gnews_site", gurl, fname, sc, lg, now_iso))
+            else:
+                cached_upserts.append((dom, r["sample_url"], r["sample_title"], "non_news", "", "", r["scope_hint"], r["language"], now_iso))
+
+    if cached_upserts:
+        cur.executemany(
+            """
+            INSERT INTO bookmark_feed_probes
+                (domain, sample_url, sample_title, status, feed_url, feed_name, scope_hint, language, probed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(domain) DO UPDATE SET
+                sample_url = excluded.sample_url,
+                sample_title = excluded.sample_title,
+                status = excluded.status,
+                feed_url = excluded.feed_url,
+                feed_name = excluded.feed_name,
+                scope_hint = excluded.scope_hint,
+                language = excluded.language,
+                probed_at = excluded.probed_at
+            """,
+            cached_upserts,
+        )
+        conn.commit()
+
+    # Sync all discovered feeds (native_rss + gnews_site) into newssources
+    inserted = 0
+    discovered = cur.execute(
+        "SELECT domain, feed_url, feed_name, scope_hint, language, status FROM bookmark_feed_probes WHERE status IN ('native_rss', 'gnews_site') AND feed_url != ''"
+    ).fetchall()
+    for dom, furl, fname, sc, lg, st in discovered:
+        label = (fname or dom).strip()
+        cur.execute(
+            """
+            INSERT OR IGNORE INTO newssources
+                (name, url, source_type, scope_hint, query_keywords, language, origin, enabled, created_at)
+            VALUES (?, ?, 'rss', ?, '', ?, 'bookmark_discovered', 1, ?)
+            """,
+            (label, furl.strip(), sc or "global", lg or "en", now_iso),
+        )
+        if cur.rowcount > 0:
+            inserted += 1
+    conn.commit()
+    counts = dict(cur.execute("SELECT status, COUNT(*) FROM bookmark_feed_probes GROUP BY status").fetchall())
+    print(f"[OK] Bookmark feed probes: {sum(counts.values())} domains ({counts.get('native_rss', 0)} native RSS, {counts.get('gnews_site', 0)} Google News site feeds, {counts.get('non_news', 0)} non-news; +{inserted} new in newssources)")
+    return inserted
+
+
+def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: str, rescan_bookmarks: bool = False) -> int:
     ensure_news_tables(conn)
     cur = conn.cursor()
     now_iso = datetime.now().isoformat(timespec="seconds")
@@ -541,10 +869,14 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
         ("Crossref", "https://api.crossref.org/works", "science"),
     ]
     for api_name, api_url, scope in api_specs:
-        for kw in r_keywords[:7]:
+        for kw in r_keywords[:10]:
             add_source(f"{api_name}: {kw}", api_url, "api_query", scope, kw, "en", "profile_query")
 
-    # 5. Email inbox source
+    # 5. Probe ALL bookmark domains for native RSS/Atom or publisher news feeds
+    api_key = get_config_value("GEMINI_API_KEY")
+    inserted += discover_bookmark_news_sources(conn, api_key=api_key, rescan=rescan_bookmarks)
+
+    # 6. Email inbox source
     add_source(
         "Gmail Inbox (islam.akef@gmail.com)",
         "gmail://islam.akef@gmail.com",
@@ -564,18 +896,19 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
 def main():
     parser = argparse.ArgumentParser(description="Build data/interest_profile.json and seed newssources in content.db")
     parser.add_argument("--force", action="store_true", help="Force regenerate interest_profile.json even if corpus hash matches")
+    parser.add_argument("--rescan-bookmarks", action="store_true", help="Re-probe all bookmark domains for news/RSS feeds")
     args = parser.parse_args()
 
     if not DB_PATH.exists():
         print(f"[ERROR] Database not found: {DB_PATH}", file=sys.stderr)
         sys.exit(1)
 
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = sqlite3.connect(str(DB_PATH), timeout=30)
     try:
         ensure_news_tables(conn)
         corpus = collect_corpus(conn)
         profile = generate_interest_profile(conn, force=args.force)
-        seed_newssources(conn, profile, corpus["bookmarks_blob"])
+        seed_newssources(conn, profile, corpus["bookmarks_blob"], rescan_bookmarks=args.rescan_bookmarks)
     finally:
         conn.close()
 

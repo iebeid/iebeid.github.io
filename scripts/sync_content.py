@@ -771,34 +771,45 @@ def export_public_content(conn: sqlite3.Connection):
                 morning_news_bundle["generated_at"] = cur.execute(
                     "SELECT MAX(created_at) FROM news_items WHERE edition_date = ?", (latest_ed,)
                 ).fetchone()[0]
+                ni_cols = {r[1] for r in cur.execute("PRAGMA table_info(news_items)").fetchall()}
+                has_rank_cols = {"topic_tag", "rank_score", "rank_position"}.issubset(ni_cols)
+                select_extra = ", topic_tag, rank_score, rank_position" if has_rank_cols else ", '' AS topic_tag, 0 AS rank_score, 999 AS rank_position"
+                order_clause = (
+                    "ORDER BY CASE WHEN rank_position >= 9999 THEN 9999 ELSE rank_position END ASC, rank_score DESC, relevance_score DESC, cited_by_count DESC, id DESC"
+                    if has_rank_cols
+                    else "ORDER BY relevance_score DESC, cited_by_count DESC, id DESC"
+                )
+                where_extra = "AND rank_position < 9999" if has_rank_cols else ""
+
                 ni_rows = cur.execute(
-                    """
+                    f"""
                     SELECT id, source_name, title, url, brief_summary, category, language,
-                           authors, venue, cited_by_count, published_at, relevance_score, edition_date
+                           authors, venue, cited_by_count, published_at, relevance_score, edition_date{select_extra}
                     FROM news_items
-                    WHERE edition_date = ?
-                    ORDER BY relevance_score DESC, cited_by_count DESC, id DESC
+                    WHERE edition_date = ? {where_extra}
+                    {order_clause}
                     """,
                     (latest_ed,),
                 ).fetchall()
                 cat_caps = {
-                    "global": 10,
-                    "local_us": 8,
-                    "local_eg": 8,
-                    "personal_admin": 12,
-                    "science_latest": 12,
-                    "science_sota": 12,
+                    "global": 22,
+                    "local_us": 18,
+                    "local_eg": 18,
+                    "personal_admin": 18,
+                    "science_latest": 24,
+                    "science_sota": 24,
                 }
                 seen_norm_titles = set()
-                for nr in ni_rows:
+
+                def _push_news_row(nr, is_backfill=False):
                     cat = nr[5]
                     if cat not in morning_news_bundle["categories"]:
-                        continue
-                    if len(morning_news_bundle["categories"][cat]) >= cat_caps.get(cat, 10):
-                        continue
+                        return False
+                    if len(morning_news_bundle["categories"][cat]) >= cat_caps.get(cat, 18):
+                        return False
                     norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", (nr[2] or "").lower())[:70]
                     if norm_t and norm_t in seen_norm_titles:
-                        continue
+                        return False
                     if norm_t:
                         seen_norm_titles.add(norm_t)
                     item_obj = {
@@ -815,9 +826,44 @@ def export_public_content(conn: sqlite3.Connection):
                         "published_at": nr[10],
                         "relevance_score": nr[11],
                         "edition_date": nr[12],
+                        "topic_tag": nr[13] or "",
+                        "rank_score": float(nr[14] or 0),
+                        "rank_position": int(nr[15] if nr[15] is not None else 999),
+                        "backfill": is_backfill,
                     }
                     morning_news_bundle["items"].append(item_obj)
                     morning_news_bundle["categories"][cat].append(item_obj)
+                    return True
+
+                for nr in ni_rows:
+                    _push_news_row(nr, is_backfill=False)
+
+                # Rolling 3-day backfill for sparse desks (e.g., personal_admin or < 8 fresh items)
+                sparse_cats = [c for c, lst in morning_news_bundle["categories"].items() if len(lst) < 8 or (c == "personal_admin" and len(lst) < 12)]
+                if sparse_cats:
+                    bf_order = (
+                        "ORDER BY edition_date DESC, CASE WHEN rank_position >= 9999 THEN 9999 ELSE rank_position END ASC, relevance_score DESC, id DESC"
+                        if has_rank_cols
+                        else "ORDER BY edition_date DESC, relevance_score DESC, id DESC"
+                    )
+                    bf_rows = cur.execute(
+                        f"""
+                        SELECT id, source_name, title, url, brief_summary, category, language,
+                               authors, venue, cited_by_count, published_at, relevance_score, edition_date{select_extra}
+                        FROM news_items
+                        WHERE edition_date < ? AND edition_date >= date(?, '-3 days') {where_extra}
+                        {bf_order}
+                        """,
+                        (latest_ed, latest_ed),
+                    ).fetchall()
+                    for nr in bf_rows:
+                        cat = nr[5]
+                        if cat not in sparse_cats:
+                            continue
+                        target_bf = min(cat_caps.get(cat, 18), 12)
+                        if len(morning_news_bundle["categories"][cat]) >= target_bf:
+                            continue
+                        _push_news_row(nr, is_backfill=True)
         prof_path = DATA_DIR / "interest_profile.json"
         if prof_path.exists():
             prof_data = json.loads(prof_path.read_text(encoding="utf-8"))

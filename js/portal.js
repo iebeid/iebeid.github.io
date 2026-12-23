@@ -38,6 +38,7 @@
     const SCRATCHES_DB_KEY = 'portal_scratches_database';
     const YELLOW_PAGES_KEY = 'portal_yellow_pages_v1';
     const TASKS_KEY = 'portal_tasks_list';
+    const DELETED_TASKS_KEY = 'portal_deleted_task_ids_v1';
     const MESSAGES_KEY = 'portal_messages_list';
     const CUSTOM_BM_KEY = 'portal_custom_bookmarks';
     const DELETED_BM_KEY = 'portal_deleted_bookmarks';
@@ -228,6 +229,11 @@
             window.PORTAL_BOOKMARKS = bmSlice;
             window.PORTAL_BOOKMARKS_DATA = bmSlice;
         }
+        try {
+            if (typeof mergeBackendTasksIntoLocal === 'function') {
+                mergeBackendTasksIntoLocal(true);
+            }
+        } catch (e) { }
         return true;
     }
 
@@ -5637,8 +5643,113 @@ ${manifest}`;
         }
     };
 
-    // Task List Logic (Hydrated from SQLite portal_tasks)
+    // Task List Logic (Live-merged from SQLite portal_tasks + localStorage)
+    let _lastMergedTasksSig = '';
+
+    function getDeletedTaskIds() {
+        try {
+            const parsed = JSON.parse(localStorage.getItem(DELETED_TASKS_KEY) || '[]');
+            return Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function recordDeletedTasks(list) {
+        if (!Array.isArray(list) || !list.length) return;
+        const set = new Set(getDeletedTaskIds());
+        list.forEach(t => {
+            if (!t) return;
+            if (t.task_id) set.add(String(t.task_id));
+            if (t.id !== undefined && t.id !== null) set.add(String(t.id));
+        });
+        localStorage.setItem(DELETED_TASKS_KEY, JSON.stringify(Array.from(set).slice(-500)));
+    }
+
+    function normalizeTaskTextForMerge(text) {
+        return String(text || '')
+            .replace(/\[Inbox:[^\]]*\]/gi, '')
+            .replace(/[^a-z0-9\u0600-\u06FF]+/gi, '')
+            .toLowerCase()
+            .slice(0, 100);
+    }
+
+    function normalizeBackendTask(t) {
+        const rawText = String((t && (t.text || t.title)) || '').trim();
+        const inboxMatch = rawText.match(/\[Inbox:\s*(https?:\/\/[^\]]+)\]/i);
+        const cleanText = inboxMatch ? rawText.replace(inboxMatch[0], '').trim() : rawText;
+        const tid = t && t.task_id ? String(t.task_id) : '';
+        const isInbox = Boolean(inboxMatch) || tid.startsWith('email-') || t.source === 'inbox';
+        return {
+            ...t,
+            text: cleanText || rawText,
+            permalink: (t && t.permalink) || (inboxMatch ? inboxMatch[1].trim() : ''),
+            source: (t && t.source) || (isInbox ? 'inbox' : 'manual'),
+            priority: (t && t.priority) || 'normal',
+            done: Boolean(t && t.done),
+        };
+    }
+
+    function mergeBackendTasksIntoLocal(force = false) {
+        const backendList = (window.__PORTAL_DATABASE && Array.isArray(window.__PORTAL_DATABASE.portal_tasks))
+            ? window.__PORTAL_DATABASE.portal_tasks
+            : ((window.__SITE_DATABASE && Array.isArray(window.__SITE_DATABASE.portal_tasks))
+                ? window.__SITE_DATABASE.portal_tasks
+                : []);
+        if (!backendList.length) return 0;
+
+        const sig = `${backendList.length}:${backendList[backendList.length - 1]?.task_id || backendList[backendList.length - 1]?.id || ''}`;
+        if (!force && sig === _lastMergedTasksSig) return 0;
+        _lastMergedTasksSig = sig;
+
+        let localTasks = [];
+        const stored = localStorage.getItem(TASKS_KEY);
+        if (stored !== null) {
+            try {
+                const parsed = JSON.parse(stored);
+                if (Array.isArray(parsed)) localTasks = parsed;
+            } catch (e) { }
+        }
+
+        const deletedSet = new Set(getDeletedTaskIds());
+        const existingIds = new Set();
+        const existingNorms = new Set();
+        localTasks.forEach(lt => {
+            if (!lt) return;
+            if (lt.task_id) existingIds.add(String(lt.task_id));
+            if (lt.id !== undefined && lt.id !== null) existingIds.add(String(lt.id));
+            const n = normalizeTaskTextForMerge(lt.text || lt.title);
+            if (n) existingNorms.add(n);
+        });
+
+        let added = 0;
+        const toPrepend = [];
+        for (let i = backendList.length - 1; i >= 0; i--) {
+            const rawBt = backendList[i];
+            if (!rawBt) continue;
+            const bt = normalizeBackendTask(rawBt);
+            const tid = bt.task_id ? String(bt.task_id) : '';
+            const bid = (bt.id !== undefined && bt.id !== null) ? String(bt.id) : '';
+            const norm = normalizeTaskTextForMerge(bt.text);
+            if ((tid && deletedSet.has(tid)) || (bid && deletedSet.has(bid))) continue;
+            if (typeof isInboxTaskDismissed === 'function' && isInboxTaskDismissed(bt.text)) continue;
+            if ((tid && existingIds.has(tid)) || (bid && existingIds.has(bid)) || (norm && existingNorms.has(norm))) continue;
+            toPrepend.push(bt);
+            if (tid) existingIds.add(tid);
+            if (bid) existingIds.add(bid);
+            if (norm) existingNorms.add(norm);
+            added++;
+        }
+
+        if (added > 0 || stored === null) {
+            const merged = [...toPrepend, ...localTasks];
+            localStorage.setItem(TASKS_KEY, JSON.stringify(merged));
+        }
+        return added;
+    }
+
     function getStoredTasks() {
+        mergeBackendTasksIntoLocal(false);
         const stored = localStorage.getItem(TASKS_KEY);
         if (stored !== null) {
             try {
@@ -5646,13 +5757,17 @@ ${manifest}`;
                 if (Array.isArray(parsed)) return parsed;
             } catch (e) { }
         }
-        const sqliteTasks = (window.__SITE_DATABASE && Array.isArray(window.__SITE_DATABASE.portal_tasks))
-            ? window.__SITE_DATABASE.portal_tasks
-            : [];
+        const sqliteTasks = (window.__PORTAL_DATABASE && Array.isArray(window.__PORTAL_DATABASE.portal_tasks))
+            ? window.__PORTAL_DATABASE.portal_tasks
+            : ((window.__SITE_DATABASE && Array.isArray(window.__SITE_DATABASE.portal_tasks))
+                ? window.__SITE_DATABASE.portal_tasks
+                : []);
         if (sqliteTasks.length > 0) {
-            localStorage.setItem(TASKS_KEY, JSON.stringify(sqliteTasks));
+            const norm = sqliteTasks.map(normalizeBackendTask);
+            localStorage.setItem(TASKS_KEY, JSON.stringify(norm));
+            return norm;
         }
-        return sqliteTasks;
+        return [];
     }
 
     function saveTasks(tasks) {
@@ -5789,15 +5904,19 @@ ${manifest}`;
 
     window.deleteTask = function (id) {
         const all = getStoredTasks();
-        // Remember dismissed inbox to-dos so the next inbox scan doesn't re-add them
-        rememberDismissedInboxTasks(all.filter(t => String(t.id) === String(id)));
+        const removed = all.filter(t => String(t.id) === String(id));
+        // Remember dismissed inbox & backend task IDs so syncs don't resurrect them
+        rememberDismissedInboxTasks(removed);
+        recordDeletedTasks(removed);
         const tasks = all.filter(t => String(t.id) !== String(id));
         saveTasks(tasks);
     };
 
     window.clearCompletedTasks = function () {
         const all = getStoredTasks();
-        rememberDismissedInboxTasks(all.filter(t => t.done));
+        const removed = all.filter(t => t.done);
+        rememberDismissedInboxTasks(removed);
+        recordDeletedTasks(removed);
         const tasks = all.filter(t => !t.done);
         saveTasks(tasks);
     };
@@ -15124,11 +15243,15 @@ ${JSON.stringify(payload)}`;
             it.cited_by_count > 0 ? `${Number(it.cited_by_count).toLocaleString()} citations` : '',
             rel > 0 ? `${rel}% match` : '',
         ].filter(Boolean).join(' &middot; ');
+        const topicHtml = it.topic_tag
+            ? `<div class="np-topic">${escapeHtml(it.topic_tag)}${it.backfill ? '<span class="np-backfill-tag">Recent</span>' : ''}</div>`
+            : (it.backfill ? '<div class="np-topic"><span class="np-backfill-tag" style="margin-left:0">Recent</span></div>' : '');
         const authors = it.authors ? `<div class="np-by">${escapeHtml(it.authors)}</div>` : '';
         const href = it.url ? escapeHtml(it.url) : '#';
         const dirAttr = isRtl ? ' dir="rtl" lang="ar"' : '';
         return `
             <article class="np-item"${dirAttr}>
+                ${topicHtml}
                 <a class="np-hl" href="${href}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title || '')}</a>
                 ${authors}
                 ${metaBits ? `<div class="np-meta">${metaBits}</div>` : ''}
@@ -15141,6 +15264,7 @@ ${JSON.stringify(payload)}`;
         const updEl = document.getElementById('np-updated');
         const srcMetaEl = document.getElementById('np-source-meta');
         const globalEl = document.getElementById('news-global-body');
+        const globalMoreEl = document.getElementById('news-global-more');
         const usEl = document.getElementById('news-local-us-body');
         const egEl = document.getElementById('news-local-eg-body');
         const personalEl = document.getElementById('news-personal-body');
@@ -15162,33 +15286,54 @@ ${JSON.stringify(payload)}`;
             srcMetaEl.textContent = `${mn.source_count || 0} sources · ${total} items`;
         }
 
-        const byRelevance = (arr) => (Array.isArray(arr) ? arr.slice().sort((a, b) => (Number(b.relevance_score || 0) - Number(a.relevance_score || 0)) || (Number(b.cited_by_count || 0) - Number(a.cited_by_count || 0))) : []);
+        // Preserve backend diverse MMR ranking (rank_position ASC), backfill always after fresh items
+        const byDiverseRank = (arr) => (Array.isArray(arr) ? arr.slice().sort((a, b) => {
+            const bfDiff = (a.backfill ? 1 : 0) - (b.backfill ? 1 : 0);
+            if (bfDiff !== 0) return bfDiff;
+            const ra = Number(a.rank_position || 999);
+            const rb = Number(b.rank_position || 999);
+            if (ra !== rb) return ra - rb;
+            return (Number(b.relevance_score || 0) - Number(a.relevance_score || 0)) || (Number(b.cited_by_count || 0) - Number(a.cited_by_count || 0));
+        }) : []);
 
-        const renderList = (el, list, emptyMsg, isRtl = false) => {
+        const renderList = (el, list, emptyMsg, isRtl = false, colsCls = 'np-research-cols') => {
             if (!el) return;
-            const sorted = byRelevance(list);
+            const sorted = byDiverseRank(list);
             if (!sorted.length) {
                 el.innerHTML = `<div class="np-empty">${emptyMsg}</div>`;
                 return;
             }
-            el.innerHTML = `<div class="np-research-cols">${sorted.map(x => mnCardHtml(x, isRtl)).join('')}</div>`;
+            el.innerHTML = `<div class="${colsCls}">${sorted.map(x => mnCardHtml(x, isRtl)).join('')}</div>`;
         };
 
         if (globalEl) {
-            const gl = byRelevance(cats.global || []);
+            const gl = byDiverseRank(cats.global || []);
             if (!gl.length) {
                 globalEl.innerHTML = '<div class="np-empty">No global edition items yet. Run <code>python scripts/build_morning_news.py</code> to fetch from <code>newssources</code>.</div>';
+                if (globalMoreEl) globalMoreEl.innerHTML = '';
             } else {
                 const lead = gl[0];
-                const rest = gl.slice(1, 13);
-                globalEl.innerHTML = `<div class="np-research-top"><div class="np-lead">${mnCardHtml(lead)}</div><div class="np-side">${rest.slice(0, 4).map(x => mnCardHtml(x)).join('')}</div></div>` +
-                    (rest.length > 4 ? `<div class="np-research-cols">${rest.slice(4).map(x => mnCardHtml(x)).join('')}</div>` : '');
+                const topSide = gl.slice(1, 5);
+                const overflow = gl.slice(5, 22);
+                globalEl.innerHTML = `<div class="np-research-top"><div class="np-lead">${mnCardHtml(lead)}</div><div class="np-side">${topSide.map(x => mnCardHtml(x)).join('')}</div></div>`;
+                if (globalMoreEl) {
+                    globalMoreEl.innerHTML = overflow.length
+                        ? `<div class="np-research-cols">${overflow.map(x => mnCardHtml(x)).join('')}</div>`
+                        : '';
+                }
             }
         }
 
-        renderList(usEl, (cats.local_us || []).slice(0, 10), 'No US local items in this edition yet.');
-        renderList(egEl, (cats.local_eg || []).slice(0, 10), 'لا توجد أخبار مصرية في هذه النسخة بعد.', true);
-        renderList(personalEl, (cats.personal_admin || []).slice(0, 12), 'No personal or administrative email briefs yet. Configure <code>GMAIL_BRIDGE_URL</code> and <code>GMAIL_BRIDGE_TOKEN</code> in <code>data/.env</code>.');
+        renderList(usEl, (cats.local_us || []).slice(0, 18), 'No US local items in this edition yet.', false, 'np-local-cols');
+        renderList(egEl, (cats.local_eg || []).slice(0, 18), 'لا توجد أخبار مصرية في هذه النسخة بعد.', true, 'np-local-cols');
+        const persList = (cats.personal_admin || []).slice(0, 18);
+        renderList(
+            personalEl,
+            persList,
+            'No personal or administrative email briefs yet. Configure <code>GMAIL_BRIDGE_URL</code> and <code>GMAIL_BRIDGE_TOKEN</code> in <code>data/.env</code>.',
+            false,
+            persList.length <= 6 ? 'np-local-cols' : 'np-research-cols'
+        );
 
         if (sciEl) {
             const latBtn = document.getElementById('science-tab-latest');
@@ -15198,10 +15343,12 @@ ${JSON.stringify(payload)}`;
             const sciList = _consolidatedScienceTab === 'sota' ? (cats.science_sota || []) : (cats.science_latest || []);
             renderList(
                 sciEl,
-                sciList.slice(0, 16),
+                sciList.slice(0, 24),
                 _consolidatedScienceTab === 'sota'
                     ? 'No state-of-the-art papers cached in this edition yet.'
-                    : 'No latest research papers cached in this edition yet.'
+                    : 'No latest research papers cached in this edition yet.',
+                false,
+                'np-research-cols'
             );
         }
     }

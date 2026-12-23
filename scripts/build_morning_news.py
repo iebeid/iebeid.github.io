@@ -12,6 +12,7 @@ import concurrent.futures
 import hashlib
 import html as html_lib
 import json
+import math
 import re
 import sqlite3
 import subprocess
@@ -56,6 +57,34 @@ def make_dedupe_hash(title: str, url: str = "") -> str:
     norm_u = (url or "").strip().lower().split("?")[0]
     raw = f"{norm_u}|{norm_t}" if norm_u else norm_t
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def norm_title_key(title: str) -> str:
+    return re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", (title or "").lower())[:70]
+
+
+_STOP_TOKENS = {
+    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
+    "has", "have", "had", "not", "but", "into", "over", "after", "about", "your",
+    "our", "new", "via", "more", "than", "also", "its", "their", "his", "her",
+    "review", "email", "dec", "jan", "feb", "mar", "apr", "may", "jun", "jul",
+    "aug", "sep", "oct", "nov", "today", "tomorrow",
+}
+
+
+def title_tokens(text: str) -> set:
+    clean = re.sub(r"\[Inbox:[^\]]*\]", " ", str(text or ""), flags=re.I)
+    toks = re.findall(r"[a-z0-9\u0600-\u06FF]{3,}", clean.lower())
+    return {t for t in toks if t not in _STOP_TOKENS}
+
+
+def jaccard_sim(a: set, b: set) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    if inter == 0:
+        return 0.0
+    return inter / float(len(a | b))
 
 
 def http_get_text(url: str, timeout: int = 18, headers: dict = None) -> str:
@@ -160,11 +189,12 @@ def abstract_from_inverted(inv) -> str:
     return " ".join(pos_map[k] for k in sorted(pos_map.keys()))
 
 
-def fetch_api_query(row: dict, max_items: int) -> list:
+def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
     url = row["url"]
     kw = (row["query_keywords"] or "").strip()
     if not kw:
         return []
+    skip_hashes = skip_hashes or set()
     today = datetime.now().strftime("%Y-%m-%d")
     days_latest = 45
     days_sota = 365
@@ -192,10 +222,11 @@ def fetch_api_query(row: dict, max_items: int) -> list:
         sort = "cited_by_count:desc" if is_sota else "publication_date:desc"
         oa_key = get_config_value("OPENALEX_API_KEY")
         key_param = f"&api_key={urllib.parse.quote(oa_key)}" if oa_key else ""
+        fetch_per = 25 if is_sota else max_items
         q_url = (
             f"https://api.openalex.org/works?search={urllib.parse.quote(kw)}"
             f"&filter=from_publication_date:{from_d},to_publication_date:{today},type:article%7Cpreprint%7Creview"
-            f"&sort={sort}&per-page={max_items}"
+            f"&sort={sort}&per-page={fetch_per}"
             "&select=id,doi,title,publication_date,authorships,primary_location,cited_by_count,abstract_inverted_index"
             f"&mailto=islam.akef%40gmail.com{key_param}"
         )
@@ -208,6 +239,8 @@ def fetch_api_query(row: dict, max_items: int) -> list:
             loc = w.get("primary_location") or {}
             src = (loc.get("source") or {}).get("display_name") or "OpenAlex"
             link = doi if doi.startswith("http") else (f"https://doi.org/{doi}" if doi else (loc.get("landing_page_url") or w.get("id") or ""))
+            if is_sota and make_dedupe_hash(title, link) in skip_hashes:
+                continue
             authors = ", ".join(
                 a.get("author", {}).get("display_name", "")
                 for a in (w.get("authorships") or [])[:4]
@@ -225,6 +258,8 @@ def fetch_api_query(row: dict, max_items: int) -> list:
                 "venue": src,
                 "cited_by_count": int(w.get("cited_by_count") or 0),
             })
+            if len(items) >= max_items:
+                break
         return items
 
     if "api.semanticscholar.org" in url:
@@ -444,10 +479,12 @@ EMAILS:
                 by_idx[int(entry["idx"])] = entry
 
     cur = conn.cursor()
+    raw_existing_tasks = [r[0] or "" for r in cur.execute("SELECT title FROM portal_tasks").fetchall()]
     existing_titles = {
-        re.sub(r"[^a-z0-9]+", "", (r[0] or "").lower())
-        for r in cur.execute("SELECT title FROM portal_tasks").fetchall()
+        re.sub(r"[^a-z0-9]+", "", re.sub(r"\[Inbox:[^\]]*\]", "", t, flags=re.I).lower())
+        for t in raw_existing_tasks
     }
+    existing_token_sets = [title_tokens(t) for t in raw_existing_tasks]
     news_out = []
     tasks_added = 0
     dropped_ads = 0
@@ -490,7 +527,12 @@ EMAILS:
                 norm_a = re.sub(r"[^a-z0-9]+", "", atitle.lower())
                 if norm_a in existing_titles:
                     continue
+                atoks = title_tokens(atitle)
+                if atoks and any(jaccard_sim(atoks, et) >= 0.65 for et in existing_token_sets):
+                    continue
                 existing_titles.add(norm_a)
+                if atoks:
+                    existing_token_sets.append(atoks)
                 prio = str((a or {}).get("priority") or "normal").lower()
                 if prio not in {"high", "milestone", "normal"}:
                     prio = "normal"
@@ -535,7 +577,7 @@ EMAILS:
     return news_out, tasks_added, f"OK ({len(emails)} scanned, {len(news_out)} kept, {dropped_ads} ads dropped, +{tasks_added} tasks)"
 
 
-def local_categorize_and_summarize(item: dict, keywords: list) -> dict:
+def local_categorize_and_summarize(item: dict, keywords: list, themes: list = None) -> dict:
     hint = item.get("scope_hint") or "auto"
     if hint in VALID_CATEGORIES:
         cat = hint
@@ -558,18 +600,42 @@ def local_categorize_and_summarize(item: dict, keywords: list) -> dict:
 
     hay = f"{item.get('title', '')} {raw}".lower()
     hits = sum(1 for kw in keywords if kw and kw.lower() in hay)
-    score = min(98, 25 + hits * 15 + (15 if item.get("cited_by_count", 0) > 10 else 0))
-    return {"brief_summary": raw, "category": cat, "relevance_score": score}
+    score = min(98, 28 + hits * 14 + (12 if item.get("cited_by_count", 0) > 10 else 0))
+
+    # Infer a concise topic_tag for diversity ranking
+    topic_tag = ""
+    for th in themes or []:
+        if not isinstance(th, dict):
+            continue
+        tname = str(th.get("topic") or "").strip()
+        qtoks = [w for w in re.split(r"[^a-z0-9]+", str(th.get("search_query") or "").lower()) if len(w) >= 4]
+        if tname and qtoks and any(w in hay for w in qtoks):
+            topic_tag = tname[:32]
+            break
+    if not topic_tag:
+        fallback_map = {
+            "global": "Global Affairs",
+            "local_us": "US News",
+            "local_eg": "Egypt News",
+            "personal_admin": "Personal & Admin",
+            "science_latest": "Research",
+            "science_sota": "Foundational Science",
+        }
+        topic_tag = fallback_map.get(cat, "General")
+    return {"brief_summary": raw, "category": cat, "relevance_score": score, "topic_tag": topic_tag}
 
 
 def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> list:
+    themes = profile.get("core_themes") or []
     keywords = [str(k) for k in (profile.get("news_keywords") or []) + (profile.get("research_keywords") or [])]
     if not api_key or not items:
-        return [local_categorize_and_summarize(it, keywords) for it in items]
+        return [local_categorize_and_summarize(it, keywords, themes) for it in items]
 
     out = [None] * len(items)
     batch_size = 20
     summary_ctx = str(profile.get("semantic_summary") or "")[:650]
+    theme_names = ", ".join(str(t.get("topic") or "").strip() for t in themes if isinstance(t, dict) and t.get("topic"))[:500]
+    bm_domains = ", ".join(str(d) for d in (profile.get("bookmark_domains") or [])[:16])[:400]
     batches = [(start, items[start : start + batch_size]) for start in range(0, len(items), batch_size)]
 
     def _process_batch(start_and_chunk):
@@ -587,6 +653,8 @@ def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> 
         ]
         prompt = f"""You are a concise, informative executive news editor summarizing and ranking items for Dr. Islam Akef Ebeid.
 User profile: {summary_ctx}
+Core diverse themes: {theme_names}
+Bookmark domains: {bm_domains}
 
 Rules:
 - "category" MUST be one of:
@@ -596,14 +664,15 @@ Rules:
   - "personal_admin": personal/administrative email items
   - "science_latest": recent scholarly research papers or preprints
   - "science_sota": highly-cited / state-of-the-art research papers
+- "topic_tag": A short 2-4 word theme label (e.g., "Biomedical AI", "Tech & Software", "US Economy", "Texas Local", "Middle East", "Egypt Policy", "Health & Science", "Higher Ed", "Islamic Studies", "Global Affairs") for diversity balancing.
 - "brief_summary": Write 3 to 4 COMPLETE, well-formed sentences (45-85 words) giving real context: what happened (or what the paper introduces/finds), the key people/methods/organizations involved, and why it matters. Do NOT repeat the headline verbatim or cut off mid-sentence. Keep Arabic if lang="ar".
-- "relevance_score": integer 10-98 using the FULL range (avoid clustering everything at 70-80):
-  - 85-98: direct hit on his core research (proteomics, GNNs, biomedical KGs, ER/data quality, AI life sciences), direct university/funding/admin relevance, or major breaking impact
-  - 60-84: strong overlap with his domains, AI/computing/higher-ed, key Egypt/US news
-  - 35-59: moderately useful general/world news
-  - 10-34: tangentially related or low-signal filler (will be filtered out)
+- "relevance_score": integer 10-98 using the FULL range across ALL his diverse themes (do NOT restrict 75+ scores only to proteomics/GNNs):
+  - 82-98: direct hit on ANY of his core themes, strong bookmark-domain match, direct university/funding/admin relevance, or major breaking world/US/Egypt news
+  - 60-81: solid overlap with tech, industry, finance, health, higher ed, science, civic affairs, or humanities
+  - 40-59: useful general world, US, or Egypt news
+  - 10-39: low-signal filler or off-topic noise (will be filtered out)
 
-Return ONLY JSON: {{"items":[{{"i":0,"brief_summary":"...","category":"global","relevance_score":72}}]}}
+Return ONLY JSON: {{"items":[{{"i":0,"brief_summary":"...","category":"global","topic_tag":"Tech & Software","relevance_score":72}}]}}
 
 ITEMS:
 {json.dumps(payload, ensure_ascii=False)}"""
@@ -613,12 +682,15 @@ ITEMS:
             for row in res.get("items") or []:
                 idx = int(row.get("i", -1))
                 if 0 <= idx < len(items):
+                    local_fb = local_categorize_and_summarize(items[idx], keywords, themes)
                     cat = str(row.get("category") or "").strip()
                     if cat not in VALID_CATEGORIES:
-                        cat = local_categorize_and_summarize(items[idx], keywords)["category"]
+                        cat = local_fb["category"]
+                    tag = str(row.get("topic_tag") or "").strip()[:36] or local_fb["topic_tag"]
                     rows.append((idx, {
                         "brief_summary": str(row.get("brief_summary") or "").strip()[:900],
                         "category": cat,
+                        "topic_tag": tag,
                         "relevance_score": max(0, min(100, int(row.get("relevance_score") or 50))),
                     }))
             return rows
@@ -638,8 +710,157 @@ ITEMS:
 
     for idx, val in enumerate(out):
         if val is None:
-            out[idx] = local_categorize_and_summarize(items[idx], keywords)
+            out[idx] = local_categorize_and_summarize(items[idx], keywords, themes)
     return out
+
+
+CATEGORY_TARGETS = {
+    "global": 22,
+    "local_us": 18,
+    "local_eg": 18,
+    "personal_admin": 18,
+    "science_latest": 24,
+    "science_sota": 24,
+}
+
+
+def _freshness_bonus(published_at: str, edition_date: str) -> float:
+    s = str(published_at or "").strip()[:10]
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+        return 0.0
+    try:
+        pub = datetime.strptime(s, "%Y-%m-%d")
+        ed = datetime.strptime(edition_date, "%Y-%m-%d")
+        age = max(0, (ed - pub).days)
+        if age <= 1:
+            return 10.0
+        if age <= 3:
+            return 6.0
+        if age <= 7:
+            return 3.0
+        return 0.0
+    except Exception:
+        return 0.0
+
+
+def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
+    """
+    Re-ranks today's edition within each category using:
+      1. Composite score = relevance + freshness_bonus + bookmark_origin_bonus (+ citation log boost for SOTA)
+      2. Near-duplicate story suppression (title Jaccard >= 0.55 -> rank_position = 9999)
+      3. Greedy MMR diversity selection across topic_tag, source_name, and title overlap
+         with a soft per-source cap on pass 1 (3 news/RSS, 4 academic APIs).
+    """
+    cur = conn.cursor()
+    src_origins = {
+        r[0]: (r[1] or "")
+        for r in cur.execute("SELECT id, origin FROM newssources").fetchall()
+    }
+    rows = cur.execute(
+        """
+        SELECT id, source_id, source_name, title, category, cited_by_count, published_at, relevance_score, topic_tag
+        FROM news_items
+        WHERE edition_date = ?
+        """,
+        (edition_date,),
+    ).fetchall()
+
+    by_cat = {}
+    for r in rows:
+        cat = r[4] or "global"
+        by_cat.setdefault(cat, []).append(r)
+
+    updates = []
+    for cat, items in by_cat.items():
+        is_acad = cat.startswith("science_")
+        per_src_cap = 4 if is_acad else 3
+        target = CATEGORY_TARGETS.get(cat, 18)
+
+        scored = []
+        for r in items:
+            iid, sid, sname, title, _, cites, pub, rel, ttag = r
+            origin = src_origins.get(sid, "")
+            bm_bonus = 6.0 if origin in ("bookmark", "bookmark_discovered") else 0.0
+            fresh_bonus = _freshness_bonus(pub, edition_date)
+            cite_bonus = min(15.0, math.log10(max(0, int(cites or 0)) + 1) * 5.0) if cat == "science_sota" else 0.0
+            comp = float(rel or 50) + fresh_bonus + bm_bonus + cite_bonus
+            scored.append({
+                "id": iid,
+                "source": (sname or "").strip() or "unknown",
+                "title": title or "",
+                "tokens": title_tokens(title or ""),
+                "topic": (ttag or "").strip().lower() or cat,
+                "composite": round(comp, 2),
+            })
+
+        # Sort best-first for near-duplicate suppression
+        scored.sort(key=lambda x: (-x["composite"], -x["id"]))
+        unique_pool = []
+        for cand in scored:
+            if cand["tokens"] and any(jaccard_sim(cand["tokens"], k["tokens"]) >= 0.55 for k in unique_pool):
+                updates.append((cand["composite"], 9999, cand["id"]))
+                continue
+            unique_pool.append(cand)
+
+        selected = []
+        topic_counts = {}
+        source_counts = {}
+        remaining = list(unique_pool)
+
+        # Pass 1: respect soft per-source cap with MMR diversity penalty
+        while remaining and len(selected) < target:
+            eligible = [x for x in remaining if source_counts.get(x["source"], 0) < per_src_cap]
+            if not eligible:
+                break
+            best = None
+            best_mmr = -1e9
+            for x in eligible:
+                max_ov = max((jaccard_sim(x["tokens"], s["tokens"]) for s in selected), default=0.0)
+                mmr = (
+                    x["composite"]
+                    - 12.0 * topic_counts.get(x["topic"], 0)
+                    - 10.0 * source_counts.get(x["source"], 0)
+                    - 25.0 * max_ov
+                )
+                if mmr > best_mmr:
+                    best_mmr = mmr
+                    best = x
+            selected.append(best)
+            remaining.remove(best)
+            topic_counts[best["topic"]] = topic_counts.get(best["topic"], 0) + 1
+            source_counts[best["source"]] = source_counts.get(best["source"], 0) + 1
+
+        # Pass 2: relax per-source cap if we still have room and remaining unique items
+        while remaining and len(selected) < target:
+            best = None
+            best_mmr = -1e9
+            for x in remaining:
+                max_ov = max((jaccard_sim(x["tokens"], s["tokens"]) for s in selected), default=0.0)
+                mmr = (
+                    x["composite"]
+                    - 10.0 * topic_counts.get(x["topic"], 0)
+                    - 6.0 * source_counts.get(x["source"], 0)
+                    - 25.0 * max_ov
+                )
+                if mmr > best_mmr:
+                    best_mmr = mmr
+                    best = x
+            selected.append(best)
+            remaining.remove(best)
+            topic_counts[best["topic"]] = topic_counts.get(best["topic"], 0) + 1
+            source_counts[best["source"]] = source_counts.get(best["source"], 0) + 1
+
+        for pos, x in enumerate(selected, start=1):
+            updates.append((x["composite"], pos, x["id"]))
+        for extra_idx, x in enumerate(remaining, start=len(selected) + 1):
+            updates.append((x["composite"], extra_idx, x["id"]))
+
+    if updates:
+        cur.executemany(
+            "UPDATE news_items SET rank_score = ?, rank_position = ? WHERE id = ?",
+            updates,
+        )
+        conn.commit()
 
 
 def run_pipeline(args):
@@ -647,14 +868,14 @@ def run_pipeline(args):
         print(f"[ERROR] Database not found at {DB_PATH}", file=sys.stderr)
         sys.exit(1)
 
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = sqlite3.connect(str(DB_PATH), timeout=30)
     conn.row_factory = sqlite3.Row
     try:
         ensure_news_tables(conn)
-        if args.rebuild_profile or not PROFILE_PATH.exists():
+        if args.rebuild_profile or args.rescan_bookmarks or not PROFILE_PATH.exists():
             corpus = collect_corpus(conn)
             profile = generate_interest_profile(conn, force=args.rebuild_profile)
-            seed_newssources(conn, profile, corpus["bookmarks_blob"])
+            seed_newssources(conn, profile, corpus["bookmarks_blob"], rescan_bookmarks=args.rescan_bookmarks)
         else:
             profile = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
 
@@ -665,6 +886,22 @@ def run_pipeline(args):
         api_key = get_config_value("GEMINI_API_KEY")
         edition_date = datetime.now().strftime("%Y-%m-%d")
         now_iso = datetime.now().isoformat(timespec="seconds")
+
+        # Load prior-edition & same-day seen items BEFORE fetching/summarizing to prevent repeats
+        prior_hashes = set()
+        prior_norm_titles = set()
+        today_hashes = set()
+        for r in conn.execute("SELECT dedupe_hash, title, edition_date FROM news_items").fetchall():
+            dh, t, ed = r[0], r[1] or "", r[2] or ""
+            if ed == edition_date:
+                today_hashes.add(dh)
+            elif ed < edition_date:
+                prior_hashes.add(dh)
+                nt = norm_title_key(t)
+                if nt:
+                    prior_norm_titles.add(nt)
+        all_known_hashes = prior_hashes | today_hashes
+
         sources = conn.execute("SELECT * FROM newssources WHERE enabled = 1 ORDER BY id").fetchall()
         print(f"[INFO] Running Morning News pipeline for {len(sources)} enabled sources (edition {edition_date})...")
 
@@ -720,7 +957,7 @@ def run_pipeline(args):
                 )
                 continue
             try:
-                fetched = fetch_api_query(dict(row), max_items=min(6, args.max_per_source))
+                fetched = fetch_api_query(dict(row), max_items=min(10, args.max_per_source), skip_hashes=all_known_hashes)
                 for f in fetched:
                     f["source_id"] = sid
                 all_candidates.extend(fetched)
@@ -772,18 +1009,30 @@ def run_pipeline(args):
         conn.commit()
         print(f"[TIME] Email inbox: {time.time() - t_email:.1f}s")
 
-        # Deduplicate before AI summarization
+        # Deduplicate & suppress repeats from prior editions BEFORE AI summarization
         deduped = []
         seen_hashes = set()
+        skipped_prior = 0
+        skipped_today = 0
         for it in all_candidates:
             dh = make_dedupe_hash(it["title"], it.get("url", ""))
+            nt = norm_title_key(it["title"])
             if dh in seen_hashes:
                 continue
             seen_hashes.add(dh)
+            if dh in prior_hashes or (nt and nt in prior_norm_titles):
+                skipped_prior += 1
+                continue
+            if dh in today_hashes:
+                skipped_today += 1
+                continue
             it["dedupe_hash"] = dh
             deduped.append(it)
 
-        print(f"[INFO] Fetched {len(all_candidates)} raw items -> {len(deduped)} unique items. Summarizing & categorizing...")
+        print(
+            f"[INFO] Fetched {len(all_candidates)} raw items -> {len(deduped)} brand-new items "
+            f"(skipped {skipped_prior} prior-edition repeats, {skipped_today} already saved today). Summarizing & categorizing..."
+        )
         t_gem = time.time()
         enriched = summarize_and_categorize_batch(deduped, profile, api_key)
         print(f"[TIME] Gemini summarize/categorize: {time.time() - t_gem:.1f}s (total pipeline: {time.time() - t_start:.1f}s)")
@@ -796,19 +1045,13 @@ def run_pipeline(args):
             if meta["category"] != "personal_admin" and int(meta["relevance_score"]) < min_rel:
                 filtered_out += 1
                 continue
-            conn.execute(
+            cur = conn.execute(
                 """
-                INSERT INTO news_items (
+                INSERT OR IGNORE INTO news_items (
                     source_id, source_name, title, url, brief_summary, category, language,
                     authors, venue, cited_by_count, published_at, relevance_score,
-                    edition_date, dedupe_hash, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(dedupe_hash) DO UPDATE SET
-                    brief_summary = excluded.brief_summary,
-                    category = excluded.category,
-                    relevance_score = excluded.relevance_score,
-                    cited_by_count = MAX(news_items.cited_by_count, excluded.cited_by_count),
-                    edition_date = excluded.edition_date
+                    topic_tag, rank_score, rank_position, edition_date, dedupe_hash, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 999, ?, ?, ?)
                 """,
                 (
                     it.get("source_id"),
@@ -823,14 +1066,17 @@ def run_pipeline(args):
                     int(it.get("cited_by_count") or 0),
                     it.get("published_at", ""),
                     int(meta["relevance_score"]),
+                    meta.get("topic_tag", ""),
                     edition_date,
                     it["dedupe_hash"],
                     now_iso,
                 ),
             )
-            saved += 1
+            if cur.rowcount > 0:
+                saved += 1
         conn.commit()
-        print(f"[OK] Saved {saved} relevant items into news_items (filtered out {filtered_out} below relevance {min_rel}; +{email_tasks_added} email action items in portal_tasks).")
+        rank_edition_with_diversity(conn, edition_date)
+        print(f"[OK] Saved {saved} brand-new items into news_items (filtered out {filtered_out} below relevance {min_rel}; +{email_tasks_added} email action items in portal_tasks) and applied diversity ranking.")
     finally:
         conn.close()
 
@@ -878,10 +1124,11 @@ def main():
     parser = argparse.ArgumentParser(description="Build the consolidated Morning News edition from newssources in content.db")
     parser.add_argument("--seed-only", action="store_true", help="Ensure profile & newssources exist without fetching")
     parser.add_argument("--rebuild-profile", action="store_true", help="Force regenerate data/interest_profile.json")
+    parser.add_argument("--rescan-bookmarks", action="store_true", help="Re-probe all bookmark domains for news/RSS feeds")
     parser.add_argument("--skip-email", action="store_true", help="Skip Gmail inbox bridge ingestion")
     parser.add_argument("--skip-sync", action="store_true", help="Skip running sync_content.py after updating DB")
     parser.add_argument("--push", action="store_true", help="Also git commit & push public UI/script changes via sync_content.py")
-    parser.add_argument("--max-per-source", type=int, default=8, help="Max items fetched per source (default: 8)")
+    parser.add_argument("--max-per-source", type=int, default=12, help="Max items fetched per source (default: 12)")
     parser.add_argument("--min-relevance", type=int, default=40, help="Drop non-admin items scored below this relevance (0-100) by interest_profile.json (default: 40)")
     args = parser.parse_args()
     run_pipeline(args)
