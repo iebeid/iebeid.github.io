@@ -853,6 +853,44 @@ function handleFetchDropMessagesAction_(props) {
   });
 }
 
+function handleSendReplyAction_(req, props) {
+  var to = String((req && req.to) || '').trim().slice(0, 180);
+  var subject = String((req && req.subject) || 'Re: Private Message').trim().slice(0, 200);
+  var body = String((req && req.body) || '').trim().slice(0, 8000);
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+    return jsonResponse_({ ok: false, error: 'Please provide a valid recipient email address.' });
+  }
+  if (!body) {
+    return jsonResponse_({ ok: false, error: 'Message body is required.' });
+  }
+  if (typeof MailApp === 'undefined' || !MailApp.sendEmail) {
+    return jsonResponse_({ ok: false, error: 'MailApp is not available in this environment.' });
+  }
+
+  try {
+    var mailOpts = {
+      to: to,
+      subject: subject || 'Re: Private Message',
+      body: body
+    };
+    var notifyEmail = String(props.getProperty('DROP_NOTIFY_EMAIL') || '').trim();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(notifyEmail)) {
+      mailOpts.replyTo = notifyEmail;
+    }
+    MailApp.sendEmail(mailOpts);
+    return jsonResponse_({
+      ok: true,
+      sentAt: new Date().toISOString()
+    });
+  } catch (err) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Failed to send email: ' + String(err && err.message ? err.message : err)
+    });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 6. HTTP HANDLERS (doGet / doPost)
 // ---------------------------------------------------------------------------
@@ -977,6 +1015,10 @@ function doPost(e) {
 
     if (action === 'fetch_drop_messages') {
       return handleFetchDropMessagesAction_(props);
+    }
+
+    if (action === 'send_reply') {
+      return handleSendReplyAction_(req, props);
     }
 
     return jsonResponse_({ ok: false, error: 'Unknown gateway action.' });
@@ -1118,6 +1160,7 @@ if (typeof module !== 'undefined' && module.exports) {
     verifyDropAgainstHashList_: verifyDropAgainstHashList_,
     handleDropConfigAction_: handleDropConfigAction_,
     handleConfigureDropAction_: handleConfigureDropAction_,
-    handleSubmitDropAction_: handleSubmitDropAction_
+    handleSubmitDropAction_: handleSubmitDropAction_,
+    handleSendReplyAction_: handleSendReplyAction_
   };
 }

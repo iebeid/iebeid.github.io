@@ -4738,30 +4738,30 @@ ${manifest}`;
             renderInbox();
             renderMessageDetail(newMsg.id);
 
-            // Optional direct Web Email Relay dispatch to destination email
+            // Optional direct Gmail dispatch via authenticated Apps Script gateway
             const relayToEmail = document.getElementById('dispatch-relay-email')?.checked;
             const destEmail = config.destinationEmail || DEFAULT_HANDSHAKE_CONFIG.destinationEmail;
+            const gwUrl = getAuthGatewayUrl();
+            const sessionTok = getStoredSessionToken();
 
-            if (relayToEmail && destEmail) {
-                fetch(`https://formsubmit.co/ajax/${encodeURIComponent(destEmail)}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                    body: JSON.stringify({
-                        _subject: `[PORTAL SECRET DISPATCH] ${subject}`,
-                        sender_codename: sender,
-                        sender_email: email,
-                        classification: tag,
-                        audit_fingerprint: fingerprint,
-                        secret_payload: body,
-                        timestamp: new Date().toISOString()
-                    })
-                }).then(() => {
-                    alert("Handshake Verified: Secret message saved to vault AND dispatched to Dr. Islam's email inbox via web relay.");
+            if (relayToEmail && destEmail && gwUrl && sessionTok) {
+                gatewayPost({
+                    action: 'send_reply',
+                    sessionToken: sessionTok,
+                    to: destEmail,
+                    subject: `[Private Message] ${subject}`,
+                    body: `From: ${sender} (${email})\nCategory: ${tag}\nFingerprint: ${fingerprint}\nDate: ${new Date().toISOString()}\n\n${body}`
+                }).then((res) => {
+                    if (res && res.ok) {
+                        alert("Message saved to vault AND sent directly to Dr. Islam's Gmail via the Apps Script gateway.");
+                    } else {
+                        alert(`Message saved to vault. Email relay returned: ${(res && res.error) || 'unknown error'}`);
+                    }
                 }).catch(() => {
-                    alert('Handshake Verified: Secret message authenticated and delivered to Message Hub.');
+                    alert('Message saved to your Message Hub (email relay unreachable).');
                 });
             } else {
-                alert('Handshake Verified: Secret message has been authenticated and delivered to your Message Hub.');
+                alert('Message saved to your Message Hub.');
             }
         });
     }
@@ -5005,40 +5005,44 @@ ${manifest}`;
             return;
         }
 
+        const gwUrl = getAuthGatewayUrl();
+        const sessionTok = getStoredSessionToken();
+        if (!gwUrl || !sessionTok) {
+            if (statusMsg) {
+                statusMsg.className = 'text-xs text-amber-400 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 block';
+                statusMsg.textContent = 'Sign in with the 2FA Gateway to send replies directly from Gmail, or click "Open in Gmail Web" / "Open in Outlook Web" above.';
+            }
+            return;
+        }
+
         if (btn) btn.disabled = true;
         if (statusMsg) {
             statusMsg.className = 'text-xs text-sky-400 p-2.5 rounded-lg bg-sky-500/10 border border-sky-500/20 block animate-pulse';
-            statusMsg.textContent = 'Relaying dispatch through secure web email channel...';
+            statusMsg.textContent = 'Sending reply directly from your Gmail via Apps Script gateway...';
         }
 
         try {
-            const resp = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(to)}`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json'
-                },
-                body: JSON.stringify({
-                    _subject: su || '[PORTAL SECURE DISPATCH]',
-                    recipient: to,
-                    verification_fingerprint: fp,
-                    secure_message: body,
-                    dispatched_at: new Date().toISOString()
-                })
+            const payloadBody = fp ? `${body}\n\n---\nRef: ${fp}` : body;
+            const res = await gatewayPost({
+                action: 'send_reply',
+                sessionToken: sessionTok,
+                to: to,
+                subject: su || 'Re: Private Message',
+                body: payloadBody
             });
 
-            if (resp.ok) {
+            if (res && res.ok) {
                 if (statusMsg) {
                     statusMsg.className = 'text-xs text-emerald-400 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 block font-semibold';
-                    statusMsg.textContent = '✓ Secure dispatch transmitted directly to recipient email inbox via web relay!';
+                    statusMsg.textContent = '✓ Reply sent directly from your Gmail inbox!';
                 }
             } else {
-                throw new Error(`Relay returned status ${resp.status}`);
+                throw new Error((res && res.error) || 'Gateway returned an error.');
             }
         } catch (err) {
             if (statusMsg) {
                 statusMsg.className = 'text-xs text-amber-400 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 block';
-                statusMsg.textContent = `Direct API relay blocked by browser CORS. Click "Open in Gmail Web" or "Open in Outlook Web" above to send instantly!`;
+                statusMsg.textContent = `Could not send via gateway (${err.message || err}). Click "Open in Gmail Web" or "Open in Outlook Web" above to send instantly!`;
             }
         } finally {
             if (btn) btn.disabled = false;
