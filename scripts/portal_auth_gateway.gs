@@ -28,6 +28,9 @@
 
 var GATEWAY_VERSION = 1;
 var BUNDLE_FILENAME = 'portal_private_bundle.json';
+var DROP_MESSAGES_FILENAME = 'portal_drop_messages.json';
+var DROP_MAX_FAILS_WINDOW = 8;
+var DROP_RATE_WINDOW_SEC = 900;
 var DEFAULT_PBKDF2_ITERATIONS = 10000;
 var DEFAULT_SESSION_TTL_SEC = 3600;       // 1 hour
 var REMEMBER_SESSION_TTL_SEC = 43200;     // 12 hours
@@ -570,6 +573,287 @@ function writePrivateBundleToDrive_(props, encryptedBundle) {
 }
 
 // ---------------------------------------------------------------------------
+// 5B. PRIVATE MESSAGE (DROP) CHANNEL — SERVER-SIDE HASH VERIFICATION & DRIVE
+// ---------------------------------------------------------------------------
+function normalizeDropAnswer_(val) {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9\u0600-\u06FF\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hashDropSecret_(normalizedVal, salt) {
+  return bytesToHex(sha256Bytes(utf8ToBytes(String(salt || '') + ':' + String(normalizedVal || ''))));
+}
+
+function verifyDropAgainstHashList_(rawInput, salt, hashesJson) {
+  var norm = normalizeDropAnswer_(rawInput);
+  if (!norm || !salt || !hashesJson) return false;
+  var hashes;
+  try {
+    hashes = JSON.parse(hashesJson);
+  } catch (e) {
+    return false;
+  }
+  if (!Array.isArray(hashes) || !hashes.length) return false;
+  var computed = hashDropSecret_(norm, salt);
+  var matched = false;
+  // Compare every entry (no early exit) with constant-time equality
+  for (var i = 0; i < hashes.length; i++) {
+    if (constantTimeEqual(computed, String(hashes[i] || '').toLowerCase())) {
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+function getOrFindDropMessagesFile_(props) {
+  var cachedId = props.getProperty('DROP_MESSAGES_FILE_ID') || '';
+  if (cachedId) {
+    try {
+      var byId = DriveApp.getFileById(cachedId);
+      if (byId && !byId.isTrashed()) {
+        return byId;
+      }
+    } catch (e) {
+      // Fall through to name lookup
+    }
+  }
+  var iter = DriveApp.getFilesByName(DROP_MESSAGES_FILENAME);
+  if (iter.hasNext()) {
+    var f = iter.next();
+    props.setProperty('DROP_MESSAGES_FILE_ID', f.getId());
+    return f;
+  }
+  return null;
+}
+
+function readDropMessagesFromDrive_(props) {
+  var file = getOrFindDropMessagesFile_(props);
+  if (!file) return [];
+  try {
+    var raw = file.getBlob().getDataAsString('UTF-8');
+    var parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function writeDropMessagesToDrive_(props, messages) {
+  var contentStr = JSON.stringify(Array.isArray(messages) ? messages : []);
+  var file = getOrFindDropMessagesFile_(props);
+  if (file) {
+    file.setContent(contentStr);
+    return file.getId();
+  }
+  var created = DriveApp.createFile(DROP_MESSAGES_FILENAME, contentStr, MimeType.PLAIN_TEXT);
+  props.setProperty('DROP_MESSAGES_FILE_ID', created.getId());
+  return created.getId();
+}
+
+function generateDropSalt_() {
+  var seed = (typeof Utilities !== 'undefined' && Utilities.getUuid)
+    ? Utilities.getUuid() + ':' + Date.now()
+    : String(Math.random()) + ':' + Date.now();
+  return bytesToHex(sha256Bytes(utf8ToBytes(seed))).slice(0, 32);
+}
+
+function handleDropConfigAction_(props) {
+  var question = String(props.getProperty('DROP_QUESTION') || '').trim();
+  var ansHashes = props.getProperty('DROP_ANSWER_HASHES') || '';
+  var codeHashes = props.getProperty('DROP_INVITE_CODE_HASHES') || '';
+  var hasQuestion = Boolean(question && ansHashes && ansHashes !== '[]');
+  var hasInviteCodes = Boolean(codeHashes && codeHashes !== '[]');
+  return jsonResponse_({
+    ok: true,
+    enabled: Boolean(hasQuestion || hasInviteCodes),
+    question: hasQuestion ? question : '',
+    hasQuestion: hasQuestion,
+    hasInviteCodes: hasInviteCodes
+  });
+}
+
+function handleConfigureDropAction_(req, props) {
+  var salt = props.getProperty('DROP_VERIFY_SALT') || generateDropSalt_();
+  props.setProperty('DROP_VERIFY_SALT', salt);
+
+  if (typeof req.question === 'string') {
+    props.setProperty('DROP_QUESTION', req.question.trim().slice(0, 300));
+  }
+  if (typeof req.destinationEmail === 'string' && req.destinationEmail.trim()) {
+    props.setProperty('DROP_NOTIFY_EMAIL', req.destinationEmail.trim().slice(0, 180));
+  }
+
+  var answerCount = 0;
+  var existingAns = props.getProperty('DROP_ANSWER_HASHES') || '[]';
+  if (Array.isArray(req.answers) && req.answers.length > 0) {
+    var ansHashes = [];
+    for (var i = 0; i < req.answers.length; i++) {
+      var na = normalizeDropAnswer_(req.answers[i]);
+      if (na) ansHashes.push(hashDropSecret_(na, salt));
+    }
+    if (ansHashes.length > 0) {
+      props.setProperty('DROP_ANSWER_HASHES', JSON.stringify(ansHashes));
+      answerCount = ansHashes.length;
+    }
+  } else {
+    try { answerCount = JSON.parse(existingAns).length || 0; } catch (e) { answerCount = 0; }
+  }
+
+  var codeCount = 0;
+  var existingCodes = props.getProperty('DROP_INVITE_CODE_HASHES') || '[]';
+  if (Array.isArray(req.inviteCodes) && req.inviteCodes.length > 0) {
+    var codeHashes = [];
+    for (var j = 0; j < req.inviteCodes.length; j++) {
+      var nc = normalizeDropAnswer_(req.inviteCodes[j]);
+      if (nc) codeHashes.push(hashDropSecret_(nc, salt));
+    }
+    if (codeHashes.length > 0) {
+      props.setProperty('DROP_INVITE_CODE_HASHES', JSON.stringify(codeHashes));
+      codeCount = codeHashes.length;
+    }
+  } else {
+    try { codeCount = JSON.parse(existingCodes).length || 0; } catch (e) { codeCount = 0; }
+  }
+
+  var hasQuestion = Boolean((props.getProperty('DROP_QUESTION') || '').trim() && answerCount > 0);
+  return jsonResponse_({
+    ok: true,
+    hasQuestion: hasQuestion,
+    answerCount: answerCount,
+    inviteCodeCount: codeCount
+  });
+}
+
+function handleSubmitDropAction_(req, props, cache, nowMs) {
+  // Honeypot trap — reject bots silently with generic error
+  if (req && String(req.website || '').trim()) {
+    return jsonResponse_({ ok: false, error: 'Unable to submit message.' });
+  }
+
+  var failCount = parseInt((cache && cache.get('drop_fail_count')) || '0', 10) || 0;
+  if (failCount >= DROP_MAX_FAILS_WINDOW) {
+    return jsonResponse_({
+      ok: false,
+      rateLimited: true,
+      error: 'Too many failed verification attempts. Please try again later.'
+    });
+  }
+
+  var mode = String((req && req.mode) || 'question').trim().toLowerCase();
+  if (mode !== 'code' && mode !== 'question') mode = 'question';
+  var verification = String((req && req.verification) || '').trim();
+  var senderName = String((req && req.senderName) || '').trim().slice(0, 120);
+  var senderContact = String((req && req.senderContact) || '').trim().slice(0, 160);
+  var subject = String((req && req.subject) || 'Private Message').trim().slice(0, 200);
+  var message = String((req && req.message) || '').trim().slice(0, 5000);
+
+  if (!senderName || !senderContact || !message || !verification) {
+    return jsonResponse_({ ok: false, error: 'Please complete all required fields.' });
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var salt = props.getProperty('DROP_VERIFY_SALT') || '';
+    var hashesJson = mode === 'code'
+      ? (props.getProperty('DROP_INVITE_CODE_HASHES') || '')
+      : (props.getProperty('DROP_ANSWER_HASHES') || '');
+
+    var verified = verifyDropAgainstHashList_(verification, salt, hashesJson);
+    if (!verified) {
+      if (cache) {
+        cache.put('drop_fail_count', String(failCount + 1), DROP_RATE_WINDOW_SEC);
+      }
+      return jsonResponse_({
+        ok: false,
+        error: "Verification didn't match. Please double-check your answer or invite code."
+      });
+    }
+
+    var tsIso = new Date(nowMs).toISOString();
+    var refId = 'MSG-' + nowMs.toString(36).toUpperCase();
+    var dateFmt = (typeof Utilities !== 'undefined' && Utilities.formatDate)
+      ? Utilities.formatDate(new Date(nowMs), 'UTC', 'MMM d, yyyy')
+      : tsIso.slice(0, 10);
+    var fingerprint = 'VERIFIED-' + bytesToHex(sha256Bytes(utf8ToBytes(nowMs + ':' + senderName + ':' + message))).slice(0, 12).toUpperCase();
+
+    var record = {
+      id: nowMs,
+      referenceId: refId,
+      sender: senderName,
+      email: senderContact,
+      tag: mode === 'code' ? 'Invited Contact' : 'Verified Contact',
+      subject: subject,
+      body: message,
+      date: dateFmt,
+      timestamp: tsIso,
+      verifiedVia: mode,
+      unread: true,
+      starred: false,
+      fingerprint: fingerprint
+    };
+
+    var existing = readDropMessagesFromDrive_(props);
+    existing.unshift(record);
+    if (existing.length > 250) {
+      existing = existing.slice(0, 250);
+    }
+    writeDropMessagesToDrive_(props, existing);
+
+    var emailed = false;
+    var notifyEmail = String(props.getProperty('DROP_NOTIFY_EMAIL') || '').trim();
+    if (notifyEmail && typeof MailApp !== 'undefined' && MailApp.sendEmail) {
+      try {
+        var mailOpts = {
+          to: notifyEmail,
+          subject: '[Private Message] ' + subject + ' — from ' + senderName,
+          body: [
+            'New verified private message received via iebeid.github.io',
+            '',
+            'From: ' + senderName + ' (' + senderContact + ')',
+            'Verified via: ' + (mode === 'code' ? 'Invite Code' : 'Personal Question'),
+            'Reference: ' + refId,
+            'Time: ' + tsIso,
+            '----------------------------------------',
+            '',
+            message
+          ].join('\n')
+        };
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(senderContact)) {
+          mailOpts.replyTo = senderContact;
+        }
+        MailApp.sendEmail(mailOpts);
+        emailed = true;
+      } catch (mailErr) {
+        // Drive copy is already saved; don't fail the visitor response
+        emailed = false;
+      }
+    }
+
+    return jsonResponse_({
+      ok: true,
+      referenceId: refId,
+      timestamp: tsIso,
+      emailed: emailed
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleFetchDropMessagesAction_(props) {
+  return jsonResponse_({
+    ok: true,
+    messages: readDropMessagesFromDrive_(props)
+  });
+}
+
+// ---------------------------------------------------------------------------
 // 6. HTTP HANDLERS (doGet / doPost)
 // ---------------------------------------------------------------------------
 function jsonResponse_(obj) {
@@ -579,6 +863,10 @@ function jsonResponse_(obj) {
 }
 
 function doGet(e) {
+  var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action).trim() : '';
+  if (action === 'drop_config') {
+    return handleDropConfigAction_(PropertiesService.getScriptProperties());
+  }
   return jsonResponse_({
     ok: true,
     service: 'Portal 2FA Gateway',
@@ -631,6 +919,14 @@ function doPost(e) {
       return handleLoginAction_(req, props, nowMs);
     }
 
+    if (action === 'drop_config') {
+      return handleDropConfigAction_(props);
+    }
+
+    if (action === 'submit_drop') {
+      return handleSubmitDropAction_(req, props, cache, nowMs);
+    }
+
     var sessionSecret = props.getProperty('SESSION_HMAC_SECRET') || '';
     if (!sessionSecret) {
       return jsonResponse_({ ok: false, error: '2FA Gateway is not configured yet.' });
@@ -673,6 +969,14 @@ function doPost(e) {
         savedAt: new Date(nowMs).toISOString(),
         fileId: savedFileId
       });
+    }
+
+    if (action === 'configure_drop') {
+      return handleConfigureDropAction_(req, props);
+    }
+
+    if (action === 'fetch_drop_messages') {
+      return handleFetchDropMessagesAction_(props);
     }
 
     return jsonResponse_({ ok: false, error: 'Unknown gateway action.' });
@@ -808,6 +1112,12 @@ if (typeof module !== 'undefined' && module.exports) {
     createSessionToken: createSessionToken,
     verifySessionToken: verifySessionToken,
     computeLockoutDurationMs: computeLockoutDurationMs,
-    handleLoginAction_: handleLoginAction_
+    handleLoginAction_: handleLoginAction_,
+    normalizeDropAnswer_: normalizeDropAnswer_,
+    hashDropSecret_: hashDropSecret_,
+    verifyDropAgainstHashList_: verifyDropAgainstHashList_,
+    handleDropConfigAction_: handleDropConfigAction_,
+    handleConfigureDropAction_: handleConfigureDropAction_,
+    handleSubmitDropAction_: handleSubmitDropAction_
   };
 }

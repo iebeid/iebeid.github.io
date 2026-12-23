@@ -4489,44 +4489,148 @@ ${manifest}`;
         const msg = document.getElementById('handshake-save-msg');
 
         if (passInput) passInput.value = config.passcode || DEFAULT_HANDSHAKE_CONFIG.passcode;
-        if (questionInput) questionInput.value = config.question || DEFAULT_HANDSHAKE_CONFIG.question;
-        if (answerInput) answerInput.value = (config.answers || DEFAULT_HANDSHAKE_CONFIG.answers).join(', ');
+        if (questionInput) questionInput.value = config.question || '';
+        if (answerInput) answerInput.value = Array.isArray(config.answers) ? config.answers.join(', ') : '';
         if (emailInput) emailInput.value = config.destinationEmail || DEFAULT_HANDSHAKE_CONFIG.destinationEmail;
 
         if (form && !form.dataset.initialized) {
             form.dataset.initialized = 'true';
-            form.addEventListener('submit', (e) => {
+            form.addEventListener('submit', async (e) => {
                 e.preventDefault();
-                const newPass = (passInput ? passInput.value : '').trim();
+                const rawCodes = (passInput ? passInput.value : '').trim();
                 const newQuestion = (questionInput ? questionInput.value : '').trim();
                 const rawAnswers = (answerInput ? answerInput.value : '').trim();
                 const destEmail = (emailInput ? emailInput.value : '').trim();
 
-                if (!newPass || !newQuestion || !rawAnswers) {
+                const inviteCodesArr = rawCodes.split(',').map(s => s.trim()).filter(Boolean);
+                const answersArr = rawAnswers.split(',').map(s => s.trim()).filter(Boolean);
+
+                if ((!newQuestion || answersArr.length === 0) && inviteCodesArr.length === 0) {
                     if (msg) {
                         msg.className = 'text-xs text-rose-400 block';
-                        msg.textContent = 'All handshake parameters are required.';
+                        msg.textContent = 'Provide either a personal question + answer(s) or at least one invite code.';
                     }
                     return;
                 }
 
-                const answersArr = rawAnswers.split(',').map(s => s.trim()).filter(Boolean);
                 const updatedConfig = {
-                    passcode: newPass,
+                    passcode: rawCodes,
                     question: newQuestion,
                     answers: answersArr,
                     destinationEmail: destEmail || DEFAULT_HANDSHAKE_CONFIG.destinationEmail
                 };
-
                 saveHandshakeConfigObj(updatedConfig);
-                if (msg) {
-                    msg.className = 'text-xs text-emerald-400 block';
-                    msg.textContent = 'Secret handshake keys & destination email saved successfully!';
-                    setTimeout(() => { if (msg) msg.textContent = ''; }, 3000);
+
+                const gwUrl = getAuthGatewayUrl();
+                const token = getStoredSessionToken();
+                if (gwUrl && token) {
+                    if (msg) {
+                        msg.className = 'text-xs text-sky-400 block';
+                        msg.textContent = 'Hashing & syncing settings to live Private Message Gateway...';
+                    }
+                    try {
+                        const res = await gatewayPost({
+                            action: 'configure_drop',
+                            sessionToken: token,
+                            question: newQuestion,
+                            answers: answersArr,
+                            inviteCodes: inviteCodesArr,
+                            destinationEmail: updatedConfig.destinationEmail
+                        });
+                        if (res && res.ok) {
+                            if (msg) {
+                                msg.className = 'text-xs text-emerald-400 block';
+                                msg.textContent = `Saved & synced to live Gateway (${res.answerCount || 0} answer(s), ${res.inviteCodeCount || 0} invite code(s)) ✓`;
+                            }
+                            showPortalToast('Private Message settings synced to live Gateway!');
+                        } else {
+                            throw new Error((res && res.error) || 'Gateway returned an error.');
+                        }
+                    } catch (err) {
+                        if (msg) {
+                            msg.className = 'text-xs text-amber-400 block';
+                            msg.textContent = `Saved locally, but Gateway push failed: ${err.message || err}`;
+                        }
+                    }
+                } else {
+                    if (msg) {
+                        msg.className = 'text-xs text-amber-400 block';
+                        msg.textContent = 'Saved locally. Sign in via the 2FA Gateway to push these settings live.';
+                    }
                 }
             });
         }
     }
+
+    window.copyPrivateMessageInviteLink = function () {
+        const passVal = (document.getElementById('handshake-passcode-input')?.value || getHandshakeConfig().passcode || '').trim();
+        const firstCode = passVal.split(',').map(s => s.trim()).filter(Boolean)[0] || '';
+        if (!firstCode) {
+            showPortalToast('Enter at least one invite code first, save, then copy the invite link.', 'warn');
+            return;
+        }
+        const link = `https://iebeid.github.io/pages/relations/drop.html?code=${encodeURIComponent(firstCode)}`;
+        navigator.clipboard.writeText(link).then(() => {
+            showPortalToast('Copied shareable Private Message invite link!');
+        }).catch(() => {
+            prompt('Copy Private Message invite link:', link);
+        });
+    };
+
+    let _dropMsgsAutoSynced = false;
+    window.syncPrivateDropMessages = async function (silent = false) {
+        const gwUrl = getAuthGatewayUrl();
+        const token = getStoredSessionToken();
+        if (!gwUrl || !token) {
+            if (!silent) showPortalToast('Sign in with the 2FA Gateway to sync private messages from Google Drive.', 'warn');
+            return 0;
+        }
+        const btn = document.getElementById('sync-drop-messages-btn');
+        const origHtml = btn ? btn.innerHTML : '';
+        if (btn && !silent) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span class="hidden sm:inline">Syncing...</span>';
+        }
+        try {
+            const res = await gatewayPost({ action: 'fetch_drop_messages', sessionToken: token });
+            if (!res || !res.ok || !Array.isArray(res.messages)) {
+                throw new Error((res && res.error) || 'Failed to fetch private messages.');
+            }
+            const local = getStoredMessages().slice();
+            const seen = new Set();
+            local.forEach(m => {
+                if (m.referenceId) seen.add(String(m.referenceId));
+                if (m.fingerprint) seen.add(String(m.fingerprint));
+                if (m.id !== undefined) seen.add(String(m.id));
+            });
+            let added = 0;
+            const incoming = res.messages;
+            for (let i = incoming.length - 1; i >= 0; i--) {
+                const m = incoming[i];
+                if (!m) continue;
+                const keys = [m.referenceId, m.fingerprint, m.id].filter(v => v !== undefined && v !== null && v !== '').map(String);
+                if (keys.some(k => seen.has(k))) continue;
+                local.unshift(m);
+                keys.forEach(k => seen.add(k));
+                added++;
+            }
+            if (added > 0) {
+                saveMessages(local);
+            }
+            if (!silent) {
+                showPortalToast(added ? `Synced ${added} new private message${added === 1 ? '' : 's'}!` : 'Private messages are already up to date.', added ? 'success' : 'info');
+            }
+            return added;
+        } catch (err) {
+            if (!silent) showPortalToast(`Sync failed: ${err.message || err}`, 'error');
+            return 0;
+        } finally {
+            if (btn && !silent) {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+            }
+        }
+    };
 
     window.openHandshakeSettings = function () {
         switchTab('tab-settings');
@@ -6764,6 +6868,10 @@ ${raw.slice(0, 3000)}`;
         }
         if (typeof window.__initDashboardIntelWidgets === 'function') {
             window.__initDashboardIntelWidgets();
+        }
+        if (!_dropMsgsAutoSynced && typeof syncPrivateDropMessages === 'function' && getAuthGatewayUrl() && getStoredSessionToken()) {
+            _dropMsgsAutoSynced = true;
+            syncPrivateDropMessages(true);
         }
     }
 
