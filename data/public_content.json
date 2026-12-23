@@ -1,5 +1,5 @@
 {
-  "_generated_at": "2026-12-23T18:16:08.274795",
+  "_generated_at": "2026-12-23T18:31:50.489273",
   "_source": "data/content.db (SQLite Normalized Project Backbone Engine)",
   "meta": {
     "author_name": {
@@ -79,7 +79,7 @@
       "description": "Timestamp of last live GitHub portal state reconciled into content.db"
     },
     "drop_gateway_url": {
-      "value": "https://script.google.com/macros/s/AKfycbz7i76od7sfHoXCysTkKcTtsCz0ZZ9q_n1cUhK5wG4FGOk_FkbPpim1i38M43h344pXAA/exec",
+      "value": "https://script.google.com/macros/s/AKfycbzOVabOTf9Q0TAAg2rDG3tYr3o9Jio1obC5QY2hOR_k8fkc57ei7zERhYG1qXBJnpTv3Q/exec",
       "description": "Public Google Apps Script /exec URL for server-verified Private Message channel"
     }
   },
