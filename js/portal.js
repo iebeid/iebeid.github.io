@@ -15674,6 +15674,7 @@ ${JSON.stringify(payload)}`;
             const idPrefix = opts.idPrefix || '';
             const showJumpBar = Boolean(opts.showJumpBar);
             const showSotaBadge = Boolean(opts.showSotaBadge);
+            const smallThreshold = maxCols >= 3 ? 2 : 1;
 
             const groupMap = new Map();
             const groups = [];
@@ -15697,9 +15698,9 @@ ${JSON.stringify(payload)}`;
                 }).join('')}</div>`;
             }
 
-            const groupsHtml = groups.map((grp) => {
+            const buildGroupCard = (grp, forceCols) => {
                 const gidAttr = idPrefix ? ` id="${escapeHtml(slugifyTopicId(idPrefix, grp.topic))}"` : '';
-                const cols = Math.min(maxCols, Math.max(1, grp.items.length));
+                const cols = forceCols || Math.min(maxCols, Math.max(1, grp.items.length));
                 const iconHtml = grp.topic === EVENTS_TOPIC_LABEL
                     ? '<i class="fas fa-calendar-alt" style="opacity:.85"></i>'
                     : '';
@@ -15713,11 +15714,22 @@ ${JSON.stringify(payload)}`;
                             <span class="np-topic-group-title">${iconHtml}${escapeHtml(grp.topic)}</span>
                             <span class="np-topic-group-count">${grp.items.length}</span>
                         </div>
-                        <div class="np-topic-grid cols-${cols}">${cardsHtml}</div>
+                        <div class="np-topic-cols cols-${cols}">${cardsHtml}</div>
                     </div>`;
-            }).join('');
+            };
 
-            el.innerHTML = jumpBarHtml + groupsHtml;
+            const fullGroups = groups.filter(g => g.items.length > smallThreshold);
+            const smallGroups = groups.filter(g => g.items.length <= smallThreshold);
+
+            let bodyHtml = fullGroups.map(g => buildGroupCard(g)).join('');
+            if (smallGroups.length >= 2) {
+                const rowCols = Math.min(3, smallGroups.length);
+                bodyHtml += `<div class="np-small-topics-row s-cols-${rowCols}">${smallGroups.map(g => buildGroupCard(g, 1)).join('')}</div>`;
+            } else if (smallGroups.length === 1) {
+                bodyHtml += buildGroupCard(smallGroups[0]);
+            }
+
+            el.innerHTML = jumpBarHtml + bodyHtml;
         };
 
         if (globalEl) {
@@ -15728,24 +15740,26 @@ ${JSON.stringify(payload)}`;
             } else {
                 const lead = gl[0];
                 const leadTopic = String(lead.topic_tag || '').trim();
-                const restPool = gl.slice(1, 22);
+                const restPool = gl.slice(1, 48);
                 const sameTopic = leadTopic ? restPool.filter(x => String(x.topic_tag || '').trim() === leadTopic) : [];
                 const otherTopics = leadTopic ? restPool.filter(x => String(x.topic_tag || '').trim() !== leadTopic) : restPool;
                 const orderedPool = sameTopic.concat(otherTopics);
-                const topSide = orderedPool.slice(0, 4);
-                const overflow = orderedPool.slice(4);
-                globalEl.innerHTML = `<div class="np-research-top"><div class="np-lead">${mnCardHtml(lead)}</div><div class="np-side">${topSide.map(x => mnCardHtml(x)).join('')}</div></div>`;
+                // Balance hero height against the compact Weather sidebar: 1 lead + 1 companion on left, 2 on right
+                const leadCompanion = orderedPool[0] || null;
+                const topSide = orderedPool.slice(1, 3);
+                const overflow = orderedPool.slice(3);
+                globalEl.innerHTML = `<div class="np-research-top"><div class="np-lead">${mnCardHtml(lead)}${leadCompanion ? `<div class="mt-3 pt-1">${mnCardHtml(leadCompanion)}</div>` : ''}</div><div class="np-side">${topSide.map(x => mnCardHtml(x)).join('')}</div></div>`;
                 if (globalMoreEl) {
-                    renderGroupedByTopic(globalMoreEl, overflow, '', { maxCols: 3, fallbackTopic: 'Geopolitics & Diplomacy' });
+                    renderGroupedByTopic(globalMoreEl, overflow, '', { maxCols: 4, fallbackTopic: 'Geopolitics & Diplomacy' });
                 }
             }
         }
 
-        renderGroupedByTopic(usEl, (cats.local_us || []).slice(0, 18), 'No US local items in this edition yet.', { maxCols: 2, fallbackTopic: 'US Politics & Policy' });
-        renderGroupedByTopic(egEl, (cats.local_eg || []).slice(0, 18), 'لا توجد أخبار مصرية في هذه النسخة بعد.', { isRtl: true, maxCols: 2, fallbackTopic: 'السياسة والحكومة' });
+        renderGroupedByTopic(usEl, (cats.local_us || []).slice(0, 40), 'No US local items in this edition yet.', { maxCols: 2, fallbackTopic: 'US Politics & Policy' });
+        renderGroupedByTopic(egEl, (cats.local_eg || []).slice(0, 40), 'لا توجد أخبار مصرية في هذه النسخة بعد.', { isRtl: true, maxCols: 2, fallbackTopic: 'السياسة والحكومة' });
         renderGroupedByTopic(
             personalEl,
-            (cats.personal_admin || []).slice(0, 18),
+            (cats.personal_admin || []).slice(0, 24),
             'No personal or administrative email briefs yet. Configure <code>GMAIL_BRIDGE_URL</code> and <code>GMAIL_BRIDGE_TOKEN</code> in <code>data/.env</code>.',
             { maxCols: 3, fallbackTopic: 'Personal & Logistics' }
         );
@@ -15765,10 +15779,10 @@ ${JSON.stringify(payload)}`;
             }
             renderGroupedByTopic(
                 sciEl,
-                unifiedSci.slice(0, 36),
+                unifiedSci.slice(0, 64),
                 'No research papers or scholarly news cached in this edition yet.',
                 {
-                    maxCols: 3,
+                    maxCols: 4,
                     showJumpBar: true,
                     showSotaBadge: true,
                     idPrefix: 'sci-topic-',

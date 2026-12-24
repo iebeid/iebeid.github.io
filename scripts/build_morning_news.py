@@ -1137,11 +1137,11 @@ ITEMS:
 
 
 CATEGORY_TARGETS = {
-    "global": 22,
-    "local_us": 18,
-    "local_eg": 18,
-    "personal_admin": 18,
-    "science": 36,
+    "global": 48,
+    "local_us": 40,
+    "local_eg": 40,
+    "personal_admin": 24,
+    "science": 64,
 }
 
 
@@ -1195,8 +1195,8 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
     updates = []
     for cat, items in by_cat.items():
         is_acad = cat == "science"
-        per_src_cap = 4 if is_acad else 3
-        target = CATEGORY_TARGETS.get(cat, 18)
+        per_src_cap = 6 if is_acad else 5
+        target = CATEGORY_TARGETS.get(cat, 24)
 
         scored = []
         for r in items:
@@ -1232,10 +1232,10 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
         source_counts = {}
         remaining = list(unique_pool)
 
-        # Reserve up to 8 Conferences, Events & Publishers News slots in the unified Science Desk
+        # Reserve up to 12 Conferences, Events & Publishers News slots in the unified Science Desk
         if cat == "science":
             event_cands = [x for x in remaining if x["is_event"]]
-            ev_cap = min(8, len(event_cands))
+            ev_cap = min(12, len(event_cands))
             while event_cands and sum(1 for s in selected if s["is_event"]) < ev_cap:
                 best_ev = None
                 best_ev_score = -1e9
@@ -1254,7 +1254,7 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
 
         # Pass 1: respect soft per-source cap with MMR diversity penalty
         # Softly cap Conferences, Events & Publishers News in Science Desk so research papers stay rich
-        ev_max_total = 10
+        ev_max_total = 16
         while remaining and len(selected) < target:
             ev_selected = sum(1 for s in selected if s["is_event"])
             eligible = [
