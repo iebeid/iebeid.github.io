@@ -15624,6 +15624,153 @@ ${JSON.stringify(payload)}`;
         return `${prefix}${clean || 'general'}`;
     }
 
+    function mnBriefHtml(it, isRtl = false, showSotaBadge = false) {
+        const cites = Number(it.cited_by_count || 0);
+        const showSota = Boolean(showSotaBadge && (it.is_sota || it.category === 'science_sota' || cites >= 25));
+        const sotaHtml = showSota ? '<span class="np-sota-tag">SOTA</span>' : '';
+        const metaBits = [
+            it.source_name ? escapeHtml(it.source_name) : '',
+            it.published_at ? escapeHtml(String(it.published_at).slice(0, 16)) : '',
+            cites > 0 ? `${cites.toLocaleString()} cites` : '',
+        ].filter(Boolean).join(' &middot; ');
+        const href = it.url ? escapeHtml(it.url) : '#';
+        const dirAttr = isRtl ? ' dir="rtl" lang="ar"' : '';
+        return `
+            <div class="np-brief-item"${dirAttr}>
+                <a href="${href}" target="_blank" rel="noopener noreferrer">${sotaHtml}${escapeHtml(it.title || '')}</a>
+                ${metaBits ? `<div class="np-brief-meta">${metaBits}</div>` : ''}
+            </div>`;
+    }
+
+    // Exact Painter's Partition DP: splits ordered weights into k contiguous columns minimizing max column height
+    function partitionOrderedOptimal(weights, k) {
+        const n = weights.length;
+        if (n === 0) return [];
+        const cols = Math.max(1, Math.min(k, n));
+        if (cols === 1) return [[0, n]];
+        if (cols === n) {
+            return Array.from({ length: n }, (_, i) => [i, i + 1]);
+        }
+        const prefix = new Array(n + 1).fill(0);
+        for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + Math.max(1, Number(weights[i] || 0));
+
+        const INF = 1e15;
+        const dp = Array.from({ length: cols + 1 }, () => new Array(n + 1).fill(INF));
+        const split = Array.from({ length: cols + 1 }, () => new Array(n + 1).fill(0));
+        dp[0][0] = 0;
+        for (let c = 1; c <= cols; c++) {
+            for (let i = c; i <= n; i++) {
+                for (let p = c - 1; p < i; p++) {
+                    const seg = prefix[i] - prefix[p];
+                    const cost = Math.max(dp[c - 1][p], seg);
+                    if (cost < dp[c][i]) {
+                        dp[c][i] = cost;
+                        split[c][i] = p;
+                    }
+                }
+            }
+        }
+        const ranges = new Array(cols);
+        let cur = n;
+        for (let c = cols; c >= 1; c--) {
+            const start = split[c][cur];
+            ranges[c - 1] = [start, cur];
+            cur = start;
+        }
+        return ranges;
+    }
+
+    let _morningNewsFontsWired = false;
+    let _morningNewsRafId = 0;
+
+    function isMorningNewsVisible() {
+        const tab = document.getElementById('tab-news');
+        return Boolean(tab && !tab.classList.contains('hidden') && tab.offsetWidth > 0);
+    }
+
+    function scheduleMorningNewsLayout() {
+        if (!_morningNewsFontsWired && document.fonts && document.fonts.ready) {
+            _morningNewsFontsWired = true;
+            document.fonts.ready.then(() => {
+                if (isMorningNewsVisible()) {
+                    requestAnimationFrame(() => renderConsolidatedMorningNews());
+                }
+            }).catch(() => { });
+        }
+        if (_morningNewsRafId) cancelAnimationFrame(_morningNewsRafId);
+        _morningNewsRafId = requestAnimationFrame(() => {
+            _morningNewsRafId = requestAnimationFrame(() => {
+                _morningNewsRafId = 0;
+                if (isMorningNewsVisible()) {
+                    renderConsolidatedMorningNews();
+                }
+            });
+        });
+    }
+
+    function getMeasureSandbox() {
+        let box = document.getElementById('np-measure-sandbox');
+        if (!box) {
+            const host = document.querySelector('#tab-news .np-sheet') || document.body;
+            box = document.createElement('div');
+            box.id = 'np-measure-sandbox';
+            box.setAttribute('aria-hidden', 'true');
+            box.style.cssText = 'position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;box-sizing:border-box;z-index:-1;';
+            host.appendChild(box);
+        }
+        return box;
+    }
+
+    function measureItemsAtWidth(colWidthPx, htmlList, isRtl) {
+        if (!htmlList.length) return [];
+        const box = getMeasureSandbox();
+        box.className = isRtl ? 'np-flow-cols np-ar' : 'np-flow-cols';
+        box.style.display = 'block';
+        box.style.width = `${Math.max(180, Math.floor(colWidthPx))}px`;
+        box.innerHTML = htmlList.map(h => `<div class="np-measure-item" style="display:flow-root;">${h}</div>`).join('');
+        const heights = Array.from(box.children).map(ch => Math.max(24, ch.offsetHeight || 0));
+        box.innerHTML = '';
+        return heights;
+    }
+
+    function naturalColHeight(colEl) {
+        let sum = 0;
+        const children = colEl ? Array.from(colEl.children) : [];
+        children.forEach((ch) => {
+            const cs = window.getComputedStyle(ch);
+            sum += (ch.offsetHeight || 0) + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+        });
+        return sum;
+    }
+
+    function appendBriefToCol(colEl, briefHtmlStr, isRtl) {
+        let box = colEl.querySelector(':scope > .np-brief-box');
+        if (!box) {
+            box = document.createElement('div');
+            box.className = 'np-brief-box';
+            if (isRtl) {
+                box.setAttribute('dir', 'rtl');
+                box.setAttribute('lang', 'ar');
+            }
+            box.innerHTML = `<div class="np-brief-kicker">${isRtl ? 'مختارات سريعة' : 'In Brief'}</div>`;
+            colEl.appendChild(box);
+        }
+        box.insertAdjacentHTML('beforeend', briefHtmlStr);
+        return box;
+    }
+
+    function applyBottomFlushJustification(colsArr, maxGapPx = 140) {
+        if (!Array.isArray(colsArr) || colsArr.length <= 1) return;
+        colsArr.forEach(c => c.classList.remove('is-justified'));
+        const heights = colsArr.map(c => naturalColHeight(c));
+        const maxH = Math.max(...heights);
+        colsArr.forEach((c, idx) => {
+            if (c.children.length >= 2 && (maxH - heights[idx]) <= maxGapPx) {
+                c.classList.add('is-justified');
+            }
+        });
+    }
+
     function renderConsolidatedMorningNews() {
         const mn = getConsolidatedMorningNews();
         const updEl = document.getElementById('np-updated');
@@ -15651,6 +15798,10 @@ ${JSON.stringify(payload)}`;
             srcMetaEl.textContent = `${mn.source_count || 0} sources · ${total} items`;
         }
 
+        // Always update Sports widget data; defer DOM pixel optimization until tab is actually visible
+        renderMorningSportsWidget();
+        if (!isMorningNewsVisible()) return;
+
         // Preserve backend diverse MMR ranking (rank_position ASC), backfill always after fresh items
         const byDiverseRank = (arr) => (Array.isArray(arr) ? arr.slice().sort((a, b) => {
             const bfDiff = (a.backfill ? 1 : 0) - (b.backfill ? 1 : 0);
@@ -15665,70 +15816,49 @@ ${JSON.stringify(payload)}`;
             const w = window.innerWidth || 1280;
             if (w < 640) return 1;
             if (w < 1024) return Math.min(2, maxCols);
-            if (w < 1280 && maxCols >= 4) return 3;
+            if (w < 1200 && maxCols >= 4) return 3;
             return maxCols;
         };
 
-        const appendToShortestCol = (colsArr, htmlStr) => {
-            if (!colsArr.length) return;
-            let best = colsArr[0];
-            let bestH = best.offsetHeight;
-            for (let i = 1; i < colsArr.length; i++) {
-                const h = colsArr[i].offsetHeight;
-                if (h < bestH) {
-                    bestH = h;
-                    best = colsArr[i];
-                }
+        const makeInlineTopicHeader = (topic, count, isRtl, isCont, idAttr) => {
+            const el = document.createElement('div');
+            el.className = 'np-inline-topic-head';
+            if (idAttr) el.id = idAttr;
+            if (isRtl) {
+                el.setAttribute('dir', 'rtl');
+                el.setAttribute('lang', 'ar');
             }
-            best.insertAdjacentHTML('beforeend', htmlStr);
+            const iconHtml = topic === EVENTS_TOPIC_LABEL
+                ? '<i class="fas fa-calendar-alt" style="opacity:.85"></i>'
+                : '';
+            const contHtml = isCont
+                ? `<span class="np-inline-topic-cont">${isRtl ? '· يتبع' : '· cont.'}</span>`
+                : '';
+            const countHtml = (!isCont && count > 0)
+                ? `<span class="np-inline-topic-count" data-topic-count="${escapeHtml(topic)}">${count}</span>`
+                : '';
+            el.innerHTML = `<span class="np-inline-topic-title">${iconHtml}<span>${escapeHtml(topic)}</span>${contHtml}</span>${countHtml}`;
+            return el;
         };
 
-        const packItemsIntoBalancedColumns = (container, primaryItems, reserveItems, isRtl, maxCols, showSotaBadge) => {
-            const colsCount = Math.max(1, Math.min(getEffectiveCols(maxCols), Math.max(1, primaryItems.length)));
-            container.className = `np-masonry-cols m-cols-${colsCount}`;
-            container.innerHTML = '';
-            const colsArr = [];
-            for (let i = 0; i < colsCount; i++) {
-                const colEl = document.createElement('div');
-                colEl.className = 'np-masonry-col';
-                container.appendChild(colEl);
-                colsArr.push(colEl);
-            }
-            primaryItems.forEach((it) => {
-                appendToShortestCol(colsArr, mnCardHtml(it, isRtl, { hideTopic: true, showSotaBadge }));
-            });
-
-            // Gap-filler pass: pull reserve items from this topic into shorter columns so every column ends flush
-            const remaining = Array.isArray(reserveItems) ? reserveItems.slice() : [];
-            let fillersUsed = 0;
-            while (colsCount > 1 && remaining.length > 0 && fillersUsed < 8) {
-                const heights = colsArr.map(c => c.offsetHeight);
-                const maxH = Math.max(...heights);
-                const minH = Math.min(...heights);
-                if ((maxH - minH) <= 120) break;
-                const next = remaining.shift();
-                appendToShortestCol(colsArr, mnCardHtml(next, isRtl, { hideTopic: true, showSotaBadge }));
-                fillersUsed++;
-            }
-            return remaining;
-        };
-
-        const renderGroupedByTopic = (el, list, emptyMsg, opts = {}) => {
-            if (!el) return { unusedReserve: [], groupCols: new Map(), isRtl: false, maxCols: 2, showSotaBadge: false };
+        // Strategies 1 + 2 + 3: Continuous Flow + Exact Painter's Partition DP + Multi-Size Filler Bricks + Flex Bottom-Flush
+        const renderContinuousBroadsheet = (el, list, emptyMsg, opts = {}) => {
+            const emptyResult = { colsWrap: null, colsArr: [], reserveAll: [], isRtl: Boolean(opts.isRtl), showSotaBadge: Boolean(opts.showSotaBadge), maxCols: Number(opts.maxCols || 2) };
+            if (!el) return emptyResult;
             const sorted = byDiverseRank(list);
             if (!sorted.length) {
                 el.innerHTML = emptyMsg ? `<div class="np-empty">${emptyMsg}</div>` : '';
-                return { unusedReserve: [], groupCols: new Map(), isRtl: Boolean(opts.isRtl), maxCols: Number(opts.maxCols || 2), showSotaBadge: Boolean(opts.showSotaBadge) };
+                return emptyResult;
             }
             const isRtl = Boolean(opts.isRtl);
             const maxCols = Number(opts.maxCols || 3);
-            const primaryPerTopic = Number(opts.primaryPerTopic || (maxCols >= 4 ? 8 : 6));
+            const primaryPerTopic = Number(opts.primaryPerTopic || (maxCols >= 4 ? 7 : 6));
             const fallbackTopic = opts.fallbackTopic || (isRtl ? 'أخبار عامة' : 'General');
             const idPrefix = opts.idPrefix || '';
             const showJumpBar = Boolean(opts.showJumpBar);
             const showSotaBadge = Boolean(opts.showSotaBadge);
-            const smallThreshold = maxCols >= 3 ? 2 : 1;
 
+            // Group cleanly by canonical topic_tag (preserving rank order across groups)
             const groupMap = new Map();
             const groups = [];
             sorted.forEach((it) => {
@@ -15741,36 +15871,37 @@ ${JSON.stringify(payload)}`;
                 groupMap.get(topic).items.push(it);
             });
 
+            // Build contiguous primary stream and reserve queues (per-topic + global)
+            const orderedPrimary = [];
+            const reserveByTopic = new Map();
+            const reserveAll = [];
+            const usedIds = new Set();
+            groups.forEach((grp) => {
+                const pItems = grp.items.slice(0, primaryPerTopic);
+                const rItems = grp.items.slice(primaryPerTopic);
+                pItems.forEach((it) => {
+                    orderedPrimary.push({ item: it, topic: grp.topic });
+                    usedIds.add(it.id);
+                });
+                reserveByTopic.set(grp.topic, rItems.slice());
+                rItems.forEach(it => reserveAll.push(it));
+            });
+
+            const colsCount = Math.max(1, Math.min(getEffectiveCols(maxCols), orderedPrimary.length));
+            const availW = el.clientWidth || (el.parentElement ? el.parentElement.clientWidth : 900) || 900;
+            const colWidthPx = Math.max(190, Math.floor((availW - (colsCount - 1) * 24) / colsCount));
+
+            // Measure exact rendered heights at the real column width
+            const cardHtmls = orderedPrimary.map(e => mnCardHtml(e.item, isRtl, { hideTopic: true, showSotaBadge }));
+            const measured = measureItemsAtWidth(colWidthPx, cardHtmls, isRtl);
+            const weights = measured.map((h, i) => {
+                const startsNewTopic = i === 0 || orderedPrimary[i].topic !== orderedPrimary[i - 1].topic;
+                return h + (startsNewTopic ? 38 : 0);
+            });
+
+            const ranges = partitionOrderedOptimal(weights, colsCount);
+
             el.innerHTML = '';
-
-            const buildGroupDom = (grp, forceCols) => {
-                const grpDiv = document.createElement('div');
-                grpDiv.className = 'np-topic-group';
-                if (idPrefix) grpDiv.id = slugifyTopicId(idPrefix, grp.topic);
-                if (isRtl) {
-                    grpDiv.setAttribute('dir', 'rtl');
-                    grpDiv.setAttribute('lang', 'ar');
-                }
-                const iconHtml = grp.topic === EVENTS_TOPIC_LABEL
-                    ? '<i class="fas fa-calendar-alt" style="opacity:.85"></i>'
-                    : '';
-                const headDiv = document.createElement('div');
-                headDiv.className = 'np-topic-group-head';
-                headDiv.innerHTML = `<span class="np-topic-group-title">${iconHtml}${escapeHtml(grp.topic)}</span><span class="np-topic-group-count">${grp.items.length}</span>`;
-                const colsWrap = document.createElement('div');
-                grpDiv.appendChild(headDiv);
-                grpDiv.appendChild(colsWrap);
-                const capPrimary = forceCols === 1 ? Math.min(grp.items.length, 3) : Math.min(grp.items.length, primaryPerTopic);
-                return { grpDiv, colsWrap, headCountEl: headDiv.querySelector('.np-topic-group-count'), primary: grp.items.slice(0, capPrimary), reserve: grp.items.slice(capPrimary), forceCols };
-            };
-
-            const fullGroups = groups.filter(g => g.items.length > smallThreshold);
-            const smallGroups = groups.filter(g => g.items.length <= smallThreshold);
-            const renderedMeta = [];
-            const groupColsMap = new Map();
-            const unusedReserve = [];
-
-            // Append placeholder jumpbar first if requested (counts updated after gap-filling!)
             let jumpBarEl = null;
             if (showJumpBar && groups.length > 1) {
                 jumpBarEl = document.createElement('div');
@@ -15778,115 +15909,170 @@ ${JSON.stringify(payload)}`;
                 el.appendChild(jumpBarEl);
             }
 
-            fullGroups.forEach((grp) => {
-                const meta = buildGroupDom(grp, 0);
-                el.appendChild(meta.grpDiv);
-                const leftover = packItemsIntoBalancedColumns(meta.colsWrap, meta.primary, meta.reserve, isRtl, maxCols, showSotaBadge);
-                const shownCount = meta.colsWrap.querySelectorAll('.np-item').length;
-                if (meta.headCountEl) meta.headCountEl.textContent = String(shownCount);
-                groupColsMap.set(grp.topic, { wrap: meta.colsWrap, countEl: meta.headCountEl });
-                renderedMeta.push({ topic: grp.topic, count: shownCount });
-                leftover.forEach(x => unusedReserve.push(x));
+            const colsWrap = document.createElement('div');
+            colsWrap.className = `np-flow-cols f-cols-${colsCount}`;
+            if (isRtl) {
+                colsWrap.setAttribute('dir', 'rtl');
+                colsWrap.setAttribute('lang', 'ar');
+            }
+            el.appendChild(colsWrap);
+
+            const colsArr = [];
+            const topicCounts = new Map();
+            const firstTopicIdSeen = new Set();
+            const colLastTopic = [];
+
+            ranges.forEach(([start, end]) => {
+                const colEl = document.createElement('div');
+                colEl.className = 'np-flow-col';
+                colsWrap.appendChild(colEl);
+                colsArr.push(colEl);
+
+                let prevTopic = null;
+                for (let idx = start; idx < end; idx++) {
+                    const { item, topic } = orderedPrimary[idx];
+                    if (topic !== prevTopic) {
+                        const isCont = firstTopicIdSeen.has(topic);
+                        const idAttr = (!isCont && idPrefix) ? slugifyTopicId(idPrefix, topic) : '';
+                        firstTopicIdSeen.add(topic);
+                        colEl.appendChild(makeInlineTopicHeader(topic, 0, isRtl, isCont, idAttr));
+                        prevTopic = topic;
+                    }
+                    colEl.insertAdjacentHTML('beforeend', cardHtmls[idx]);
+                    topicCounts.set(topic, (topicCounts.get(topic) || 0) + 1);
+                }
+                colLastTopic.push(prevTopic || '');
             });
 
-            if (smallGroups.length >= 2) {
-                const row = document.createElement('div');
-                row.className = `np-small-topics-row s-cols-${Math.min(3, smallGroups.length)}`;
-                el.appendChild(row);
-                smallGroups.forEach((grp) => {
-                    const meta = buildGroupDom(grp, 1);
-                    row.appendChild(meta.grpDiv);
-                    const leftover = packItemsIntoBalancedColumns(meta.colsWrap, meta.primary, meta.reserve, isRtl, 1, showSotaBadge);
-                    const shownCount = meta.colsWrap.querySelectorAll('.np-item').length;
-                    if (meta.headCountEl) meta.headCountEl.textContent = String(shownCount);
-                    groupColsMap.set(grp.topic, { wrap: meta.colsWrap, countEl: meta.headCountEl });
-                    renderedMeta.push({ topic: grp.topic, count: shownCount });
-                    leftover.forEach(x => unusedReserve.push(x));
+            const popUnusedReserve = (preferredTopic) => {
+                if (preferredTopic && reserveByTopic.has(preferredTopic)) {
+                    const q = reserveByTopic.get(preferredTopic);
+                    while (q.length) {
+                        const cand = q.shift();
+                        if (!usedIds.has(cand.id)) {
+                            usedIds.add(cand.id);
+                            const gi = reserveAll.indexOf(cand);
+                            if (gi >= 0) reserveAll.splice(gi, 1);
+                            return { item: cand, fromSameTopic: true };
+                        }
+                    }
+                }
+                while (reserveAll.length) {
+                    const cand = reserveAll.shift();
+                    if (!usedIds.has(cand.id)) {
+                        usedIds.add(cand.id);
+                        return { item: cand, fromSameTopic: false };
+                    }
+                }
+                return null;
+            };
+
+            // Multi-size reserve filler pass ("Space is Money"): full stories for big gaps, "In Brief" bricks for small gaps
+            if (colsCount > 1 && reserveAll.length > 0) {
+                const baseHeights = colsArr.map(c => naturalColHeight(c));
+                const maxH = Math.max(...baseHeights);
+                colsArr.forEach((colEl, cIdx) => {
+                    let curH = baseHeights[cIdx];
+                    let fullAdded = 0;
+                    let briefsAdded = 0;
+                    const lastTopic = colLastTopic[cIdx] || '';
+
+                    // Fill large gaps (>= 165px) with full reserve cards
+                    while ((maxH - curH) >= 165 && fullAdded < 4) {
+                        const picked = popUnusedReserve(lastTopic);
+                        if (!picked) break;
+                        const itTopic = String(picked.item.topic_tag || fallbackTopic).trim() || fallbackTopic;
+                        if (picked.fromSameTopic && itTopic === lastTopic) {
+                            colEl.insertAdjacentHTML('beforeend', mnCardHtml(picked.item, isRtl, { hideTopic: true, showSotaBadge }));
+                        } else {
+                            colEl.insertAdjacentHTML('beforeend', mnCardHtml(picked.item, isRtl, { hideTopic: false, showSotaBadge }));
+                        }
+                        topicCounts.set(itTopic, (topicCounts.get(itTopic) || 0) + 1);
+                        fullAdded++;
+                        curH = naturalColHeight(colEl);
+                    }
+
+                    // Fill medium/small gaps (46px - 165px) with compact "In Brief" headlines (~50px each)
+                    while ((maxH - curH) > 46 && briefsAdded < 4) {
+                        const picked = popUnusedReserve(lastTopic);
+                        if (!picked) break;
+                        const beforeH = curH;
+                        appendBriefToCol(colEl, mnBriefHtml(picked.item, isRtl, showSotaBadge), isRtl);
+                        const afterH = naturalColHeight(colEl);
+                        if (afterH > maxH + 34) {
+                            // Undo brick if it overshoots significantly
+                            const box = colEl.querySelector(':scope > .np-brief-box');
+                            if (box && box.lastElementChild) {
+                                box.removeChild(box.lastElementChild);
+                                if (box.querySelectorAll('.np-brief-item').length === 0) box.remove();
+                            }
+                            usedIds.delete(picked.item.id);
+                            reserveAll.unshift(picked.item);
+                            break;
+                        }
+                        const itTopic = String(picked.item.topic_tag || fallbackTopic).trim() || fallbackTopic;
+                        topicCounts.set(itTopic, (topicCounts.get(itTopic) || 0) + 1);
+                        briefsAdded++;
+                        curH = afterH > beforeH ? afterH : beforeH + 45;
+                    }
                 });
-            } else if (smallGroups.length === 1) {
-                const grp = smallGroups[0];
-                const meta = buildGroupDom(grp, 0);
-                el.appendChild(meta.grpDiv);
-                const leftover = packItemsIntoBalancedColumns(meta.colsWrap, meta.primary, meta.reserve, isRtl, maxCols, showSotaBadge);
-                const shownCount = meta.colsWrap.querySelectorAll('.np-item').length;
-                if (meta.headCountEl) meta.headCountEl.textContent = String(shownCount);
-                groupColsMap.set(grp.topic, { wrap: meta.colsWrap, countEl: meta.headCountEl });
-                renderedMeta.push({ topic: grp.topic, count: shownCount });
-                leftover.forEach(x => unusedReserve.push(x));
             }
 
+            // Update header counts & jumpbar after filler pass
+            el.querySelectorAll('[data-topic-count]').forEach(node => {
+                const t = node.getAttribute('data-topic-count') || '';
+                node.textContent = String(topicCounts.get(t) || 0);
+            });
             if (jumpBarEl) {
-                jumpBarEl.innerHTML = renderedMeta.map((rm) => {
-                    const gid = slugifyTopicId(idPrefix || 'np-topic-', rm.topic);
-                    const isEvents = rm.topic === EVENTS_TOPIC_LABEL;
+                jumpBarEl.innerHTML = groups.map((grp) => {
+                    const gid = slugifyTopicId(idPrefix || 'np-topic-', grp.topic);
+                    const isEvents = grp.topic === EVENTS_TOPIC_LABEL;
                     const cls = `np-topic-jump${isEvents ? ' is-events' : ''}`;
-                    return `<a class="${cls}" href="#${escapeHtml(gid)}" onclick="event.preventDefault(); scrollToNewsSection('${escapeHtml(gid)}')">${escapeHtml(rm.topic)} <span>(${rm.count})</span></a>`;
+                    const cnt = topicCounts.get(grp.topic) || 0;
+                    return `<a class="${cls}" href="#${escapeHtml(gid)}" onclick="event.preventDefault(); scrollToNewsSection('${escapeHtml(gid)}')">${escapeHtml(grp.topic)} <span>(${cnt})</span></a>`;
                 }).join('');
             }
 
-            return { unusedReserve, groupCols: groupColsMap, isRtl, maxCols, showSotaBadge };
+            // Bottom-flush flex micro-justification for tight residual gaps
+            applyBottomFlushJustification(colsArr, 140);
+
+            // Remaining unused reserve items for cross-desk equalization
+            const leftover = reserveAll.filter(x => !usedIds.has(x.id));
+            return { colsWrap, colsArr, reserveAll: leftover, isRtl, showSotaBadge, maxCols };
         };
 
-        const appendReserveToDesk = (deskEl, deskMeta, item, fallbackMoreTitle) => {
-            const topic = String(item.topic_tag || fallbackMoreTitle).trim() || fallbackMoreTitle;
-            let entry = deskMeta.groupCols.get(topic);
-            if (!entry) {
-                entry = deskMeta.groupCols.get(fallbackMoreTitle);
-            }
-            if (!entry) {
-                const grpDiv = document.createElement('div');
-                grpDiv.className = 'np-topic-group';
-                if (deskMeta.isRtl) {
-                    grpDiv.setAttribute('dir', 'rtl');
-                    grpDiv.setAttribute('lang', 'ar');
+        const equalizeLocalDeskColumns = (usMeta, egMeta) => {
+            if (!usMeta.colsArr.length || !egMeta.colsArr.length || (window.innerWidth || 1280) < 1024) return;
+            const getTallest = (arr) => Math.max(...arr.map(c => naturalColHeight(c)));
+            const getShortestCol = (arr) => {
+                let best = arr[0];
+                let bestH = naturalColHeight(best);
+                for (let i = 1; i < arr.length; i++) {
+                    const h = naturalColHeight(arr[i]);
+                    if (h < bestH) { bestH = h; best = arr[i]; }
                 }
-                const headDiv = document.createElement('div');
-                headDiv.className = 'np-topic-group-head';
-                headDiv.innerHTML = `<span class="np-topic-group-title">${escapeHtml(fallbackMoreTitle)}</span><span class="np-topic-group-count">0</span>`;
-                const colsWrap = document.createElement('div');
-                const colsCount = getEffectiveCols(deskMeta.maxCols || 2);
-                colsWrap.className = `np-masonry-cols m-cols-${colsCount}`;
-                for (let i = 0; i < colsCount; i++) {
-                    const c = document.createElement('div');
-                    c.className = 'np-masonry-col';
-                    colsWrap.appendChild(c);
-                }
-                grpDiv.appendChild(headDiv);
-                grpDiv.appendChild(colsWrap);
-                deskEl.appendChild(grpDiv);
-                entry = { wrap: colsWrap, countEl: headDiv.querySelector('.np-topic-group-count') };
-                deskMeta.groupCols.set(fallbackMoreTitle, entry);
-            }
-            const colsArr = Array.from(entry.wrap.querySelectorAll('.np-masonry-col'));
-            if (!colsArr.length) return false;
-            appendToShortestCol(colsArr, mnCardHtml(item, deskMeta.isRtl, { hideTopic: true, showSotaBadge: deskMeta.showSotaBadge }));
-            if (entry.countEl) {
-                entry.countEl.textContent = String(entry.wrap.querySelectorAll('.np-item').length);
-            }
-            return true;
-        };
-
-        const equalizeLocalDeskColumns = (usElNode, usMeta, egElNode, egMeta) => {
-            if (!usElNode || !egElNode || (window.innerWidth || 1280) < 1024) return;
+                return { col: best, h: bestH };
+            };
             let iter = 0;
-            while (iter < 24) {
-                const usH = usElNode.offsetHeight;
-                const egH = egElNode.offsetHeight;
+            while (iter < 28) {
+                const usH = getTallest(usMeta.colsArr);
+                const egH = getTallest(egMeta.colsArr);
                 const diff = usH - egH;
-                if (Math.abs(diff) <= 180) break;
-                if (diff > 0) {
-                    if (!egMeta.unusedReserve.length) break;
-                    appendReserveToDesk(egElNode, egMeta, egMeta.unusedReserve.shift(), 'أخبار إضافية');
+                if (Math.abs(diff) <= 65) break;
+                const shorterMeta = diff > 0 ? egMeta : usMeta;
+                if (!shorterMeta.reserveAll.length) break;
+                const { col } = getShortestCol(shorterMeta.colsArr);
+                const item = shorterMeta.reserveAll.shift();
+                if (Math.abs(diff) >= 165) {
+                    col.insertAdjacentHTML('beforeend', mnCardHtml(item, shorterMeta.isRtl, { hideTopic: false, showSotaBadge: shorterMeta.showSotaBadge }));
                 } else {
-                    if (!usMeta.unusedReserve.length) break;
-                    appendReserveToDesk(usElNode, usMeta, usMeta.unusedReserve.shift(), 'More US Headlines');
+                    appendBriefToCol(col, mnBriefHtml(item, shorterMeta.isRtl, shorterMeta.showSotaBadge), shorterMeta.isRtl);
                 }
                 iter++;
             }
+            applyBottomFlushJustification(usMeta.colsArr, 160);
+            applyBottomFlushJustification(egMeta.colsArr, 160);
         };
-
-        let _globalOverflowRef = [];
-        let _globalLeadPoolRef = [];
 
         const renderGlobalHeroAndOverflow = () => {
             if (!globalEl) return;
@@ -15903,54 +16089,65 @@ ${JSON.stringify(payload)}`;
             const otherTopics = leadTopic ? restPool.filter(x => String(x.topic_tag || '').trim() !== leadTopic) : restPool;
             const orderedPool = sameTopic.concat(otherTopics);
 
-            // Start with Lead + 2 on the left and 3 on the right to sit nicely beside Weather + Sports
             const leftItems = [lead].concat(orderedPool.slice(0, 2));
             const rightItems = orderedPool.slice(2, 5);
-            let overflow = orderedPool.slice(5);
+            const overflow = orderedPool.slice(5);
 
             globalEl.innerHTML = `<div class="np-research-top"><div class="np-lead" id="np-global-lead-col">${leftItems.map((x, idx) => idx === 0 ? mnCardHtml(x) : `<div class="mt-3 pt-1">${mnCardHtml(x)}</div>`).join('')}</div><div class="np-side" id="np-global-side-col">${rightItems.map(x => mnCardHtml(x)).join('')}</div></div>`;
 
-            // Dynamic height balance against Weather + Sports sidebar on desktop
+            // Match Global hero height cleanly to Weather + Sports sidebar using full stories then "In Brief" bricks
             const sidebarEl = document.getElementById('news-right-sidebar');
             const leadCol = document.getElementById('np-global-lead-col');
             const sideCol = document.getElementById('np-global-side-col');
             if (sidebarEl && leadCol && sideCol && (window.innerWidth || 1280) >= 1024) {
-                let extra = 0;
-                while (overflow.length > 0 && extra < 6) {
-                    const targetH = sidebarEl.offsetHeight;
-                    const deskH = globalEl.offsetHeight;
-                    const colDiff = Math.abs(leadCol.offsetHeight - sideCol.offsetHeight);
-                    if (deskH >= targetH - 140 && colDiff <= 180) break;
-                    const next = overflow.shift();
-                    if (leadCol.offsetHeight <= sideCol.offsetHeight) {
-                        leadCol.insertAdjacentHTML('beforeend', `<div class="mt-3 pt-1">${mnCardHtml(next)}</div>`);
-                    } else {
-                        sideCol.insertAdjacentHTML('beforeend', mnCardHtml(next));
+                const targetH = Math.max(sidebarEl.offsetHeight, naturalColHeight(leadCol), naturalColHeight(sideCol));
+                [leadCol, sideCol].forEach((colEl) => {
+                    let fullAdded = 0;
+                    let briefsAdded = 0;
+                    let curH = naturalColHeight(colEl);
+                    while (overflow.length > 0 && (targetH - curH) >= 175 && fullAdded < 4) {
+                        const next = overflow.shift();
+                        colEl.insertAdjacentHTML('beforeend', colEl === leadCol ? `<div class="mt-3 pt-1">${mnCardHtml(next)}</div>` : mnCardHtml(next));
+                        fullAdded++;
+                        curH = naturalColHeight(colEl);
                     }
-                    extra++;
-                }
+                    while (overflow.length > 0 && (targetH - curH) > 48 && briefsAdded < 4) {
+                        const next = overflow.shift();
+                        const beforeH = curH;
+                        appendBriefToCol(colEl, mnBriefHtml(next, false, false), false);
+                        const afterH = naturalColHeight(colEl);
+                        if (afterH > targetH + 40) {
+                            const box = colEl.querySelector(':scope > .np-brief-box');
+                            if (box && box.lastElementChild) {
+                                box.removeChild(box.lastElementChild);
+                                if (box.querySelectorAll('.np-brief-item').length === 0) box.remove();
+                            }
+                            overflow.unshift(next);
+                            break;
+                        }
+                        briefsAdded++;
+                        curH = afterH > beforeH ? afterH : beforeH + 46;
+                    }
+                });
+                applyBottomFlushJustification([leadCol, sideCol], 160);
             }
 
-            _globalLeadPoolRef = leftItems.concat(rightItems);
-            _globalOverflowRef = overflow;
             if (globalMoreEl) {
-                renderGroupedByTopic(globalMoreEl, overflow, '', {
+                renderContinuousBroadsheet(globalMoreEl, overflow, '', {
                     maxCols: 4,
-                    primaryPerTopic: 8,
+                    primaryPerTopic: 7,
                     fallbackTopic: 'Geopolitics & Diplomacy',
                 });
             }
         };
 
-        // Render Sports widget before measuring top Global hero vs Weather+Sports height
-        renderMorningSportsWidget();
         renderGlobalHeroAndOverflow();
 
-        const usMeta = renderGroupedByTopic(usEl, (cats.local_us || []).slice(0, 72), 'No US local items in this edition yet.', { maxCols: 2, primaryPerTopic: 6, fallbackTopic: 'US Politics & Policy' });
-        const egMeta = renderGroupedByTopic(egEl, (cats.local_eg || []).slice(0, 72), 'لا توجد أخبار مصرية في هذه النسخة بعد.', { isRtl: true, maxCols: 2, primaryPerTopic: 6, fallbackTopic: 'السياسة والحكومة' });
-        equalizeLocalDeskColumns(usEl, usMeta, egEl, egMeta);
+        const usMeta = renderContinuousBroadsheet(usEl, (cats.local_us || []).slice(0, 72), 'No US local items in this edition yet.', { maxCols: 2, primaryPerTopic: 6, fallbackTopic: 'US Politics & Policy' });
+        const egMeta = renderContinuousBroadsheet(egEl, (cats.local_eg || []).slice(0, 72), 'لا توجد أخبار مصرية في هذه النسخة بعد.', { isRtl: true, maxCols: 2, primaryPerTopic: 6, fallbackTopic: 'السياسة والحكومة' });
+        equalizeLocalDeskColumns(usMeta, egMeta);
 
-        renderGroupedByTopic(
+        renderContinuousBroadsheet(
             personalEl,
             (cats.personal_admin || []).slice(0, 28),
             'No personal or administrative email briefs yet. Configure <code>GMAIL_BRIDGE_URL</code> and <code>GMAIL_BRIDGE_TOKEN</code> in <code>data/.env</code>.',
@@ -15970,13 +16167,13 @@ ${JSON.stringify(payload)}`;
                     unifiedSci.push(it);
                 });
             }
-            renderGroupedByTopic(
+            renderContinuousBroadsheet(
                 sciEl,
                 unifiedSci.slice(0, 96),
                 'No research papers or scholarly news cached in this edition yet.',
                 {
                     maxCols: 4,
-                    primaryPerTopic: 9,
+                    primaryPerTopic: 8,
                     showJumpBar: true,
                     showSotaBadge: true,
                     idPrefix: 'sci-topic-',
@@ -16152,10 +16349,7 @@ ${JSON.stringify(payload)}`;
         }
         renderMorningSportsWidget();
         // Re-balance top Global hero height once Sports widget height settles
-        const newsTab = document.getElementById('tab-news');
-        if (newsTab && !newsTab.classList.contains('hidden')) {
-            renderConsolidatedMorningNews();
-        }
+        scheduleMorningNewsLayout();
     };
 
     function initMorningSportsWidget() {
@@ -16164,7 +16358,7 @@ ${JSON.stringify(payload)}`;
     }
 
     window.setConsolidatedScienceTab = function () {
-        renderConsolidatedMorningNews();
+        scheduleMorningNewsLayout();
     };
 
     window.__onMorningNewsShown = function () {
@@ -16172,7 +16366,7 @@ ${JSON.stringify(payload)}`;
             setNewsDate();
             renderNewsAgenda(getStoredTasks());
             initMorningSportsWidget();
-            renderConsolidatedMorningNews();
+            scheduleMorningNewsLayout();
         } catch (e) { }
     };
 
@@ -16181,7 +16375,7 @@ ${JSON.stringify(payload)}`;
             setNewsDate();
             renderNewsAgenda(getStoredTasks());
             initMorningSportsWidget();
-            renderConsolidatedMorningNews();
+            scheduleMorningNewsLayout();
         } catch (e) {
             console.warn('[Morning News] init', e);
         }
@@ -16192,9 +16386,8 @@ ${JSON.stringify(payload)}`;
     window.addEventListener('resize', () => {
         clearTimeout(_resizeNewsTimer);
         _resizeNewsTimer = setTimeout(() => {
-            const tab = document.getElementById('tab-news');
-            if (tab && !tab.classList.contains('hidden')) {
-                renderConsolidatedMorningNews();
+            if (isMorningNewsVisible()) {
+                scheduleMorningNewsLayout();
             }
         }, 250);
     });
