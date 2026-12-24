@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -108,6 +109,18 @@ CORE_SEED_FEEDS = [
     ("إسلام ويب (IslamWeb)", "https://news.google.com/rss/search?q=site:islamweb.net/ar+when:7d&hl=ar&gl=EG&ceid=EG:ar", "rss", "local_eg", "ar", "seed"),
 ]
 
+DEAD_FEED_URLS = {
+    "https://islamweb.net/rss.xml",
+    "https://news.google.com/rss/search?q=site:islamweb.net+when:7d&hl=ar&gl=EG&ceid=EG:ar",
+    "https://dentonrc.com/search/?f=rss&t=article&c=news",
+    "https://www.dentonrc.com/search/?f=rss&t=article&c=news&l=50",
+    "https://www.nsf.gov/news/news_summ.xml",
+    "https://www.dfwworld.org/rss.aspx",
+    "https://un.org/rss.xml",
+    "https://www.computer.org/cms/Computer.org/Marketing/tkde.rss",
+    "https://www.computer.org/cms/Computer.org/Marketing/rss/tkde.xml",
+}
+
 
 def load_env_file(env_path: Path = ENV_PATH) -> dict:
     vals = {}
@@ -190,8 +203,10 @@ def call_gemini_json(api_key: str, prompt: str, models=None, timeout: int = 20) 
             raise RuntimeError("All discovered Gemini models failed/rate-limited in this run")
         models = ([_STICKY_GEMINI_MODEL] + [m for m in candidates if m != _STICKY_GEMINI_MODEL]) if (_STICKY_GEMINI_MODEL and _STICKY_GEMINI_MODEL not in _FAILED_GEMINI_MODELS) else candidates
     last_err = None
-    saw_429 = False
+    tried_count = 0
+    rate_limited_count = 0
     for mdl in models[:5]:
+        tried_count += 1
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={urllib.parse.quote(api_key)}"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -206,32 +221,45 @@ def call_gemini_json(api_key: str, prompt: str, models=None, timeout: int = 20) 
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=min(timeout, 22)) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            txt = data["candidates"][0]["content"]["parts"][0]["text"]
-            clean = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", txt.strip())
-            parsed = json.loads(clean)
-            _STICKY_GEMINI_MODEL = mdl
-            return parsed
-        except urllib.error.HTTPError as e:
-            body = ""
+        for attempt in range(2):
             try:
-                body = e.read().decode("utf-8", errors="ignore")[:240]
-            except Exception:
-                pass
-            last_err = RuntimeError(f"{mdl} HTTP {e.code}: {body or e.reason}")
-            if e.code in (401, 403):
-                _GEMINI_QUOTA_EXHAUSTED = True
-                break
-            if e.code in (404, 429):
-                _FAILED_GEMINI_MODELS.add(mdl)
+                with urllib.request.urlopen(req, timeout=min(timeout, 30)) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                txt = data["candidates"][0]["content"]["parts"][0]["text"]
+                clean = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", txt.strip())
+                parsed = json.loads(clean)
+                _STICKY_GEMINI_MODEL = mdl
+                return parsed
+            except urllib.error.HTTPError as e:
+                body = ""
+                try:
+                    body = e.read().decode("utf-8", errors="ignore")[:240]
+                except Exception:
+                    pass
+                last_err = RuntimeError(f"{mdl} HTTP {e.code}: {body or e.reason}")
+                if e.code in (401, 403):
+                    _GEMINI_QUOTA_EXHAUSTED = True
+                    raise RuntimeError(f"Gemini API call failed: {last_err}")
+                if e.code == 503:
+                    # Transient overload: retry same model once, do not permanently mark failed
+                    if attempt == 0:
+                        time.sleep(2.5)
+                        continue
+                    break
                 if e.code == 429:
-                    saw_429 = True
-        except Exception as e:
-            last_err = RuntimeError(f"{mdl}: {e}")
-            _FAILED_GEMINI_MODELS.add(mdl)
-    if saw_429:
+                    rate_limited_count += 1
+                    _FAILED_GEMINI_MODELS.add(mdl)
+                    time.sleep(3.5)
+                    break
+                if e.code == 404:
+                    _FAILED_GEMINI_MODELS.add(mdl)
+                    break
+                break
+            except Exception as e:
+                last_err = RuntimeError(f"{mdl}: {e}")
+                _FAILED_GEMINI_MODELS.add(mdl)
+                break
+    if tried_count > 0 and rate_limited_count >= tried_count:
         _GEMINI_QUOTA_EXHAUSTED = True
     raise RuntimeError(f"Gemini API call failed: {last_err}")
 
@@ -828,6 +856,8 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
         nonlocal inserted
         if not name or not url:
             return
+        if url.strip() in DEAD_FEED_URLS:
+            return
         cur.execute(
             """
             INSERT OR IGNORE INTO newssources
@@ -843,16 +873,19 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
     for name, url, stype, scope, lang, origin in CORE_SEED_FEEDS:
         add_source(name, url, stype, scope, "", lang, origin)
 
-    # Disable legacy 2008 windows-1256 IslamWeb RSS stub and broad non-Arabic query
-    cur.execute(
-        """
-        UPDATE newssources
-        SET enabled = 0,
-            last_status = 'DISABLED',
-            last_error = 'Replaced with Arabic-only UTF-8 Google News site:islamweb.net/ar feed'
-        WHERE url IN ('https://islamweb.net/rss.xml', 'https://news.google.com/rss/search?q=site:islamweb.net+when:7d&hl=ar&gl=EG&ceid=EG:ar')
-        """
-    )
+    # Disable all known broken/duplicate feed URLs
+    if DEAD_FEED_URLS:
+        placeholders = ",".join("?" for _ in DEAD_FEED_URLS)
+        cur.execute(
+            f"""
+            UPDATE newssources
+            SET enabled = 0,
+                last_status = 'DISABLED',
+                last_error = 'Disabled broken/duplicate feed URL'
+            WHERE url IN ({placeholders})
+            """,
+            tuple(DEAD_FEED_URLS),
+        )
 
     # 2. Bookmark-matched RSS feeds
     for match_sub, name, url, scope, lang in BOOKMARK_FEED_CATALOG:
@@ -888,9 +921,32 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
         ("Europe PMC", "https://www.ebi.ac.uk/europepmc/webservices/rest/search", "science"),
         ("Crossref", "https://api.crossref.org/works", "science"),
     ]
+    active_kws = [k for k in r_keywords[:6] if k]
     for api_name, api_url, scope in api_specs:
-        for kw in r_keywords[:10]:
+        for kw in active_kws:
             add_source(f"{api_name}: {kw}", api_url, "api_query", scope, kw, "en", "profile_query")
+
+    # Prune stale accumulated api_query rows so only the active 6 keywords x 5 APIs (30) stay enabled
+    if active_kws:
+        kw_placeholders = ",".join("?" for _ in active_kws)
+        cur.execute(
+            f"""
+            UPDATE newssources
+            SET enabled = 0,
+                last_status = 'DISABLED',
+                last_error = 'Pruned stale profile query'
+            WHERE source_type = 'api_query' AND query_keywords NOT IN ({kw_placeholders})
+            """,
+            tuple(active_kws),
+        )
+        cur.execute(
+            f"""
+            UPDATE newssources
+            SET enabled = 1
+            WHERE source_type = 'api_query' AND query_keywords IN ({kw_placeholders})
+            """,
+            tuple(active_kws),
+        )
 
     # 5. Probe ALL bookmark domains for native RSS/Atom or publisher news feeds
     api_key = get_config_value("GEMINI_API_KEY")

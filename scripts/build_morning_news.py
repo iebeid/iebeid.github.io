@@ -285,7 +285,7 @@ def http_get_json(url: str, timeout: int = 20, retry_429: bool = False, headers:
             return json.loads(txt)
         except urllib.error.HTTPError as e:
             if retry_429 and e.code == 429 and attempt == 0:
-                time.sleep(2.5)
+                time.sleep(3.0)
                 continue
             raise
 
@@ -403,19 +403,28 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
     acad_headers = {"User-Agent": ACAD_USER_AGENT}
     items = []
     if "export.arxiv.org/api/query" in url:
-        time.sleep(0.5)
+        time.sleep(1.2)
         q_url = (
             f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote(kw)}"
             f"&max_results={max_items}&sortBy=submittedDate&sortOrder=descending"
         )
-        xml_text = http_get_text(q_url, timeout=16, headers=acad_headers)
-        parsed = parse_rss_or_atom(xml_text, "arXiv", "science_latest", "en", max_items)
+        xml_text = None
+        for attempt in range(2):
+            try:
+                xml_text = http_get_text(q_url, timeout=22, headers=acad_headers)
+                break
+            except Exception as e:
+                if attempt == 0 and "timed out" in str(e).lower():
+                    time.sleep(2.0)
+                    continue
+                raise
+        parsed = parse_rss_or_atom(xml_text or "", "arXiv", "science_latest", "en", max_items)
         for p in parsed:
             p["venue"] = "arXiv"
         return parsed
 
     if "api.openalex.org/works" in url:
-        time.sleep(0.4)
+        time.sleep(0.7)
         from_d = from_sota if is_sota else from_latest
         sort = "cited_by_count:desc" if is_sota else "publication_date:desc"
         oa_key = get_config_value("OPENALEX_API_KEY")
@@ -428,7 +437,7 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
             "&select=id,doi,title,publication_date,authorships,primary_location,cited_by_count,abstract_inverted_index"
             f"&mailto=islam.akef%40gmail.com{key_param}"
         )
-        data = http_get_json(q_url, timeout=14, retry_429=False, headers=acad_headers)
+        data = http_get_json(q_url, timeout=18, retry_429=True, headers=acad_headers)
         for w in data.get("results") or []:
             title = strip_tags(w.get("title") or "")
             if not title:
@@ -529,8 +538,8 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
             "&select=DOI,title,published,author,container-title,is-referenced-by-count,abstract"
             "&mailto=islam.akef%40gmail.com"
         )
-        time.sleep(0.3)
-        data = http_get_json(q_url, timeout=16, headers=acad_headers)
+        time.sleep(0.6)
+        data = http_get_json(q_url, timeout=22, headers=acad_headers)
         for w in (data.get("message") or {}).get("items") or []:
             raw_t = w.get("title") or [""]
             title = strip_tags(raw_t[0] if isinstance(raw_t, list) and raw_t else str(raw_t))
@@ -956,6 +965,63 @@ def local_categorize_and_summarize(item: dict, keywords: list, themes: list = No
     return {"brief_summary": raw, "category": cat, "relevance_score": score, "topic_tag": topic_tag}
 
 
+PRESELECT_CAPS = {
+    "global": 45,
+    "local_us": 35,
+    "local_eg": 35,
+    "personal_admin": 25,
+    "science": 60,
+}
+
+
+def preselect_candidates_for_gemini(items: list, profile: dict) -> list:
+    """
+    Cheaply scores and trims large brand-new candidate pools down to ~200 items max
+    before calling Gemini, avoiding free-tier RPM/daily quota exhaustion.
+    """
+    if len(items) <= 200:
+        return items
+    themes = profile.get("core_themes") or []
+    keywords = [str(k) for k in (profile.get("news_keywords") or []) + (profile.get("research_keywords") or [])]
+    today_ed = datetime.now().strftime("%Y-%m-%d")
+
+    buckets = {}
+    for it in items:
+        est = local_categorize_and_summarize(it, keywords, themes)
+        cat = est["category"]
+        bucket = "science" if cat.startswith("science") else cat
+        fresh = _freshness_bonus(it.get("published_at", ""), today_ed)
+        cites = min(12.0, math.log10(max(0, int(it.get("cited_by_count") or 0)) + 1) * 4.0)
+        score = float(est["relevance_score"]) + fresh + cites
+        buckets.setdefault(bucket, []).append((score, it.get("source_name") or "unknown", it))
+
+    kept = []
+    for bucket, entries in buckets.items():
+        cap = PRESELECT_CAPS.get(bucket, 35)
+        entries.sort(key=lambda x: -x[0])
+        src_counts = {}
+        selected = []
+        overflow = []
+        # Pass 1: soft per-source cap of 4
+        for sc, src, it in entries:
+            if len(selected) >= cap:
+                break
+            if src_counts.get(src, 0) < 4:
+                selected.append(it)
+                src_counts[src] = src_counts.get(src, 0) + 1
+            else:
+                overflow.append(it)
+        # Pass 2: fill remaining room if bucket still under cap
+        for it in overflow:
+            if len(selected) >= cap:
+                break
+            selected.append(it)
+        kept.extend(selected)
+
+    print(f"[INFO] Pre-selected {len(kept)} of {len(items)} brand-new candidates for Gemini (saves API quota)...")
+    return kept
+
+
 def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> list:
     themes = profile.get("core_themes") or []
     keywords = [str(k) for k in (profile.get("news_keywords") or []) + (profile.get("research_keywords") or [])]
@@ -963,7 +1029,7 @@ def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> 
         return [local_categorize_and_summarize(it, keywords, themes) for it in items]
 
     out = [None] * len(items)
-    batch_size = 20
+    batch_size = 30
     summary_ctx = str(profile.get("semantic_summary") or "")[:650]
     theme_names = ", ".join(str(t.get("topic") or "").strip() for t in themes if isinstance(t, dict) and t.get("topic"))[:500]
     bm_domains = ", ".join(str(d) for d in (profile.get("bookmark_domains") or [])[:16])[:400]
@@ -1019,8 +1085,11 @@ ITEMS:
 {json.dumps(payload, ensure_ascii=False)}"""
         try:
             res = call_gemini_json(api_key, prompt, timeout=45)
+            raw_rows = res if isinstance(res, list) else (res.get("items") if isinstance(res, dict) else [])
             rows = []
-            for row in res.get("items") or []:
+            for row in raw_rows or []:
+                if not isinstance(row, dict):
+                    continue
                 idx = int(row.get("i", -1))
                 if 0 <= idx < len(items):
                     local_fb = local_categorize_and_summarize(items[idx], keywords, themes)
@@ -1038,20 +1107,28 @@ ITEMS:
                         "topic_tag": tag,
                         "relevance_score": max(0, min(100, int(row.get("relevance_score") or 50))),
                     }))
-            return rows
+            return rows, None
         except Exception as e:
-            print(f"[WARN] Gemini batch {start}-{start+len(chunk)} fallback: {e}")
-            return []
+            return [], str(e)
 
-    # Warm the sticky model with the first batch, then run remaining batches concurrently
-    if batches:
-        for idx, val in _process_batch(batches[0]):
-            out[idx] = val
-    if len(batches) > 1:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
-            for rows in ex.map(_process_batch, batches[1:]):
-                for idx, val in rows:
-                    out[idx] = val
+    # Paced sequential execution avoids bursting free-tier RPM limits
+    quota_notice_printed = False
+    for b_idx, batch in enumerate(batches):
+        if b_idx > 0 and not quota_notice_printed:
+            time.sleep(1.5)
+        rows, err_msg = _process_batch(batch)
+        if err_msg:
+            if "circuit breaker active" in err_msg.lower() or "quota exhausted" in err_msg.lower():
+                if not quota_notice_printed:
+                    remaining_batches = len(batches) - b_idx
+                    print(f"[INFO] Gemini quota exhausted — using local fallback for remaining {remaining_batches} batch(es).")
+                    quota_notice_printed = True
+                break
+            start, chunk = batch
+            print(f"[WARN] Gemini batch {start}-{start+len(chunk)} fallback: {err_msg}")
+        else:
+            for idx, val in rows:
+                out[idx] = val
 
     for idx, val in enumerate(out):
         if val is None:
@@ -1482,6 +1559,8 @@ def run_pipeline(args):
             f"[INFO] Fetched {len(all_candidates)} raw items -> {len(deduped)} brand-new items "
             f"(skipped {skipped_prior} prior-edition repeats, {skipped_today} already saved today). Summarizing & categorizing..."
         )
+        if not args.fetch_events_only:
+            deduped = preselect_candidates_for_gemini(deduped, profile)
         t_gem = time.time()
         enriched = summarize_and_categorize_batch(deduped, profile, api_key)
         print(f"[TIME] Gemini summarize/categorize: {time.time() - t_gem:.1f}s (total pipeline: {time.time() - t_start:.1f}s)")

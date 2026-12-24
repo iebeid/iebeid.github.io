@@ -26,7 +26,7 @@
  *   5. Copy the Web App URL (ends in /exec) into the Portal Login / Settings UI.
  */
 
-var GATEWAY_VERSION = 2;
+var GATEWAY_VERSION = 3;
 var BUNDLE_FILENAME = 'portal_private_bundle.json';
 var DROP_MESSAGES_FILENAME = 'portal_drop_messages.json';
 var DROP_MAX_FAILS_WINDOW = 8;
@@ -752,13 +752,18 @@ function handleSubmitDropAction_(req, props, cache, nowMs) {
     });
   }
 
-  var mode = String((req && req.mode) || 'question').trim().toLowerCase();
-  if (mode !== 'code' && mode !== 'question') mode = 'question';
-  var verification = String((req && req.verification) || '').trim();
-  var senderName = String((req && req.senderName) || '').trim().slice(0, 120);
-  var senderContact = String((req && req.senderContact) || '').trim().slice(0, 160);
-  var subject = String((req && req.subject) || 'Private Message').trim().slice(0, 200);
-  var message = String((req && req.message) || '').trim().slice(0, 5000);
+    var mode = String((req && req.mode) || 'question').trim().toLowerCase();
+    if (mode !== 'code' && mode !== 'question') mode = 'question';
+    var verification = String((req && req.verification) || '').trim();
+    var senderName = String((req && req.senderName) || '').trim().slice(0, 120);
+    var senderContact = String((req && req.senderContact) || '').trim().slice(0, 160);
+    var subject = String((req && req.subject) || 'Private Message').trim().slice(0, 200);
+    var message = String((req && req.message) || '').trim().slice(0, 5000);
+    var reqThreadId = String((req && req.threadId) || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    var volleyNumber = Math.max(1, Math.min(99, parseInt((req && req.volleyNumber) || '1', 10) || 1));
+    var volleySlot = String((req && req.volleySlot) || '').trim().replace(/[^a-z0-9_]/gi, '').slice(0, 32);
+    var volleyQuestion = String((req && req.volleyQuestion) || '').trim().slice(0, 400);
+    var volleyAnswer = String((req && req.volleyAnswer) || '').trim().slice(0, 500);
 
   if (!senderName || !senderContact || !message || !verification) {
     return jsonResponse_({ ok: false, error: 'Please complete all required fields.' });
@@ -785,6 +790,7 @@ function handleSubmitDropAction_(req, props, cache, nowMs) {
 
     var tsIso = new Date(nowMs).toISOString();
     var refId = 'MSG-' + nowMs.toString(36).toUpperCase();
+    var threadId = reqThreadId || refId;
     var dateFmt = (typeof Utilities !== 'undefined' && Utilities.formatDate)
       ? Utilities.formatDate(new Date(nowMs), 'UTC', 'MMM d, yyyy')
       : tsIso.slice(0, 10);
@@ -793,6 +799,13 @@ function handleSubmitDropAction_(req, props, cache, nowMs) {
     var record = {
       id: nowMs,
       referenceId: refId,
+      threadId: threadId,
+      volleyNumber: volleyNumber,
+      volleySlot: volleySlot,
+      volleyQuestion: volleyQuestion,
+      volleyAnswer: volleyAnswer,
+      usedSlots: volleySlot ? [volleySlot] : [],
+      sentReplies: [],
       sender: senderName,
       email: senderContact,
       tag: mode === 'code' ? 'Invited Contact' : 'Verified Contact',
@@ -814,25 +827,38 @@ function handleSubmitDropAction_(req, props, cache, nowMs) {
     writeDropMessagesToDrive_(props, existing);
 
     var emailed = false;
+    var receiptEmailed = false;
     var notifyEmail = String(props.getProperty('DROP_NOTIFY_EMAIL') || '').trim();
+    var senderIsEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(senderContact);
     if (notifyEmail && typeof MailApp !== 'undefined' && MailApp.sendEmail) {
       try {
+        var notifLines = [
+          'New verified private message received via iebeid.github.io',
+          '',
+          'From: ' + senderName + ' (' + senderContact + ')',
+          'Verified via: ' + (mode === 'code' ? 'Invite Code' : 'Personal Question'),
+          'Thread: ' + threadId + ' | Volley: ' + volleyNumber,
+          'Reference: ' + refId,
+          'Time: ' + tsIso,
+          '----------------------------------------',
+          ''
+        ];
+        if (volleyAnswer) {
+          var prevNum = Math.max(1, volleyNumber - 1);
+          notifLines.push('[A' + prevNum + '] ' + volleyAnswer);
+          notifLines.push('');
+        }
+        notifLines.push(message);
+        if (volleyQuestion) {
+          notifLines.push('');
+          notifLines.push('[V' + volleyNumber + '] ' + volleyQuestion + (volleySlot ? ' (slot: ' + volleySlot + ')' : ''));
+        }
         var mailOpts = {
           to: notifyEmail,
-          subject: '[Private Message] ' + subject + ' — from ' + senderName,
-          body: [
-            'New verified private message received via iebeid.github.io',
-            '',
-            'From: ' + senderName + ' (' + senderContact + ')',
-            'Verified via: ' + (mode === 'code' ? 'Invite Code' : 'Personal Question'),
-            'Reference: ' + refId,
-            'Time: ' + tsIso,
-            '----------------------------------------',
-            '',
-            message
-          ].join('\n')
+          subject: '[Private Message] ' + subject + (volleyNumber > 1 ? ' [Volley ' + volleyNumber + ']' : '') + ' — from ' + senderName,
+          body: notifLines.join('\n')
         };
-        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(senderContact)) {
+        if (senderIsEmail) {
           mailOpts.replyTo = senderContact;
         }
         MailApp.sendEmail(mailOpts);
@@ -843,11 +869,49 @@ function handleSubmitDropAction_(req, props, cache, nowMs) {
       }
     }
 
+    // Automatic confirmation receipt email to the sender (never repeats private answers or secrets)
+    if (senderIsEmail && typeof MailApp !== 'undefined' && MailApp.sendEmail) {
+      try {
+        var receiptLines = [
+          'Hello ' + senderName + ',',
+          '',
+          'Thank you — your private message has been verified and delivered to Dr. Islam Akef Ebeid.',
+          '',
+          'Reference: ' + refId,
+          'Thread: ' + threadId + ' | Volley: ' + volleyNumber,
+          'Sent: ' + tsIso,
+          ''
+        ];
+        if (volleyQuestion) {
+          receiptLines.push('Your V' + volleyNumber + ' verification challenge was attached with your message so Dr. Islam can answer it in his reply along with a fresh challenge.');
+          receiptLines.push('');
+        }
+        receiptLines.push('You can reply directly to this thread once Dr. Islam responds.');
+        receiptLines.push('');
+        receiptLines.push('— iebeid.github.io Private Message');
+        var receiptOpts = {
+          to: senderContact,
+          subject: 'Message received: ' + subject + ' (' + refId + ')',
+          body: receiptLines.join('\n')
+        };
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(notifyEmail)) {
+          receiptOpts.replyTo = notifyEmail;
+        }
+        MailApp.sendEmail(receiptOpts);
+        receiptEmailed = true;
+      } catch (receiptErr) {
+        receiptEmailed = false;
+      }
+    }
+
     return jsonResponse_({
       ok: true,
       referenceId: refId,
+      threadId: threadId,
+      volleyNumber: volleyNumber,
       timestamp: tsIso,
-      emailed: emailed
+      emailed: emailed,
+      receiptEmailed: receiptEmailed
     });
   } finally {
     lock.releaseLock();
@@ -865,6 +929,9 @@ function handleSendReplyAction_(req, props) {
   var to = String((req && req.to) || '').trim().slice(0, 180);
   var subject = String((req && req.subject) || 'Re: Private Message').trim().slice(0, 200);
   var body = String((req && req.body) || '').trim().slice(0, 8000);
+  var threadId = String((req && req.threadId) || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  var volleyNumber = parseInt((req && req.volleyNumber) || '0', 10) || 0;
+  var volleySlot = String((req && req.volleySlot) || '').trim().replace(/[^a-z0-9_]/gi, '').slice(0, 32);
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
     return jsonResponse_({ ok: false, error: 'Please provide a valid recipient email address.' });
@@ -887,10 +954,14 @@ function handleSendReplyAction_(req, props) {
       mailOpts.replyTo = notifyEmail;
     }
     MailApp.sendEmail(mailOpts);
-    return jsonResponse_({
+    var resObj = {
       ok: true,
       sentAt: new Date().toISOString()
-    });
+    };
+    if (threadId) resObj.threadId = threadId;
+    if (volleyNumber > 0) resObj.volleyNumber = volleyNumber;
+    if (volleySlot) resObj.volleySlot = volleySlot;
+    return jsonResponse_(resObj);
   } catch (err) {
     return jsonResponse_({
       ok: false,

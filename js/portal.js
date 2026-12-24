@@ -4880,7 +4880,52 @@ ${manifest}`;
 
         const replyLink = document.getElementById('msg-reply-link');
         if (replyLink) {
-            replyLink.href = `mailto:${msg.email}?subject=Re: [Secure] ${encodeURIComponent(msg.subject)}`;
+            const cleanSu = msg.subject.startsWith('Re:') ? msg.subject : `Re: ${msg.subject}`;
+            replyLink.href = `mailto:${msg.email}?subject=${encodeURIComponent(cleanSu)}`;
+        }
+
+        // Populate Mutual Challenge-Response Volley Panel
+        const vPanel = document.getElementById('msg-volley-panel');
+        if (vPanel) {
+            const inVolley = Number(msg.volleyNumber || 1);
+            const tId = msg.threadId || msg.referenceId || '';
+            const hasVolley = Boolean(
+                msg.volleyQuestion ||
+                msg.volleyAnswer ||
+                inVolley > 1 ||
+                (Array.isArray(msg.sentReplies) && msg.sentReplies.length)
+            );
+            vPanel.classList.toggle('hidden', !hasVolley);
+            if (hasVolley) {
+                const badgeEl = document.getElementById('msg-volley-badge');
+                if (badgeEl) badgeEl.textContent = `${tId ? tId + ' · ' : ''}Volley ${inVolley}`;
+
+                const prevBox = document.getElementById('msg-volley-prev-answer-box');
+                const prevEl = document.getElementById('msg-volley-prev-answer');
+                if (prevBox && prevEl) {
+                    const showPrev = Boolean(msg.volleyAnswer);
+                    prevBox.classList.toggle('hidden', !showPrev);
+                    if (showPrev) prevEl.textContent = `[A${Math.max(1, inVolley - 1)}] ${msg.volleyAnswer}`;
+                }
+
+                const chBox = document.getElementById('msg-volley-challenge-box');
+                const chEl = document.getElementById('msg-volley-challenge');
+                if (chBox && chEl) {
+                    const showCh = Boolean(msg.volleyQuestion);
+                    chBox.classList.toggle('hidden', !showCh);
+                    if (showCh) chEl.textContent = `[V${inVolley}] ${msg.volleyQuestion}`;
+                }
+
+                const usedEl = document.getElementById('msg-volley-slots-used');
+                if (usedEl) {
+                    const used = Array.from(getThreadUsedSlots(msg));
+                    const labelMap = Object.fromEntries(VOLLEY_SLOTS.map(s => [s.key, s.label]));
+                    const names = used.map(k => labelMap[k] || k);
+                    usedEl.textContent = names.length
+                        ? `Burned slots in this thread (${names.length}/5): ${names.join(' · ')}`
+                        : 'No sensory slots burned yet in this thread.';
+                }
+            }
         }
 
         const starBtn = document.getElementById('msg-star-btn');
@@ -4912,7 +4957,7 @@ ${manifest}`;
         const msg = msgs.find(m => m.id === selectedMessageId);
         if (!msg) return;
         navigator.clipboard.writeText(msg.body).then(() => {
-            alert('Encrypted dispatch body copied to clipboard.');
+            alert('Message body copied to clipboard.');
         }).catch(() => {
             prompt('Copy message body:', msg.body);
         });
@@ -4928,24 +4973,211 @@ ${manifest}`;
     };
 
     // -------------------------------------------------------------------------
-    // SECURE EMAIL DISPATCH & REPLY MODAL LOGIC
+    // CLEAN EMAIL REPLY & MUTUAL CHALLENGE-RESPONSE VOLLEY BUILDER
     // -------------------------------------------------------------------------
+    const VOLLEY_SLOTS = [
+        {
+            key: 'env_flaw',
+            label: 'Physical environment flaw',
+            template: 'Last time we stood in the same room, what minor thing was broken, flickering, or out of place near the door?'
+        },
+        {
+            key: 'object_handoff',
+            label: 'Object handoff',
+            template: 'What mundane object did one of us hand to the other (or set down between us) the last time we spoke face to face?'
+        },
+        {
+            key: 'false_premise',
+            label: 'False-premise check',
+            template: 'When we last crossed paths in person, I was wearing [wrong color or item]—correct what I actually had on.'
+        },
+        {
+            key: 'interrupted_moment',
+            label: 'Interrupted moment',
+            template: 'What noise, person, or minor delay cut into the middle of our last in-person conversation?'
+        },
+        {
+            key: 'spatial_orientation',
+            label: 'Spatial orientation',
+            template: 'The last time we sat or stood talking, which side of me were you on (left, right, or across), and what was directly behind my shoulder?'
+        }
+    ];
+    const VOLLEY_FALLBACK_RULE = "Since fresh in-person memories are running low, let's switch to a deterministic check: name the 3rd word on the page/sign/label we both saw last time, and shift +1 position each future volley.";
+    const DROP_PUBLIC_URL = 'https://iebeid.github.io/pages/relations/drop.html';
+    let _replySelectedSlot = '';
+
+    function getThreadUsedSlots(msg) {
+        const used = new Set();
+        if (!msg) return used;
+        const targetThread = String(msg.threadId || msg.referenceId || '').trim();
+        const msgs = getStoredMessages();
+        msgs.forEach(m => {
+            if (!m) return;
+            const mThread = String(m.threadId || m.referenceId || '').trim();
+            const sameThread = (targetThread && mThread === targetThread) || m.id === msg.id;
+            if (!sameThread) return;
+            if (m.volleySlot) used.add(String(m.volleySlot));
+            if (Array.isArray(m.usedSlots)) m.usedSlots.forEach(s => { if (s) used.add(String(s)); });
+            if (Array.isArray(m.sentReplies)) {
+                m.sentReplies.forEach(r => { if (r && r.slot) used.add(String(r.slot)); });
+            }
+        });
+        return used;
+    }
+
+    function renderReplyVolleySlotChips(usedSet) {
+        const wrap = document.getElementById('reply-volley-slot-chips');
+        if (!wrap) return;
+        const suggestedSlot = (VOLLEY_SLOTS.find(s => !usedSet.has(s.key)) || {}).key || '';
+        wrap.innerHTML = VOLLEY_SLOTS.map(s => {
+            const isUsed = usedSet.has(s.key);
+            const isSelected = _replySelectedSlot === s.key;
+            const isSuggested = !isUsed && s.key === suggestedSlot;
+            let cls = 'px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition flex items-center gap-1.5 ';
+            if (isSelected) {
+                cls += 'border-sky-400 bg-sky-600/30 text-white';
+            } else if (isUsed) {
+                cls += 'border-slate-700 bg-slate-900/60 text-slate-500 opacity-60 hover:opacity-90';
+            } else if (isSuggested) {
+                cls += 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25';
+            } else {
+                cls += 'border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-500/50 hover:text-white';
+            }
+            const badge = isUsed
+                ? '<span class="text-[9px] uppercase px-1 rounded bg-slate-800 text-slate-400">Used</span>'
+                : (isSuggested ? '<span class="text-[9px] uppercase px-1 rounded bg-emerald-500/20 text-emerald-300">Suggested</span>' : '');
+            return `<button type="button" class="${cls}" onclick="selectReplyVolleySlot('${s.key}')"><span>${escapeHtml(s.label)}</span>${badge}</button>`;
+        }).join('');
+    }
+
+    window.selectReplyVolleySlot = function (slotKey) {
+        const slot = VOLLEY_SLOTS.find(s => s.key === slotKey);
+        if (!slot) return;
+        _replySelectedSlot = slot.key;
+        const nextInp = document.getElementById('reply-volley-next-question');
+        if (nextInp) {
+            nextInp.value = slot.template;
+            nextInp.focus();
+        }
+        const msg = getStoredMessages().find(m => m.id === selectedMessageId);
+        renderReplyVolleySlotChips(getThreadUsedSlots(msg));
+    };
+
+    window.insertVolleyFallbackRule = function () {
+        _replySelectedSlot = 'fallback_deterministic';
+        const nextInp = document.getElementById('reply-volley-next-question');
+        if (nextInp) {
+            nextInp.value = VOLLEY_FALLBACK_RULE;
+            nextInp.focus();
+        }
+        const msg = getStoredMessages().find(m => m.id === selectedMessageId);
+        renderReplyVolleySlotChips(getThreadUsedSlots(msg));
+    };
+
+    function getActiveReplyVolleyMeta() {
+        const msg = getStoredMessages().find(m => m.id === selectedMessageId) || null;
+        const inVolley = Number((msg && msg.volleyNumber) || 1);
+        const replyVolley = inVolley + 1;
+        const threadId = (msg && (msg.threadId || msg.referenceId)) || '';
+        return { msg, inVolley, replyVolley, threadId };
+    }
+
+    function buildCleanReplyEmailBody() {
+        const { inVolley, replyVolley, threadId } = getActiveReplyVolleyMeta();
+        const rawBody = (document.getElementById('reply-body')?.value || '').trim();
+        const ans = (document.getElementById('reply-volley-answer')?.value || '').trim();
+        const nextQ = (document.getElementById('reply-volley-next-question')?.value || '').trim();
+        const includeLink = Boolean(document.getElementById('reply-include-continue-link')?.checked);
+
+        const parts = [];
+        if (ans) {
+            parts.push(`[A${inVolley}] ${ans}`);
+        }
+        if (rawBody) {
+            parts.push(rawBody);
+        }
+        if (nextQ) {
+            parts.push(`[V${replyVolley}] ${nextQ}`);
+        }
+        let full = parts.join('\n\n');
+        const usedVolley = Boolean(ans || nextQ);
+        if (usedVolley && includeLink && threadId) {
+            const nextSenderVolley = replyVolley + 1;
+            const contUrl = `${DROP_PUBLIC_URL}?thread=${encodeURIComponent(threadId)}&volley=${nextSenderVolley}`;
+            full += `\n\n---\nThread: ${threadId} | Volley ${replyVolley} (Reply directly to this email with A${replyVolley}, your message, and V${nextSenderVolley} — or continue at ${contUrl})`;
+        }
+        return {
+            body: full,
+            usedVolley,
+            ans,
+            nextQ,
+            threadId,
+            replyVolley,
+            slot: nextQ ? _replySelectedSlot : ''
+        };
+    }
+
+    function recordSentVolleyReply(msgId, slotKey, nextQuestion, replyVolley) {
+        if (!msgId || (!slotKey && !nextQuestion)) return;
+        const msgs = getStoredMessages();
+        const target = msgs.find(m => m.id === msgId);
+        if (!target) return;
+        if (!Array.isArray(target.sentReplies)) target.sentReplies = [];
+        if (!Array.isArray(target.usedSlots)) target.usedSlots = target.volleySlot ? [target.volleySlot] : [];
+        target.sentReplies.push({
+            volleyNumber: replyVolley,
+            slot: slotKey || '',
+            question: nextQuestion || '',
+            sentAt: new Date().toISOString()
+        });
+        if (slotKey && slotKey !== 'fallback_deterministic' && !target.usedSlots.includes(slotKey)) {
+            target.usedSlots.push(slotKey);
+        }
+        saveMessages(msgs);
+        renderMessageDetail(msgId);
+    }
+
     window.openSecureReplyModal = function () {
-        if (!selectedMessageId) return alert('Please select an authenticated message first to reply.');
+        if (!selectedMessageId) return alert('Please select a message first to reply.');
         const msgs = getStoredMessages();
         const msg = msgs.find(m => m.id === selectedMessageId);
         if (!msg) return;
 
+        _replySelectedSlot = '';
         const recipientInput = document.getElementById('reply-recipient-email');
         const subjectInput = document.getElementById('reply-subject');
         const fpInput = document.getElementById('reply-fingerprint');
         const bodyInput = document.getElementById('reply-body');
         const statusMsg = document.getElementById('reply-status-msg');
+        const ansInput = document.getElementById('reply-volley-answer');
+        const nextQInput = document.getElementById('reply-volley-next-question');
+        const incBox = document.getElementById('reply-incoming-challenge-box');
+        const incLabel = document.getElementById('reply-incoming-challenge-label');
+        const incText = document.getElementById('reply-incoming-challenge-text');
+        const nextLbl = document.getElementById('reply-next-volley-label');
+        const contChk = document.getElementById('reply-include-continue-link');
+
+        const inVolley = Number(msg.volleyNumber || 1);
+        const replyVolley = inVolley + 1;
 
         if (recipientInput) recipientInput.value = msg.email || '';
-        if (subjectInput) subjectInput.value = msg.subject.startsWith('Re:') ? msg.subject : `Re: [Secure Dispatch] ${msg.subject}`;
-        if (fpInput) fpInput.value = msg.fingerprint || 'AUTHENTICATED-SHA256';
-        if (bodyInput) bodyInput.value = `Dear ${msg.sender},\n\n\n\n---\n[Authenticated Inbound Dispatch]\nSender: ${msg.sender} <${msg.email}>\nFingerprint: ${msg.fingerprint || 'N/A'}\nDate: ${msg.date}\nClassification: ${msg.tag || 'Confidential'}\n"${msg.body}"`;
+        if (subjectInput) subjectInput.value = msg.subject.startsWith('Re:') ? msg.subject : `Re: ${msg.subject}`;
+        if (fpInput) fpInput.value = msg.fingerprint || '';
+        if (bodyInput) bodyInput.value = `Hi ${msg.sender},\n\n`;
+        if (ansInput) ansInput.value = '';
+        if (nextQInput) nextQInput.value = '';
+        if (contChk) contChk.checked = true;
+
+        if (incBox && incLabel && incText) {
+            const hasIncomingQ = Boolean(msg.volleyQuestion);
+            incBox.classList.toggle('hidden', !hasIncomingQ);
+            if (hasIncomingQ) {
+                incLabel.textContent = `Incoming Challenge (V${inVolley}) — Answer as A${inVolley}`;
+                incText.textContent = msg.volleyQuestion;
+            }
+        }
+        if (nextLbl) nextLbl.textContent = `Attach Next Challenge (V${replyVolley} — Optional)`;
+        renderReplyVolleySlotChips(getThreadUsedSlots(msg));
 
         if (statusMsg) {
             statusMsg.className = 'hidden text-xs font-semibold p-2.5 rounded-lg';
@@ -4970,34 +5202,33 @@ ${manifest}`;
     window.sendReplyViaGmail = function () {
         const to = (document.getElementById('reply-recipient-email')?.value || '').trim();
         const su = (document.getElementById('reply-subject')?.value || '').trim();
-        const body = (document.getElementById('reply-body')?.value || '').trim();
-        const fp = (document.getElementById('reply-fingerprint')?.value || '').trim();
-        const fullBody = `${body}\n\n---\n[Portal Secure Verification: ${fp}]\nTransmitted from Dr. Islam Akef Ebeid Command Center`;
+        const built = buildCleanReplyEmailBody();
+        if (!to || !built.body) return alert('Recipient email and message body are required.');
+        if (built.usedVolley) recordSentVolleyReply(selectedMessageId, built.slot, built.nextQ, built.replyVolley);
 
-        const url = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(su)}&body=${encodeURIComponent(fullBody)}`;
+        const url = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(su)}&body=${encodeURIComponent(built.body)}`;
         window.open(url, '_blank');
     };
 
     window.sendReplyViaOutlook = function () {
         const to = (document.getElementById('reply-recipient-email')?.value || '').trim();
         const su = (document.getElementById('reply-subject')?.value || '').trim();
-        const body = (document.getElementById('reply-body')?.value || '').trim();
-        const fp = (document.getElementById('reply-fingerprint')?.value || '').trim();
-        const fullBody = `${body}\n\n---\n[Portal Secure Verification: ${fp}]\nTransmitted from Dr. Islam Akef Ebeid Command Center`;
+        const built = buildCleanReplyEmailBody();
+        if (!to || !built.body) return alert('Recipient email and message body are required.');
+        if (built.usedVolley) recordSentVolleyReply(selectedMessageId, built.slot, built.nextQ, built.replyVolley);
 
-        const url = `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}&subject=${encodeURIComponent(su)}&body=${encodeURIComponent(fullBody)}`;
+        const url = `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}&subject=${encodeURIComponent(su)}&body=${encodeURIComponent(built.body)}`;
         window.open(url, '_blank');
     };
 
     window.sendReplyViaRelay = async function () {
         const to = (document.getElementById('reply-recipient-email')?.value || '').trim();
         const su = (document.getElementById('reply-subject')?.value || '').trim();
-        const body = (document.getElementById('reply-body')?.value || '').trim();
-        const fp = (document.getElementById('reply-fingerprint')?.value || '').trim();
+        const built = buildCleanReplyEmailBody();
         const statusMsg = document.getElementById('reply-status-msg');
         const btn = document.getElementById('btn-reply-relay');
 
-        if (!to || !body) {
+        if (!to || !built.body) {
             if (statusMsg) {
                 statusMsg.className = 'text-xs text-rose-400 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/20 block';
                 statusMsg.textContent = 'Recipient email and message body are required.';
@@ -5022,19 +5253,26 @@ ${manifest}`;
         }
 
         try {
-            const payloadBody = fp ? `${body}\n\n---\nRef: ${fp}` : body;
             const res = await gatewayPost({
                 action: 'send_reply',
                 sessionToken: sessionTok,
                 to: to,
                 subject: su || 'Re: Private Message',
-                body: payloadBody
+                body: built.body,
+                threadId: built.threadId,
+                volleyNumber: built.usedVolley ? built.replyVolley : 0,
+                volleySlot: built.slot
             });
 
             if (res && res.ok) {
+                if (built.usedVolley) {
+                    recordSentVolleyReply(selectedMessageId, built.slot, built.nextQ, built.replyVolley);
+                }
                 if (statusMsg) {
                     statusMsg.className = 'text-xs text-emerald-400 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 block font-semibold';
-                    statusMsg.textContent = '✓ Reply sent directly from your Gmail inbox!';
+                    statusMsg.textContent = built.usedVolley
+                        ? `✓ Reply sent (Volley ${built.replyVolley} logged & slot burned)!`
+                        : '✓ Reply sent directly from your Gmail inbox!';
                 }
             } else {
                 throw new Error((res && res.error) || 'Gateway returned an error.');
@@ -5052,14 +5290,13 @@ ${manifest}`;
     window.copyReplyPayload = function () {
         const to = (document.getElementById('reply-recipient-email')?.value || '').trim();
         const su = (document.getElementById('reply-subject')?.value || '').trim();
-        const body = (document.getElementById('reply-body')?.value || '').trim();
-        const fp = (document.getElementById('reply-fingerprint')?.value || '').trim();
-        const payload = `To: ${to}\nSubject: ${su}\nVerification Fingerprint: ${fp}\nDate: ${new Date().toISOString()}\n\n${body}`;
+        const built = buildCleanReplyEmailBody();
+        const payload = `To: ${to}\nSubject: ${su}\n\n${built.body}`;
 
         navigator.clipboard.writeText(payload).then(() => {
-            alert('Formatted dispatch email payload copied to clipboard.');
+            alert('Reply copied to clipboard.');
         }).catch(() => {
-            prompt('Copy email payload:', payload);
+            prompt('Copy reply:', payload);
         });
     };
 
