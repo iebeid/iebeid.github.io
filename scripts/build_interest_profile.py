@@ -97,6 +97,15 @@ CORE_SEED_FEEDS = [
     # Core Science RSS
     ("Nature", "https://www.nature.com/nature.rss", "rss", "science", "en", "seed"),
     ("ScienceDaily AI", "https://www.sciencedaily.com/rss/computers_math/artificial_intelligence.xml", "rss", "science", "en", "seed"),
+    # Science Conferences, Events & Publishers News
+    ("AI & Bioinformatics Conferences (CFP & News)", "https://news.google.com/rss/search?q=(NeurIPS+OR+ICML+OR+ICLR+OR+AAAI+OR+ISMB+OR+RECOMB+OR+MCBIOS+OR+AMIA)+(conference+OR+workshop+OR+%22call+for+papers%22)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "science_events", "en", "seed"),
+    ("Academic Publishers & Peer Review News", "https://news.google.com/rss/search?q=(%22Springer+Nature%22+OR+Elsevier+OR+%22Nature+Portfolio%22+OR+Wiley+OR+Frontiers)+(publishing+OR+%22peer+review%22+OR+%22open+access%22+OR+journal)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "science_events", "en", "seed"),
+    ("ACM & CACM News", "https://news.google.com/rss/search?q=(site:acm.org+OR+site:cacm.acm.org)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "science_events", "en", "seed"),
+    ("IEEE Conferences & Publications", "https://news.google.com/rss/search?q=(site:ieee.org+OR+site:computer.org)+(conference+OR+journal+OR+award+OR+symposium)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "science_events", "en", "seed"),
+    ("The Scholarly Kitchen (Publishing News)", "https://news.google.com/rss/search?q=site:scholarlykitchen.sspnet.org+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "science_events", "en", "seed"),
+    ("Retraction Watch (Publishing & Integrity)", "https://retractionwatch.com/feed/", "rss", "science_events", "en", "seed"),
+    # UTF-8 replacement for legacy windows-1256 IslamWeb RSS stub
+    ("إسلام ويب (IslamWeb)", "https://news.google.com/rss/search?q=site:islamweb.net/ar+when:7d&hl=ar&gl=EG&ceid=EG:ar", "rss", "local_eg", "ar", "seed"),
 ]
 
 
@@ -833,6 +842,17 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
     # 1. Core world, US, Egypt Arabic, and science RSS feeds
     for name, url, stype, scope, lang, origin in CORE_SEED_FEEDS:
         add_source(name, url, stype, scope, "", lang, origin)
+
+    # Disable legacy 2008 windows-1256 IslamWeb RSS stub and broad non-Arabic query
+    cur.execute(
+        """
+        UPDATE newssources
+        SET enabled = 0,
+            last_status = 'DISABLED',
+            last_error = 'Replaced with Arabic-only UTF-8 Google News site:islamweb.net/ar feed'
+        WHERE url IN ('https://islamweb.net/rss.xml', 'https://news.google.com/rss/search?q=site:islamweb.net+when:7d&hl=ar&gl=EG&ceid=EG:ar')
+        """
+    )
 
     # 2. Bookmark-matched RSS feeds
     for match_sub, name, url, scope, lang in BOOKMARK_FEED_CATALOG:

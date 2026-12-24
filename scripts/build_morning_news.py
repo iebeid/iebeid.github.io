@@ -8,6 +8,7 @@ into `portal_tasks`, stores results in `news_items`, and syncs private portal bu
 """
 
 import argparse
+import codecs
 import concurrent.futures
 import hashlib
 import html as html_lib
@@ -23,6 +24,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -44,6 +46,76 @@ from build_interest_profile import (
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 ACAD_USER_AGENT = "MorningNewsPipeline/1.0 (https://iebeid.github.io; mailto:islam.akef@gmail.com)"
 VALID_CATEGORIES = {"global", "local_us", "local_eg", "personal_admin", "science_latest", "science_sota"}
+
+EVENTS_TOPIC = "Conferences, Events & Publishers News"
+
+SECTION_TOPICS = {
+    "global": [
+        "Geopolitics & Diplomacy",
+        "Middle East & Humanitarian",
+        "Global Economy & Markets",
+        "Tech & AI",
+        "Science, Climate & Health",
+        "Culture, Faith & Society",
+    ],
+    "local_us": [
+        "US Politics & Policy",
+        "US Economy & Finance",
+        "Tech & Industry",
+        "Texas & Local Community",
+        "Higher Ed & Research Funding",
+        "Health & Society",
+    ],
+    "local_eg": [
+        "الاقتصاد والأسواق",
+        "السياسة والحكومة",
+        "التعليم والجامعات",
+        "التكنولوجيا والعلوم",
+        "الصحة والمجتمع",
+        "الثقافة والفن والتراث",
+        "الشأن العربي والدولي",
+        "الشأن الديني والفكر",
+    ],
+    "personal_admin": [
+        "Action Required & Deadlines",
+        "University & Teaching",
+        "Research & Grants",
+        "Finance & Accounts",
+        "Newsletters & Digests",
+        "Personal & Logistics",
+    ],
+    "science": [
+        "Biomedical AI & Bioinformatics",
+        "AI, LLMs & Machine Learning",
+        "Data Engineering, Graphs & Systems",
+        "Natural & Behavioral Sciences",
+        "Higher Ed & Research Policy",
+        EVENTS_TOPIC,
+    ],
+}
+
+_SCIENCE_PAPER_HOSTS_RE = re.compile(
+    r"(arxiv|openalex|europe pmc|pubmed|biorxiv|medrxiv|frontiers in|semanticscholar|semantic scholar|crossref|nature\.com|science\.org)",
+    re.I,
+)
+_SCIENCE_EVENTS_RE = re.compile(
+    r"\b(conference|symposium|workshop|call for papers|cfp|annual meeting|annual conference|conference program|"
+    r"volume \d+.*issue \d+|special issue|magazine|awards?|honored with|peer review|publisher|publishing|"
+    r"retraction|retracted|sham journals?|springer nature|elsevier|scholarone|scholarly kitchen|postdoctoral|"
+    r"faculty position|tenure|rail license|proceedings|registration open|keynote|submission deadline|"
+    r"abet|ischools|webinar|summit|colloquium|open access)\b",
+    re.I,
+)
+_SCIENCE_EVENTS_SOURCES_RE = re.compile(
+    r"(retraction watch|scholarly kitchen|academic publishers|ai & bioinformatics conferences|scholarone|abet|ischools)",
+    re.I,
+)
+_BIO_RE = re.compile(
+    r"\b(protein|proteom|genom|bioinform|biomed|medic|clinic|health|cancer|tumor|cell|cellular|drug|"
+    r"molecul|patient|neuro|brain|disease|mass spec|metabol|pharma|hospital|oncolog|patholog|dna|rna|"
+    r"gene|alzheimer|cardio|immun|viral|microb|ecmo|epigen|transcriptom|membrane|histolog|radiolog)\b",
+    re.I,
+)
 
 
 def strip_tags(s: str) -> str:
@@ -87,13 +159,121 @@ def jaccard_sim(a: set, b: set) -> float:
     return inter / float(len(a | b))
 
 
-def http_get_text(url: str, timeout: int = 18, headers: dict = None) -> str:
+def has_garbled_text(s: str) -> bool:
+    txt = str(s or "")
+    if not txt:
+        return False
+    if "\ufffd" in txt:
+        return True
+    if re.search(r"(?:Ø[\x80-\xbf]|Ù[\x80-\xbf]){3,}", txt):
+        return True
+    if re.search(r"Ã[\x80-\xbf]{1,2}Ã", txt):
+        return True
+    return False
+
+
+def is_junk_title(title: str, source_name: str = "") -> bool:
+    t = str(title or "").strip()
+    if len(t) < 8:
+        return True
+    tl = t.lower()
+    if tl.startswith("http://") or tl.startswith("https://"):
+        return True
+    if t.startswith("- ") or t.startswith("— "):
+        return True
+    norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", tl)
+    if not norm_t or len(norm_t) < 6:
+        return True
+    if re.match(r"^(français|francais|english|deutsch|español|espanol|português|islamweb\.net.*)$", tl):
+        return True
+    if source_name:
+        src_clean = re.sub(r"\([^)]*\)", "", str(source_name))
+        norm_s = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", src_clean.lower())
+        if norm_s and len(norm_s) >= 4:
+            if norm_t in (norm_s, "the" + norm_s, norm_s + norm_s, "the" + norm_s + norm_s):
+                return True
+    return False
+
+
+def _is_stale_rss_date(pub_str: str, max_age_days: int = 90) -> bool:
+    s = str(pub_str or "").strip()
+    if not s:
+        return False
+    dt = None
+    try:
+        dt = parsedate_to_datetime(s)
+        if dt and dt.tzinfo is not None:
+            dt = dt.replace(tzinfo=None)
+    except Exception:
+        dt = None
+    if dt is None:
+        m = re.match(r"^(\d{4}-\d{2}-\d{2})", s)
+        if m:
+            try:
+                dt = datetime.strptime(m.group(1), "%Y-%m-%d")
+            except Exception:
+                dt = None
+    if dt is None:
+        return False
+    return (datetime.now() - dt).days > max_age_days
+
+
+def _decode_http_bytes(raw: bytes, content_type_charset: str = "", lang: str = "en") -> str:
+    candidates = []
+    m = re.search(rb'encoding\s*=\s*["\']([A-Za-z0-9._-]+)["\']', raw[:512], re.I)
+    if m:
+        candidates.append(m.group(1).decode("ascii", errors="ignore").strip())
+    if content_type_charset:
+        candidates.append(content_type_charset.strip())
+    candidates.append("utf-8")
+    if lang == "ar":
+        candidates.extend(["windows-1256", "iso-8859-6"])
+    candidates.append("cp1252")
+
+    seen = set()
+    decoded = None
+    for enc in candidates:
+        el = (enc or "").lower()
+        if not el or el in seen:
+            continue
+        seen.add(el)
+        try:
+            codecs.lookup(el)
+        except LookupError:
+            continue
+        try:
+            decoded = raw.decode(el)
+            break
+        except UnicodeDecodeError:
+            continue
+
+    if decoded is None:
+        decoded = raw.decode("utf-8", errors="replace")
+
+    # Strip non-UTF-8 encoding declaration from leading XML prolog so ElementTree parses cleanly
+    decoded = re.sub(
+        r'(<\?xml\b[^>]*?)\s+encoding\s*=\s*["\'][^"\']+["\']',
+        r"\1",
+        decoded,
+        count=1,
+        flags=re.I,
+    )
+    return decoded
+
+
+def http_get_text(url: str, timeout: int = 18, headers: dict = None, lang: str = "en") -> str:
     hdrs = {"User-Agent": USER_AGENT}
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, headers=hdrs)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+        raw = resp.read()
+        http_enc = ""
+        try:
+            http_enc = resp.headers.get_content_charset() or ""
+        except Exception:
+            http_enc = ""
+        return _decode_http_bytes(raw, content_type_charset=http_enc, lang=lang)
 
 
 def http_get_json(url: str, timeout: int = 20, retry_429: bool = False, headers: dict = None) -> dict:
@@ -110,17 +290,21 @@ def http_get_json(url: str, timeout: int = 20, retry_429: bool = False, headers:
             raise
 
 
-def parse_rss_or_atom(xml_text: str, source_name: str, scope_hint: str, lang: str, max_items: int) -> list:
+def parse_rss_or_atom(xml_text: str, source_name: str, scope_hint: str, lang: str, max_items: int, max_age_days: int = 90) -> list:
     items = []
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError:
         return items
 
+    effective_max_age = 365 if source_name == "arXiv" else max_age_days
+
     # RSS 2.0 <item>
     rss_items = root.findall(".//item")
     if rss_items:
-        for el in rss_items[:max_items]:
+        for el in rss_items:
+            if len(items) >= max_items:
+                break
             title = strip_tags(el.findtext("title") or "")
             link = (el.findtext("link") or "").strip()
             desc = strip_tags(el.findtext("description") or "")
@@ -130,6 +314,12 @@ def parse_rss_or_atom(xml_text: str, source_name: str, scope_hint: str, lang: st
             # Clean Google News trailing " - Source"
             if lang == "ar" and " - " in title:
                 title = title.rsplit(" - ", 1)[0].strip()
+            if has_garbled_text(title) or is_junk_title(title, source_name):
+                continue
+            if _is_stale_rss_date(pub, max_age_days=effective_max_age):
+                continue
+            if has_garbled_text(desc):
+                desc = ""
             items.append({
                 "title": title[:260],
                 "url": link,
@@ -147,7 +337,9 @@ def parse_rss_or_atom(xml_text: str, source_name: str, scope_hint: str, lang: st
     # Atom <entry>
     ns = {"a": "http://www.w3.org/2005/Atom"}
     entries = root.findall(".//a:entry", ns) or root.findall(".//entry")
-    for el in entries[:max_items]:
+    for el in entries:
+        if len(items) >= max_items:
+            break
         title = strip_tags(el.findtext("a:title", default="", namespaces=ns) or el.findtext("title") or "")
         link_el = el.find("a:link", ns)
         if link_el is None:
@@ -162,6 +354,12 @@ def parse_rss_or_atom(xml_text: str, source_name: str, scope_hint: str, lang: st
         pub = (el.findtext("a:published", default="", namespaces=ns) or el.findtext("a:updated", default="", namespaces=ns) or "").strip()
         if not title:
             continue
+        if has_garbled_text(title) or is_junk_title(title, source_name):
+            continue
+        if _is_stale_rss_date(pub, max_age_days=effective_max_age):
+            continue
+        if has_garbled_text(desc):
+            desc = ""
         items.append({
             "title": title[:260],
             "url": link,
@@ -577,9 +775,159 @@ EMAILS:
     return news_out, tasks_added, f"OK ({len(emails)} scanned, {len(news_out)} kept, {dropped_ads} ads dropped, +{tasks_added} tasks)"
 
 
+def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tuple:
+    """
+    Deterministic section & canonical topic guardrails.
+    Ensures every item sits in the right section and uses a clean canonical
+    topic_tag from SECTION_TOPICS.
+    """
+    title = str(item.get("title") or "")
+    raw = str(item.get("brief_summary") or item.get("raw_text") or "")
+    src = str(item.get("source_name") or "")
+    venue = str(item.get("venue") or "")
+    scope_hint = str(item.get("scope_hint") or "").strip().lower()
+    lang = str(item.get("language") or "en").strip().lower()
+
+    title_l = title.lower()
+    hay = f"{title} {raw} {src} {venue}".lower()
+    ar_chars = len(re.findall(r"[\u0600-\u06FF]", title))
+
+    cat = str(category or "global").strip()
+    if cat not in VALID_CATEGORIES:
+        cat = "global"
+    tag = str(topic_tag or "").strip()
+
+    # Step A — Section guardrails
+    if cat == "personal_admin" or scope_hint == "personal_admin":
+        cat = "personal_admin"
+    elif lang == "ar" or ar_chars >= 4:
+        cat = "local_eg"
+    elif scope_hint == "science_events":
+        cat = "science_latest"
+    elif cat.startswith("science") and re.search(
+        r"\b(coinbase|bitcoin|crypto|ethereum|roth ira|401\(k\)|fsa funds|tax refund|coupon|mortgage|stock market)\b",
+        hay,
+    ) and not re.search(r"\b(arxiv|doi\.org|journal|theorem|benchmark|neural|algorithm|clinical)\b", hay):
+        cat = "local_us"
+    elif cat == "global":
+        if re.search(
+            r"\b(roth ira|401\(k\)|fsa funds|texa\$aver|empower-retirement|u\.s\. core|us core|"
+            r"u\.s\. economy|federal reserve|congress|senate|white house|medicare|medicaid|irs|"
+            r"texas|dallas|denton|plano|austin|houston|american muslims|icna|usaf aikido)\b",
+            hay,
+        ):
+            cat = "local_us"
+        elif re.search(
+            r"\b(ieee |acm |abet |neurips|icml|iclr|ijcai|aaai|sigchi|kdd|vldb|mcbios|iscb|ismb|"
+            r"springer nature|taylor & francis|scholarone|retraction watch|scholarly kitchen|"
+            r"common crawl|web graphs|annual conference|call for papers|peer review|communications magazine)\b",
+            hay,
+        ):
+            cat = "science_latest"
+
+    # Step B — Canonical topic_tag per section group
+    if cat.startswith("science"):
+        src_venue_l = f"{src} {venue}".lower()
+        is_paper_host = bool(_SCIENCE_PAPER_HOSTS_RE.search(src_venue_l))
+        is_strict_events_src = bool(_SCIENCE_EVENTS_SOURCES_RE.search(src_venue_l))
+        title_has_event = bool(_SCIENCE_EVENTS_RE.search(title_l))
+        hay_has_event = bool(_SCIENCE_EVENTS_RE.search(hay))
+        if is_strict_events_src or title_has_event or (scope_hint == "science_events" and hay_has_event):
+            return cat, EVENTS_TOPIC
+
+        has_bio = bool(_BIO_RE.search(hay))
+        if tag == "Biomedical AI & Bioinformatics" and not has_bio:
+            tag = ""
+        if tag in SECTION_TOPICS["science"] and tag != EVENTS_TOPIC:
+            return cat, tag
+        if has_bio:
+            return cat, "Biomedical AI & Bioinformatics"
+        if re.search(r"\b(pedagog|student|teaching|curriculum|university|higher ed|faculty|nsf|nih|funding|grant|policy|educat|efl|classroom|library|ala|aasl)\b", hay):
+            return cat, "Higher Ed & Research Policy"
+        if re.search(r"\b(llm|language model|transformer|diffusion|multimodal|reinforcement learning|deep learning|neural|hallucination|chain-of-thought|reasoning|agent|agents|nlp|natural language|computer vision|low-rank|lora|sparsity|machine learning|generative ai|genai|ai safety|coding agent|benchmark)\b", hay):
+            return cat, "AI, LLMs & Machine Learning"
+        if re.search(r"\b(graph|database|entity resolution|crawl|web graph|data center|microfluidic|hardware|memory|semiconductor|cooling|hci|human-computer|interface|distributed|cloud|compiler|network|software|cyber|systems|vldb|sigchi)\b", hay):
+            return cat, "Data Engineering, Graphs & Systems"
+        return cat, "Natural & Behavioral Sciences"
+
+    if cat == "local_eg":
+        ar_title = title
+        ar_hay = f"{title} {raw}"
+        ar_rules = [
+            (r"(?:ال)?ذكاء (?:ال)?اصطناعي|(تكنولوجيا|اتصالات|إنترنت|الإنترنت|رقمي|رقمية|سيبراني|بيانات|جينوم|برمجة|تطبيق|شركة ناشئة)", "التكنولوجيا والعلوم"),
+            (r"(أغنية|أغاني|غناء|مطرب|منير|أصالة|اصالة|جنات|سينما|فيلم|مسلسل|دراما|آثار(?!\s*رقمية)|أثري|سقارة|متحف|مهرجان|معرض كتاب|كرة القدم|الأهلي|الزمالك|رياضة|مباراة|منتخب|ثقافة|تراث|شعر)", "الثقافة والفن والتراث"),
+            (r"(فتوى|فقه|قرآن|حديث نبوي|شرع|شريعة|مسجد|صلاة|صيام|رمضان|رجب|إسلام|زكاة|حج|عمرة|حلال|حرام|ميراث|يحق للأب|دار الإفتاء)", "الشأن الديني والفكر"),
+            (r"(جامعة|جامعات|كلية|الأزهر|عين شمس|القاهرة|طلاب|امتحانات|ثانوية|مراكز بحثية|المراكز والمعاهد|تعليم|منح دراسية|منحة دراسية|بحث علمي|ندوة علمية|ورشة عمل)", "التعليم والجامعات"),
+            (r"(أجور|الحد الأدنى|جنيه|تضخم|فقر|اقتصاد|استثمار|بورصة|بنك|دولار|أسعار|قوة شرائية|تمويل|ضرائب|تجارة|صادرات|صندوق مصر السيادي)", "الاقتصاد والأسواق"),
+            (r"(صحة|مستشفى|علاج|طبي|تلوث|أمراض|دواء|تغذية|وزن|نفسية|أرصاد|طقس|أمطار|بيئة|دوار|تنفسية)", "الصحة والمجتمع"),
+            (r"(غزة|فلسطين|إسرائيل|سوريا|لبنان|السودان|ليبيا|أوروبا|أمريكا|ترامب|إيران|روسيا|أوكرانيا|دولي|إغاثة)", "الشأن العربي والدولي"),
+            (r"(مدبولي|السيسي|الحكومة|الوزراء|مجلس النواب|برلمان|وزارة|العاصمة الجديدة|قانون|مشروع قومي|محافظة|قرار جمهوري)", "السياسة والحكومة"),
+        ]
+        # Priority 1: match on headline (title) first so summaries don't hijack the topic
+        for pat, label in ar_rules:
+            if re.search(pat, ar_title):
+                return cat, label
+        # Priority 2: match on full text
+        for pat, label in ar_rules:
+            if re.search(pat, ar_hay):
+                return cat, label
+        if tag in SECTION_TOPICS["local_eg"]:
+            return cat, tag
+        return cat, "السياسة والحكومة"
+
+    if cat == "local_us":
+        if tag in SECTION_TOPICS["local_us"]:
+            return cat, tag
+        if re.search(r"\b(texas|dallas|denton|plano|austin|houston|twu|utd|tmc|tx\b|dfw)\b", hay):
+            return cat, "Texas & Local Community"
+        if re.search(r"\b(roth ira|401\(k\)|fsa|econom|market|invest|inflation|bank|financ|jobs|tariff|crypto|coinbase|stock|capital goods|dollar|treasury|budget|revenue)\b", hay):
+            return cat, "US Economy & Finance"
+        if re.search(r"\b(university|college|education|educator|nsf|nih|grant|funding|school|faculty|student|ala|aasl|academic|tenure)\b", hay):
+            return cat, "Higher Ed & Research Funding"
+        if re.search(r"\b(ai\b|software|microsoft|apple|google|meta|intel|nvidia|cloudflare|cyber|chip|semiconductor|cloud|startup|tech|copilot|openai|anthropic|vran|5g)\b", hay):
+            return cat, "Tech & Industry"
+        if re.search(r"\b(health|hospital|medical|ecmo|nasa|psychology|happiness|fitness|aikido|community|disease|clinic|wellness|doctor)\b", hay):
+            return cat, "Health & Society"
+        if re.search(r"\b(congress|senate|trump|biden|white house|federal|judge|supreme court|policy|agency|regulation|statistics|voting|civic|icna|deport|refugee|law|bill)\b", hay):
+            return cat, "US Politics & Policy"
+        return cat, "US Politics & Policy"
+
+    if cat == "personal_admin":
+        if tag in SECTION_TOPICS["personal_admin"]:
+            return cat, tag
+        if re.search(r"\b(deadline|due|action required|urgent|rsvp|approve|signature|submit|reminder)\b", hay):
+            return cat, "Action Required & Deadlines"
+        if re.search(r"\b(student|course|canvas|syllabus|twu|department|faculty|committee|class|grade|office hours|university)\b", hay):
+            return cat, "University & Teaching"
+        if re.search(r"\b(grant|nsf|nih|paper|manuscript|review|conference|arxiv|journal|research|cfp)\b", hay):
+            return cat, "Research & Grants"
+        if re.search(r"\b(invoice|bill|payment|statement|bank|tax|receipt|fidelity|chase|coinbase|payroll|salary|balance)\b", hay):
+            return cat, "Finance & Accounts"
+        if re.search(r"\b(digest|newsletter|briefing|roundup|weekly|daily|subscri|bulletin|bytes)\b", hay):
+            return cat, "Newsletters & Digests"
+        return cat, "Personal & Logistics"
+
+    # global
+    if tag in SECTION_TOPICS["global"]:
+        return cat, tag
+    if re.search(r"\b(gaza|palestin|israel|hebron|lebanon|syria|iran|uae|saudi|yemen|sudan|humanitarian|aid|refugee|unrwa|baitulmaal|amp\b|relief|flooding)\b", hay):
+        return cat, "Middle East & Humanitarian"
+    if re.search(r"\b(market|econom|trade|bank|oil|energy|crypto|tariff|gdp|imf|world bank|financ|invest|currency|stocks?)\b", hay):
+        return cat, "Global Economy & Markets"
+    if re.search(r"\b(ai\b|anthropic|openai|software|cyber|chip|semiconductor|cloud|data|tech|internet|webstorm|jetbrains|agent|crawl)\b", hay):
+        return cat, "Tech & AI"
+    if re.search(r"\b(climate|science|health|who\b|medical|vaccine|environment|genetic|23andme|space|dna|disease|cancer)\b", hay):
+        return cat, "Science, Climate & Health"
+    if re.search(r"\b(islam|muslim|quran|allah|rajab|worship|culture|art|heritage|community|volunteer|muhsen|charity|faith|basmah)\b", hay):
+        return cat, "Culture, Faith & Society"
+    return cat, "Geopolitics & Diplomacy"
+
+
 def local_categorize_and_summarize(item: dict, keywords: list, themes: list = None) -> dict:
     hint = item.get("scope_hint") or "auto"
-    if hint in VALID_CATEGORIES:
+    if hint == "science_events":
+        cat = "science_latest"
+    elif hint in VALID_CATEGORIES:
         cat = hint
     elif hint == "science":
         cat = "science_latest"
@@ -593,6 +941,8 @@ def local_categorize_and_summarize(item: dict, keywords: list, themes: list = No
             cat = "global"
 
     raw = (item.get("brief_summary") or item.get("raw_text") or "").strip()
+    if has_garbled_text(raw):
+        raw = ""
     if len(raw) > 520:
         cut = raw[:520]
         last_period = max(cut.rfind(". "), cut.rfind("؟ "), cut.rfind("۔ "), cut.rfind("، "))
@@ -602,26 +952,7 @@ def local_categorize_and_summarize(item: dict, keywords: list, themes: list = No
     hits = sum(1 for kw in keywords if kw and kw.lower() in hay)
     score = min(98, 28 + hits * 14 + (12 if item.get("cited_by_count", 0) > 10 else 0))
 
-    # Infer a concise topic_tag for diversity ranking
-    topic_tag = ""
-    for th in themes or []:
-        if not isinstance(th, dict):
-            continue
-        tname = str(th.get("topic") or "").strip()
-        qtoks = [w for w in re.split(r"[^a-z0-9]+", str(th.get("search_query") or "").lower()) if len(w) >= 4]
-        if tname and qtoks and any(w in hay for w in qtoks):
-            topic_tag = tname[:32]
-            break
-    if not topic_tag:
-        fallback_map = {
-            "global": "Global Affairs",
-            "local_us": "US News",
-            "local_eg": "Egypt News",
-            "personal_admin": "Personal & Admin",
-            "science_latest": "Research",
-            "science_sota": "Foundational Science",
-        }
-        topic_tag = fallback_map.get(cat, "General")
+    cat, topic_tag = enforce_category_and_topic({**item, "brief_summary": raw}, cat, "")
     return {"brief_summary": raw, "category": cat, "relevance_score": score, "topic_tag": topic_tag}
 
 
@@ -659,12 +990,22 @@ Bookmark domains: {bm_domains}
 Rules:
 - "category" MUST be one of:
   - "global": world news outside the United States and Egypt
-  - "local_us": United States news (including Texas, US tech/business, US universities/agencies)
-  - "local_eg": Egypt news (KEEP brief_summary in ORIGINAL ARABIC for Arabic items)
+  - "local_us": United States news (including Texas, US tech/business/finance/crypto, US universities/agencies)
+  - "local_eg": Egypt news & Arabic-language items (KEEP brief_summary in ORIGINAL ARABIC for Arabic items)
   - "personal_admin": personal/administrative email items
-  - "science_latest": recent scholarly research papers or preprints
+  - "science_latest": recent scholarly research papers, preprints, conferences, events, and academic publisher news
   - "science_sota": highly-cited / state-of-the-art research papers
-- "topic_tag": A short 2-4 word theme label (e.g., "Biomedical AI", "Tech & Software", "US Economy", "Texas Local", "Middle East", "Egypt Policy", "Health & Science", "Higher Ed", "Islamic Studies", "Global Affairs") for diversity balancing.
+- "topic_tag": MUST be chosen verbatim from the exact allowlist for the chosen category:
+  - global: {", ".join(SECTION_TOPICS["global"])}
+  - local_us: {", ".join(SECTION_TOPICS["local_us"])}
+  - local_eg: {", ".join(SECTION_TOPICS["local_eg"])}
+  - personal_admin: {", ".join(SECTION_TOPICS["personal_admin"])}
+  - science_latest / science_sota: {", ".join(SECTION_TOPICS["science"])}
+- Anti-misclassification rules:
+  - Do NOT label non-biomedical AI/CS/publishing papers as "Biomedical AI & Bioinformatics".
+  - Route conferences, workshops, CFPs, annual meetings, awards, journal issues, peer-review/publisher news, retractions, faculty/postdoc postings into "Conferences, Events & Publishers News".
+  - In Arabic (local_eg), put music/cinema/heritage/sports in "الثقافة والفن والتراث" (never "الشأن الديني والفكر"), and put Egyptian economy/wages/inflation/poverty in "الاقتصاد والأسواق".
+  - Do NOT put crypto/finance newsletters or US retirement/tax articles in science.
 - "brief_summary": Write 3 to 4 COMPLETE, well-formed sentences (45-85 words) giving real context: what happened (or what the paper introduces/finds), the key people/methods/organizations involved, and why it matters. Do NOT repeat the headline verbatim or cut off mid-sentence. Keep Arabic if lang="ar".
 - "relevance_score": integer 10-98 using the FULL range across ALL his diverse themes (do NOT restrict 75+ scores only to proteomics/GNNs):
   - 82-98: direct hit on ANY of his core themes, strong bookmark-domain match, direct university/funding/admin relevance, or major breaking world/US/Egypt news
@@ -672,7 +1013,7 @@ Rules:
   - 40-59: useful general world, US, or Egypt news
   - 10-39: low-signal filler or off-topic noise (will be filtered out)
 
-Return ONLY JSON: {{"items":[{{"i":0,"brief_summary":"...","category":"global","topic_tag":"Tech & Software","relevance_score":72}}]}}
+Return ONLY JSON: {{"items":[{{"i":0,"brief_summary":"...","category":"global","topic_tag":"Tech & AI","relevance_score":72}}]}}
 
 ITEMS:
 {json.dumps(payload, ensure_ascii=False)}"""
@@ -686,9 +1027,13 @@ ITEMS:
                     cat = str(row.get("category") or "").strip()
                     if cat not in VALID_CATEGORIES:
                         cat = local_fb["category"]
-                    tag = str(row.get("topic_tag") or "").strip()[:36] or local_fb["topic_tag"]
+                    tag = str(row.get("topic_tag") or "").strip()[:60] or local_fb["topic_tag"]
+                    brief = str(row.get("brief_summary") or "").strip()[:900]
+                    if has_garbled_text(brief):
+                        brief = local_fb["brief_summary"]
+                    cat, tag = enforce_category_and_topic({**items[idx], "brief_summary": brief}, cat, tag)
                     rows.append((idx, {
-                        "brief_summary": str(row.get("brief_summary") or "").strip()[:900],
+                        "brief_summary": brief,
                         "category": cat,
                         "topic_tag": tag,
                         "relevance_score": max(0, min(100, int(row.get("relevance_score") or 50))),
@@ -719,8 +1064,7 @@ CATEGORY_TARGETS = {
     "local_us": 18,
     "local_eg": 18,
     "personal_admin": 18,
-    "science_latest": 24,
-    "science_sota": 24,
+    "science": 36,
 }
 
 
@@ -767,29 +1111,33 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
 
     by_cat = {}
     for r in rows:
-        cat = r[4] or "global"
-        by_cat.setdefault(cat, []).append(r)
+        raw_cat = r[4] or "global"
+        bucket = "science" if raw_cat.startswith("science") else raw_cat
+        by_cat.setdefault(bucket, []).append(r)
 
     updates = []
     for cat, items in by_cat.items():
-        is_acad = cat.startswith("science_")
+        is_acad = cat == "science"
         per_src_cap = 4 if is_acad else 3
         target = CATEGORY_TARGETS.get(cat, 18)
 
         scored = []
         for r in items:
-            iid, sid, sname, title, _, cites, pub, rel, ttag = r
+            iid, sid, sname, title, raw_cat, cites, pub, rel, ttag = r
             origin = src_origins.get(sid, "")
             bm_bonus = 6.0 if origin in ("bookmark", "bookmark_discovered") else 0.0
             fresh_bonus = _freshness_bonus(pub, edition_date)
-            cite_bonus = min(15.0, math.log10(max(0, int(cites or 0)) + 1) * 5.0) if cat == "science_sota" else 0.0
-            comp = float(rel or 50) + fresh_bonus + bm_bonus + cite_bonus
+            cite_bonus = min(15.0, math.log10(max(0, int(cites or 0)) + 1) * 5.0) if (raw_cat == "science_sota" or int(cites or 0) > 0) else 0.0
+            sota_bonus = 4.0 if raw_cat == "science_sota" else 0.0
+            event_bonus = 3.0 if (ttag or "").strip() == EVENTS_TOPIC else 0.0
+            comp = float(rel or 50) + fresh_bonus + bm_bonus + cite_bonus + sota_bonus + event_bonus
             scored.append({
                 "id": iid,
                 "source": (sname or "").strip() or "unknown",
                 "title": title or "",
                 "tokens": title_tokens(title or ""),
                 "topic": (ttag or "").strip().lower() or cat,
+                "is_event": (ttag or "").strip() == EVENTS_TOPIC,
                 "composite": round(comp, 2),
             })
 
@@ -807,9 +1155,36 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
         source_counts = {}
         remaining = list(unique_pool)
 
+        # Reserve up to 8 Conferences, Events & Publishers News slots in the unified Science Desk
+        if cat == "science":
+            event_cands = [x for x in remaining if x["is_event"]]
+            ev_cap = min(8, len(event_cands))
+            while event_cands and sum(1 for s in selected if s["is_event"]) < ev_cap:
+                best_ev = None
+                best_ev_score = -1e9
+                for x in event_cands:
+                    sc = x["composite"] - 8.0 * source_counts.get(x["source"], 0)
+                    if sc > best_ev_score:
+                        best_ev_score = sc
+                        best_ev = x
+                if best_ev is None:
+                    break
+                selected.append(best_ev)
+                remaining.remove(best_ev)
+                event_cands.remove(best_ev)
+                topic_counts[best_ev["topic"]] = topic_counts.get(best_ev["topic"], 0) + 1
+                source_counts[best_ev["source"]] = source_counts.get(best_ev["source"], 0) + 1
+
         # Pass 1: respect soft per-source cap with MMR diversity penalty
+        # Softly cap Conferences, Events & Publishers News in Science Desk so research papers stay rich
+        ev_max_total = 10
         while remaining and len(selected) < target:
-            eligible = [x for x in remaining if source_counts.get(x["source"], 0) < per_src_cap]
+            ev_selected = sum(1 for s in selected if s["is_event"])
+            eligible = [
+                x for x in remaining
+                if source_counts.get(x["source"], 0) < per_src_cap
+                and (not (cat == "science" and x["is_event"] and ev_selected >= ev_max_total))
+            ]
             if not eligible:
                 break
             best = None
@@ -863,6 +1238,63 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
         conn.commit()
 
 
+def reclassify_and_clean_existing(conn: sqlite3.Connection) -> tuple:
+    """
+    Deletes garbled/junk rows from news_items and re-runs deterministic section &
+    canonical topic classification on the last 4 days of editions.
+    """
+    cur = conn.cursor()
+    all_rows = cur.execute(
+        "SELECT id, source_name, title, brief_summary, category, language, venue, edition_date FROM news_items"
+    ).fetchall()
+    delete_ids = []
+    for iid, sname, title, brief, cat, lang, venue, ed in all_rows:
+        if has_garbled_text(title) or is_junk_title(title, sname) or ("\ufffd" in str(brief or "")):
+            delete_ids.append((iid,))
+    if delete_ids:
+        cur.executemany("DELETE FROM news_items WHERE id = ?", delete_ids)
+        conn.commit()
+
+    latest_ed = cur.execute("SELECT MAX(edition_date) FROM news_items").fetchone()[0]
+    reclassified = 0
+    if latest_ed:
+        src_scopes = {
+            r[0]: (r[1] or "")
+            for r in cur.execute("SELECT id, scope_hint FROM newssources").fetchall()
+        }
+        recent_rows = cur.execute(
+            """
+            SELECT id, source_id, source_name, title, brief_summary, category, language, venue, topic_tag, edition_date
+            FROM news_items
+            WHERE edition_date >= date(?, '-4 days')
+            """,
+            (latest_ed,),
+        ).fetchall()
+        updates = []
+        editions_touched = set()
+        for iid, sid, sname, title, brief, cat, lang, venue, ttag, ed in recent_rows:
+            item_dict = {
+                "title": title or "",
+                "brief_summary": brief or "",
+                "source_name": sname or "",
+                "venue": venue or "",
+                "language": lang or "en",
+                "scope_hint": src_scopes.get(sid, ""),
+            }
+            new_cat, new_tag = enforce_category_and_topic(item_dict, cat or "global", ttag or "")
+            if new_cat != (cat or "") or new_tag != (ttag or ""):
+                updates.append((new_cat, new_tag, iid))
+                editions_touched.add(ed)
+        if updates:
+            cur.executemany("UPDATE news_items SET category = ?, topic_tag = ? WHERE id = ?", updates)
+            conn.commit()
+            reclassified = len(updates)
+        for ed in sorted(editions_touched | {latest_ed}):
+            if ed:
+                rank_edition_with_diversity(conn, ed)
+    return len(delete_ids), reclassified
+
+
 def run_pipeline(args):
     if not DB_PATH.exists():
         print(f"[ERROR] Database not found at {DB_PATH}", file=sys.stderr)
@@ -883,6 +1315,13 @@ def run_pipeline(args):
             print("[OK] Seed-only mode complete.")
             return
 
+        if args.reclassify_existing and not args.fetch_events_only:
+            deleted, changed = reclassify_and_clean_existing(conn)
+            print(f"[OK] Cleaned {deleted} garbled/junk row(s) and reclassified {changed} recent row(s) into canonical topics.")
+            # Skip full fetch when only reclassifying existing items
+            if not args.force_fetch:
+                return
+
         api_key = get_config_value("GEMINI_API_KEY")
         edition_date = datetime.now().strftime("%Y-%m-%d")
         now_iso = datetime.now().isoformat(timespec="seconds")
@@ -902,7 +1341,16 @@ def run_pipeline(args):
                     prior_norm_titles.add(nt)
         all_known_hashes = prior_hashes | today_hashes
 
-        sources = conn.execute("SELECT * FROM newssources WHERE enabled = 1 ORDER BY id").fetchall()
+        if args.fetch_events_only:
+            sources = conn.execute(
+                """
+                SELECT * FROM newssources
+                WHERE enabled = 1 AND (scope_hint = 'science_events' OR url LIKE '%site:islamweb.net%')
+                ORDER BY id
+                """
+            ).fetchall()
+        else:
+            sources = conn.execute("SELECT * FROM newssources WHERE enabled = 1 ORDER BY id").fetchall()
         print(f"[INFO] Running Morning News pipeline for {len(sources)} enabled sources (edition {edition_date})...")
 
         all_candidates = []
@@ -915,8 +1363,9 @@ def run_pipeline(args):
         t_start = time.time()
         t_rss = time.time()
         def _run_rss(r):
-            xml_text = http_get_text(r["url"], timeout=10)
-            items = parse_rss_or_atom(xml_text, r["name"], r["scope_hint"], r["language"], args.max_per_source)
+            lang = r["language"] or "en"
+            xml_text = http_get_text(r["url"], timeout=10, lang=lang)
+            items = parse_rss_or_atom(xml_text, r["name"], r["scope_hint"], lang, args.max_per_source)
             for f in items:
                 f["source_id"] = r["id"]
             return items
@@ -1075,6 +1524,9 @@ def run_pipeline(args):
             if cur.rowcount > 0:
                 saved += 1
         conn.commit()
+        if args.reclassify_existing:
+            deleted, changed = reclassify_and_clean_existing(conn)
+            print(f"[OK] Cleaned {deleted} garbled/junk row(s) and reclassified {changed} recent row(s) into canonical topics.")
         rank_edition_with_diversity(conn, edition_date)
         print(f"[OK] Saved {saved} brand-new items into news_items (filtered out {filtered_out} below relevance {min_rel}; +{email_tasks_added} email action items in portal_tasks) and applied diversity ranking.")
     finally:
@@ -1125,6 +1577,9 @@ def main():
     parser.add_argument("--seed-only", action="store_true", help="Ensure profile & newssources exist without fetching")
     parser.add_argument("--rebuild-profile", action="store_true", help="Force regenerate data/interest_profile.json")
     parser.add_argument("--rescan-bookmarks", action="store_true", help="Re-probe all bookmark domains for news/RSS feeds")
+    parser.add_argument("--reclassify-existing", action="store_true", help="Clean garbled/junk items and reclassify recent editions into canonical topics")
+    parser.add_argument("--fetch-events-only", action="store_true", help="Fetch only science_events and UTF-8 IslamWeb feeds")
+    parser.add_argument("--force-fetch", action="store_true", help="Continue fetching even when --reclassify-existing is set")
     parser.add_argument("--skip-email", action="store_true", help="Skip Gmail inbox bridge ingestion")
     parser.add_argument("--skip-sync", action="store_true", help="Skip running sync_content.py after updating DB")
     parser.add_argument("--push", action="store_true", help="Also git commit & push public UI/script changes via sync_content.py")

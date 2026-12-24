@@ -753,6 +753,7 @@ def export_public_content(conn: sqlite3.Connection):
             "local_us": [],
             "local_eg": [],
             "personal_admin": [],
+            "science": [],
             "science_latest": [],
             "science_sota": [],
         },
@@ -796,23 +797,18 @@ def export_public_content(conn: sqlite3.Connection):
                     "local_us": 18,
                     "local_eg": 18,
                     "personal_admin": 18,
+                    "science": 36,
                     "science_latest": 24,
                     "science_sota": 24,
                 }
                 seen_norm_titles = set()
+                seen_sci_norm_titles = set()
+                events_topic_label = "Conferences, Events & Publishers News"
 
-                def _push_news_row(nr, is_backfill=False):
+                def _make_item_obj(nr, is_backfill=False):
                     cat = nr[5]
-                    if cat not in morning_news_bundle["categories"]:
-                        return False
-                    if len(morning_news_bundle["categories"][cat]) >= cat_caps.get(cat, 18):
-                        return False
-                    norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", (nr[2] or "").lower())[:70]
-                    if norm_t and norm_t in seen_norm_titles:
-                        return False
-                    if norm_t:
-                        seen_norm_titles.add(norm_t)
-                    item_obj = {
+                    cites = int(nr[9] or 0)
+                    return {
                         "id": nr[0],
                         "source_name": nr[1],
                         "title": nr[2],
@@ -822,15 +818,43 @@ def export_public_content(conn: sqlite3.Connection):
                         "language": nr[6],
                         "authors": nr[7],
                         "venue": nr[8],
-                        "cited_by_count": nr[9],
+                        "cited_by_count": cites,
                         "published_at": nr[10],
                         "relevance_score": nr[11],
                         "edition_date": nr[12],
                         "topic_tag": nr[13] or "",
                         "rank_score": float(nr[14] or 0),
                         "rank_position": int(nr[15] if nr[15] is not None else 999),
+                        "is_sota": bool(cat == "science_sota" or cites >= 25),
                         "backfill": is_backfill,
                     }
+
+                def _push_news_row(nr, is_backfill=False):
+                    cat = nr[5]
+                    title_str = str(nr[2] or "")
+                    if "\ufffd" in title_str:
+                        return False
+                    norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", title_str.lower())[:70]
+                    is_sci = cat in ("science", "science_latest", "science_sota")
+                    added_any = False
+
+                    if is_sci and len(morning_news_bundle["categories"]["science"]) < cat_caps["science"]:
+                        if not norm_t or norm_t not in seen_sci_norm_titles:
+                            sci_obj = _make_item_obj(nr, is_backfill=is_backfill)
+                            morning_news_bundle["categories"]["science"].append(sci_obj)
+                            if norm_t:
+                                seen_sci_norm_titles.add(norm_t)
+                            added_any = True
+
+                    if cat not in morning_news_bundle["categories"]:
+                        return added_any
+                    if len(morning_news_bundle["categories"][cat]) >= cat_caps.get(cat, 18):
+                        return added_any
+                    if norm_t and norm_t in seen_norm_titles:
+                        return added_any
+                    if norm_t:
+                        seen_norm_titles.add(norm_t)
+                    item_obj = _make_item_obj(nr, is_backfill=is_backfill)
                     morning_news_bundle["items"].append(item_obj)
                     morning_news_bundle["categories"][cat].append(item_obj)
                     return True
@@ -838,8 +862,39 @@ def export_public_content(conn: sqlite3.Connection):
                 for nr in ni_rows:
                     _push_news_row(nr, is_backfill=False)
 
-                # Rolling 3-day backfill for sparse desks (e.g., personal_admin or < 8 fresh items)
-                sparse_cats = [c for c, lst in morning_news_bundle["categories"].items() if len(lst) < 8 or (c == "personal_admin" and len(lst) < 12)]
+                # Ensure Conferences, Events & Publishers News items from today aren't crowded out of unified science
+                ev_in_sci = sum(1 for x in morning_news_bundle["categories"]["science"] if x.get("topic_tag") == events_topic_label)
+                if ev_in_sci < 6:
+                    for nr in ni_rows:
+                        if nr[5] not in ("science", "science_latest", "science_sota"):
+                            continue
+                        if (nr[13] or "") != events_topic_label or "\ufffd" in str(nr[2] or ""):
+                            continue
+                        norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", str(nr[2] or "").lower())[:70]
+                        if norm_t and norm_t in seen_sci_norm_titles:
+                            continue
+                        sci_list = morning_news_bundle["categories"]["science"]
+                        if len(sci_list) >= cat_caps["science"]:
+                            # Replace lowest-ranked non-event item
+                            drop_idx = next(
+                                (i for i in range(len(sci_list) - 1, -1, -1) if sci_list[i].get("topic_tag") != events_topic_label),
+                                None,
+                            )
+                            if drop_idx is None:
+                                break
+                            sci_list.pop(drop_idx)
+                        sci_list.append(_make_item_obj(nr, is_backfill=False))
+                        if norm_t:
+                            seen_sci_norm_titles.add(norm_t)
+                        ev_in_sci += 1
+                        if ev_in_sci >= 8:
+                            break
+
+                # Rolling 3-day backfill for sparse desks (e.g., personal_admin, science < 14, or < 8 fresh items)
+                sparse_cats = [
+                    c for c, lst in morning_news_bundle["categories"].items()
+                    if len(lst) < 8 or (c == "personal_admin" and len(lst) < 12) or (c == "science" and len(lst) < 14)
+                ]
                 if sparse_cats:
                     bf_order = (
                         "ORDER BY edition_date DESC, CASE WHEN rank_position >= 9999 THEN 9999 ELSE rank_position END ASC, relevance_score DESC, id DESC"
@@ -858,12 +913,16 @@ def export_public_content(conn: sqlite3.Connection):
                     ).fetchall()
                     for nr in bf_rows:
                         cat = nr[5]
-                        if cat not in sparse_cats:
+                        is_sci_bf = cat in ("science", "science_latest", "science_sota") and "science" in sparse_cats
+                        if cat not in sparse_cats and not is_sci_bf:
                             continue
-                        target_bf = min(cat_caps.get(cat, 18), 12)
-                        if len(morning_news_bundle["categories"][cat]) >= target_bf:
+                        if is_sci_bf and len(morning_news_bundle["categories"]["science"]) < 14:
+                            _push_news_row(nr, is_backfill=True)
                             continue
-                        _push_news_row(nr, is_backfill=True)
+                        if cat in sparse_cats:
+                            target_bf = min(cat_caps.get(cat, 18), 12)
+                            if len(morning_news_bundle["categories"][cat]) < target_bf:
+                                _push_news_row(nr, is_backfill=True)
         prof_path = DATA_DIR / "interest_profile.json"
         if prof_path.exists():
             prof_data = json.loads(prof_path.read_text(encoding="utf-8"))

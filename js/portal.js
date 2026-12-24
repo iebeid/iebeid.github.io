@@ -15339,7 +15339,7 @@ ${JSON.stringify(payload)}`;
     }
 
     // ---- Consolidated Backend-Driven Morning News Renderer -----------------------
-    let _consolidatedScienceTab = 'latest';
+    const EVENTS_TOPIC_LABEL = 'Conferences, Events & Publishers News';
 
     function getConsolidatedMorningNews() {
         return (window.__PORTAL_DATABASE && window.__PORTAL_DATABASE.morning_news)
@@ -15347,17 +15347,28 @@ ${JSON.stringify(payload)}`;
             || null;
     }
 
-    function mnCardHtml(it, isRtl = false) {
+    function mnCardHtml(it, isRtl = false, opts = {}) {
         const rel = Number(it.relevance_score || 0);
+        const cites = Number(it.cited_by_count || 0);
+        const showSota = Boolean(opts.showSotaBadge && (it.is_sota || it.category === 'science_sota' || cites >= 25));
         const metaBits = [
             it.source_name ? escapeHtml(it.source_name) : '',
             it.published_at ? escapeHtml(String(it.published_at).slice(0, 16)) : '',
-            it.cited_by_count > 0 ? `${Number(it.cited_by_count).toLocaleString()} citations` : '',
+            cites > 0 ? `${cites.toLocaleString()} citations` : '',
             rel > 0 ? `${rel}% match` : '',
         ].filter(Boolean).join(' &middot; ');
-        const topicHtml = it.topic_tag
-            ? `<div class="np-topic">${escapeHtml(it.topic_tag)}${it.backfill ? '<span class="np-backfill-tag">Recent</span>' : ''}</div>`
-            : (it.backfill ? '<div class="np-topic"><span class="np-backfill-tag" style="margin-left:0">Recent</span></div>' : '');
+        const sotaHtml = showSota ? '<span class="np-sota-tag">State of the Art</span>' : '';
+        const backfillHtml = it.backfill ? `<span class="np-backfill-tag"${opts.hideTopic && !showSota ? ' style="margin-left:0"' : ''}>Recent</span>` : '';
+        let topicHtml = '';
+        if (opts.hideTopic) {
+            if (sotaHtml || backfillHtml) {
+                topicHtml = `<div class="np-topic">${sotaHtml}${backfillHtml}</div>`;
+            }
+        } else if (it.topic_tag) {
+            topicHtml = `<div class="np-topic">${sotaHtml}${escapeHtml(it.topic_tag)}${backfillHtml}</div>`;
+        } else if (sotaHtml || backfillHtml) {
+            topicHtml = `<div class="np-topic">${sotaHtml}${backfillHtml}</div>`;
+        }
         const authors = it.authors ? `<div class="np-by">${escapeHtml(it.authors)}</div>` : '';
         const href = it.url ? escapeHtml(it.url) : '#';
         const dirAttr = isRtl ? ' dir="rtl" lang="ar"' : '';
@@ -15369,6 +15380,11 @@ ${JSON.stringify(payload)}`;
                 ${metaBits ? `<div class="np-meta">${metaBits}</div>` : ''}
                 ${it.brief_summary ? `<p>${escapeHtml(it.brief_summary)}</p>` : ''}
             </article>`;
+    }
+
+    function slugifyTopicId(prefix, topic) {
+        const clean = String(topic || 'topic').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+        return `${prefix}${clean || 'general'}`;
     }
 
     function renderConsolidatedMorningNews() {
@@ -15408,14 +15424,63 @@ ${JSON.stringify(payload)}`;
             return (Number(b.relevance_score || 0) - Number(a.relevance_score || 0)) || (Number(b.cited_by_count || 0) - Number(a.cited_by_count || 0));
         }) : []);
 
-        const renderList = (el, list, emptyMsg, isRtl = false, colsCls = 'np-research-cols') => {
+        const renderGroupedByTopic = (el, list, emptyMsg, opts = {}) => {
             if (!el) return;
             const sorted = byDiverseRank(list);
             if (!sorted.length) {
-                el.innerHTML = `<div class="np-empty">${emptyMsg}</div>`;
+                el.innerHTML = emptyMsg ? `<div class="np-empty">${emptyMsg}</div>` : '';
                 return;
             }
-            el.innerHTML = `<div class="${colsCls}">${sorted.map(x => mnCardHtml(x, isRtl)).join('')}</div>`;
+            const isRtl = Boolean(opts.isRtl);
+            const maxCols = Number(opts.maxCols || 3);
+            const fallbackTopic = opts.fallbackTopic || (isRtl ? 'أخبار عامة' : 'General');
+            const idPrefix = opts.idPrefix || '';
+            const showJumpBar = Boolean(opts.showJumpBar);
+            const showSotaBadge = Boolean(opts.showSotaBadge);
+
+            const groupMap = new Map();
+            const groups = [];
+            sorted.forEach((it) => {
+                const topic = String(it.topic_tag || fallbackTopic).trim() || fallbackTopic;
+                if (!groupMap.has(topic)) {
+                    const grp = { topic, items: [] };
+                    groupMap.set(topic, grp);
+                    groups.push(grp);
+                }
+                groupMap.get(topic).items.push(it);
+            });
+
+            let jumpBarHtml = '';
+            if (showJumpBar && groups.length > 1) {
+                jumpBarHtml = `<div class="np-topic-jumpbar">${groups.map((grp) => {
+                    const gid = slugifyTopicId(idPrefix || 'np-topic-', grp.topic);
+                    const isEvents = grp.topic === EVENTS_TOPIC_LABEL;
+                    const cls = `np-topic-jump${isEvents ? ' is-events' : ''}`;
+                    return `<a class="${cls}" href="#${escapeHtml(gid)}" onclick="event.preventDefault(); scrollToNewsSection('${escapeHtml(gid)}')">${escapeHtml(grp.topic)} <span>(${grp.items.length})</span></a>`;
+                }).join('')}</div>`;
+            }
+
+            const groupsHtml = groups.map((grp) => {
+                const gidAttr = idPrefix ? ` id="${escapeHtml(slugifyTopicId(idPrefix, grp.topic))}"` : '';
+                const cols = Math.min(maxCols, Math.max(1, grp.items.length));
+                const iconHtml = grp.topic === EVENTS_TOPIC_LABEL
+                    ? '<i class="fas fa-calendar-alt" style="opacity:.85"></i>'
+                    : '';
+                const dirAttr = isRtl ? ' dir="rtl" lang="ar"' : '';
+                const cardsHtml = grp.items
+                    .map(x => mnCardHtml(x, isRtl, { hideTopic: true, showSotaBadge }))
+                    .join('');
+                return `
+                    <div class="np-topic-group"${gidAttr}${dirAttr}>
+                        <div class="np-topic-group-head">
+                            <span class="np-topic-group-title">${iconHtml}${escapeHtml(grp.topic)}</span>
+                            <span class="np-topic-group-count">${grp.items.length}</span>
+                        </div>
+                        <div class="np-topic-grid cols-${cols}">${cardsHtml}</div>
+                    </div>`;
+            }).join('');
+
+            el.innerHTML = jumpBarHtml + groupsHtml;
         };
 
         if (globalEl) {
@@ -15425,48 +15490,58 @@ ${JSON.stringify(payload)}`;
                 if (globalMoreEl) globalMoreEl.innerHTML = '';
             } else {
                 const lead = gl[0];
-                const topSide = gl.slice(1, 5);
-                const overflow = gl.slice(5, 22);
+                const leadTopic = String(lead.topic_tag || '').trim();
+                const restPool = gl.slice(1, 22);
+                const sameTopic = leadTopic ? restPool.filter(x => String(x.topic_tag || '').trim() === leadTopic) : [];
+                const otherTopics = leadTopic ? restPool.filter(x => String(x.topic_tag || '').trim() !== leadTopic) : restPool;
+                const orderedPool = sameTopic.concat(otherTopics);
+                const topSide = orderedPool.slice(0, 4);
+                const overflow = orderedPool.slice(4);
                 globalEl.innerHTML = `<div class="np-research-top"><div class="np-lead">${mnCardHtml(lead)}</div><div class="np-side">${topSide.map(x => mnCardHtml(x)).join('')}</div></div>`;
                 if (globalMoreEl) {
-                    globalMoreEl.innerHTML = overflow.length
-                        ? `<div class="np-research-cols">${overflow.map(x => mnCardHtml(x)).join('')}</div>`
-                        : '';
+                    renderGroupedByTopic(globalMoreEl, overflow, '', { maxCols: 3, fallbackTopic: 'Geopolitics & Diplomacy' });
                 }
             }
         }
 
-        renderList(usEl, (cats.local_us || []).slice(0, 18), 'No US local items in this edition yet.', false, 'np-local-cols');
-        renderList(egEl, (cats.local_eg || []).slice(0, 18), 'لا توجد أخبار مصرية في هذه النسخة بعد.', true, 'np-local-cols');
-        const persList = (cats.personal_admin || []).slice(0, 18);
-        renderList(
+        renderGroupedByTopic(usEl, (cats.local_us || []).slice(0, 18), 'No US local items in this edition yet.', { maxCols: 2, fallbackTopic: 'US Politics & Policy' });
+        renderGroupedByTopic(egEl, (cats.local_eg || []).slice(0, 18), 'لا توجد أخبار مصرية في هذه النسخة بعد.', { isRtl: true, maxCols: 2, fallbackTopic: 'السياسة والحكومة' });
+        renderGroupedByTopic(
             personalEl,
-            persList,
+            (cats.personal_admin || []).slice(0, 18),
             'No personal or administrative email briefs yet. Configure <code>GMAIL_BRIDGE_URL</code> and <code>GMAIL_BRIDGE_TOKEN</code> in <code>data/.env</code>.',
-            false,
-            persList.length <= 6 ? 'np-local-cols' : 'np-research-cols'
+            { maxCols: 3, fallbackTopic: 'Personal & Logistics' }
         );
 
         if (sciEl) {
-            const latBtn = document.getElementById('science-tab-latest');
-            const sotaBtn = document.getElementById('science-tab-sota');
-            if (latBtn) latBtn.classList.toggle('is-on', _consolidatedScienceTab === 'latest');
-            if (sotaBtn) sotaBtn.classList.toggle('is-on', _consolidatedScienceTab === 'sota');
-            const sciList = _consolidatedScienceTab === 'sota' ? (cats.science_sota || []) : (cats.science_latest || []);
-            renderList(
+            let unifiedSci = [];
+            if (Array.isArray(cats.science) && cats.science.length) {
+                unifiedSci = cats.science;
+            } else {
+                const seen = new Set();
+                (cats.science_latest || []).concat(cats.science_sota || []).forEach((it) => {
+                    const key = String(it.title || '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 70);
+                    if (key && seen.has(key)) return;
+                    if (key) seen.add(key);
+                    unifiedSci.push(it);
+                });
+            }
+            renderGroupedByTopic(
                 sciEl,
-                sciList.slice(0, 24),
-                _consolidatedScienceTab === 'sota'
-                    ? 'No state-of-the-art papers cached in this edition yet.'
-                    : 'No latest research papers cached in this edition yet.',
-                false,
-                'np-research-cols'
+                unifiedSci.slice(0, 36),
+                'No research papers or scholarly news cached in this edition yet.',
+                {
+                    maxCols: 3,
+                    showJumpBar: true,
+                    showSotaBadge: true,
+                    idPrefix: 'sci-topic-',
+                    fallbackTopic: 'Natural & Behavioral Sciences',
+                }
             );
         }
     }
 
-    window.setConsolidatedScienceTab = function (tab) {
-        _consolidatedScienceTab = tab === 'sota' ? 'sota' : 'latest';
+    window.setConsolidatedScienceTab = function () {
         renderConsolidatedMorningNews();
     };
 
