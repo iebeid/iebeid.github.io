@@ -26,7 +26,7 @@
  *   5. Copy the Web App URL (ends in /exec) into the Portal Login / Settings UI.
  */
 
-var GATEWAY_VERSION = 1;
+var GATEWAY_VERSION = 2;
 var BUNDLE_FILENAME = 'portal_private_bundle.json';
 var DROP_MESSAGES_FILENAME = 'portal_drop_messages.json';
 var DROP_MAX_FAILS_WINDOW = 8;
@@ -77,6 +77,14 @@ function configurePortalGateway() {
   props.setProperties(payload, false);
 
   Logger.log('Portal 2FA Gateway configured successfully. NOW erase PASTE_CONFIG_FROM_SETUP_SCRIPT back to null and deploy as Web App.');
+}
+
+function authorizeMailPermissions() {
+  // Safe, read-only helper: run this ONCE in the Apps Script editor
+  // to authorize MailApp (script.send_mail) without touching 2FA keys.
+  var quota = MailApp.getRemainingDailyQuota();
+  Logger.log('MailApp is authorized. Remaining daily email quota: ' + quota);
+  return { ok: true, mailQuotaRemaining: quota };
 }
 
 // ---------------------------------------------------------------------------
@@ -943,14 +951,36 @@ function doPost(e) {
       } catch (driveErr) {
         hasBundleFile = false;
       }
-      return jsonResponse_({
+      var mailAuthorized = false;
+      var mailQuotaRemaining = 0;
+      var mailError = '';
+      if (typeof MailApp !== 'undefined' && MailApp.getRemainingDailyQuota) {
+        try {
+          mailQuotaRemaining = MailApp.getRemainingDailyQuota();
+          mailAuthorized = true;
+        } catch (err) {
+          mailAuthorized = false;
+          mailQuotaRemaining = 0;
+          mailError = String(err && err.message ? err.message : err);
+        }
+      } else {
+        mailError = 'MailApp is not available in this environment.';
+      }
+      var pingRes = {
         ok: true,
         version: GATEWAY_VERSION,
         configured: configured,
         hasBundleFile: hasBundleFile,
         locked: locked,
-        retryAfterSec: retryAfterSec
-      });
+        retryAfterSec: retryAfterSec,
+        supportsSendReply: true,
+        mailAuthorized: mailAuthorized,
+        mailQuotaRemaining: mailQuotaRemaining
+      };
+      if (mailError) {
+        pingRes.mailError = mailError;
+      }
+      return jsonResponse_(pingRes);
     }
 
     if (action === 'login') {
@@ -1161,6 +1191,7 @@ if (typeof module !== 'undefined' && module.exports) {
     handleDropConfigAction_: handleDropConfigAction_,
     handleConfigureDropAction_: handleConfigureDropAction_,
     handleSubmitDropAction_: handleSubmitDropAction_,
-    handleSendReplyAction_: handleSendReplyAction_
+    handleSendReplyAction_: handleSendReplyAction_,
+    authorizeMailPermissions: authorizeMailPermissions
   };
 }
