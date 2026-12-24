@@ -107,6 +107,11 @@ CORE_SEED_FEEDS = [
     ("Retraction Watch (Publishing & Integrity)", "https://retractionwatch.com/feed/", "rss", "science_events", "en", "seed"),
     # UTF-8 replacement for legacy windows-1256 IslamWeb RSS stub
     ("إسلام ويب (IslamWeb)", "https://news.google.com/rss/search?q=site:islamweb.net/ar+when:7d&hl=ar&gl=EG&ceid=EG:ar", "rss", "local_eg", "ar", "seed"),
+    # Sports Desk RSS Feeds (Soccer, Basketball, Ping Pong, Karate)
+    ("Soccer News & Match Results", "https://news.google.com/rss/search?q=(%22Premier+League%22+OR+%22Champions+League%22+OR+%22Egyptian+Premier+League%22+OR+Al+Ahly+OR+Liverpool+OR+Real+Madrid)+(match+OR+score+OR+wins+OR+beats+OR+result)+when:3d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
+    ("Basketball News & NBA Results", "https://news.google.com/rss/search?q=(NBA+OR+EuroLeague+OR+FIBA)+(game+OR+score+OR+wins+OR+beats+OR+result)+when:3d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
+    ("Ping Pong & Table Tennis (WTT/ITTF)", "https://news.google.com/rss/search?q=(%22World+Table+Tennis%22+OR+WTT+OR+ITTF+OR+%22table+tennis%22)+(final+OR+match+OR+result+OR+title+OR+champion+OR+tournament)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
+    ("Karate News & Tournament Results (WKF)", "https://news.google.com/rss/search?q=(%22World+Karate+Federation%22+OR+WKF+OR+%22Karate+1%22+OR+%22Karate+Combat%22+OR+karate)+(championship+OR+medal+OR+result+OR+final+OR+tournament)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
 ]
 
 DEAD_FEED_URLS = {

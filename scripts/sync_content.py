@@ -756,6 +756,7 @@ def export_public_content(conn: sqlite3.Connection):
             "science": [],
             "science_latest": [],
             "science_sota": [],
+            "sports": [],
         },
         "profile_summary": "",
     }
@@ -793,13 +794,14 @@ def export_public_content(conn: sqlite3.Connection):
                     (latest_ed,),
                 ).fetchall()
                 cat_caps = {
-                    "global": 48,
-                    "local_us": 40,
-                    "local_eg": 40,
-                    "personal_admin": 24,
-                    "science": 64,
-                    "science_latest": 40,
-                    "science_sota": 24,
+                    "global": 72,
+                    "local_us": 72,
+                    "local_eg": 72,
+                    "personal_admin": 28,
+                    "science": 96,
+                    "science_latest": 60,
+                    "science_sota": 36,
+                    "sports": 28,
                 }
                 seen_norm_titles = set()
                 seen_sci_norm_titles = set()
@@ -890,10 +892,13 @@ def export_public_content(conn: sqlite3.Connection):
                         if ev_in_sci >= 14:
                             break
 
-                # Rolling 3-day backfill for sparse desks (fills out columns cleanly)
+                # Rolling 3-day backfill so reserve pools always stay stocked for gap-filling
                 sparse_cats = [
                     c for c, lst in morning_news_bundle["categories"].items()
-                    if len(lst) < 12 or (c == "personal_admin" and len(lst) < 16) or (c == "science" and len(lst) < 24)
+                    if (c == "science" and len(lst) < 72)
+                    or (c == "personal_admin" and len(lst) < 24)
+                    or (c == "sports" and len(lst) < 28)
+                    or (c in ("global", "local_us", "local_eg") and len(lst) < 60)
                 ]
                 if sparse_cats:
                     bf_order = (
@@ -916,11 +921,14 @@ def export_public_content(conn: sqlite3.Connection):
                         is_sci_bf = cat in ("science", "science_latest", "science_sota") and "science" in sparse_cats
                         if cat not in sparse_cats and not is_sci_bf:
                             continue
-                        if is_sci_bf and len(morning_news_bundle["categories"]["science"]) < 24:
+                        if is_sci_bf and len(morning_news_bundle["categories"]["science"]) < 72:
                             _push_news_row(nr, is_backfill=True)
                             continue
                         if cat in sparse_cats:
-                            target_bf = min(cat_caps.get(cat, 24), 18)
+                            target_bf = (
+                                28 if cat == "sports"
+                                else (24 if cat == "personal_admin" else min(cat_caps.get(cat, 60), 60))
+                            )
                             if len(morning_news_bundle["categories"][cat]) < target_bf:
                                 _push_news_row(nr, is_backfill=True)
         prof_path = DATA_DIR / "interest_profile.json"

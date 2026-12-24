@@ -45,7 +45,7 @@ from build_interest_profile import (
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 ACAD_USER_AGENT = "MorningNewsPipeline/1.0 (https://iebeid.github.io; mailto:islam.akef@gmail.com)"
-VALID_CATEGORIES = {"global", "local_us", "local_eg", "personal_admin", "science_latest", "science_sota"}
+VALID_CATEGORIES = {"global", "local_us", "local_eg", "personal_admin", "science_latest", "science_sota", "sports"}
 
 EVENTS_TOPIC = "Conferences, Events & Publishers News"
 
@@ -91,6 +91,12 @@ SECTION_TOPICS = {
         "Natural & Behavioral Sciences",
         "Higher Ed & Research Policy",
         EVENTS_TOPIC,
+    ],
+    "sports": [
+        "Soccer",
+        "Basketball",
+        "Ping Pong",
+        "Karate",
     ],
 }
 
@@ -809,6 +815,15 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
     # Step A — Section guardrails
     if cat == "personal_admin" or scope_hint == "personal_admin":
         cat = "personal_admin"
+    elif cat == "sports" or scope_hint == "sports":
+        cat = "sports"
+        if re.search(r"\b(table tennis|ping pong|wtt|ittf)\b", hay):
+            return "sports", "Ping Pong"
+        if re.search(r"\b(karate|wkf|kata|kumite)\b", hay):
+            return "sports", "Karate"
+        if re.search(r"\b(nba|basketball|euroleague|fiba|dunk|lakers|celtics|warriors|mavericks|nuggets|bucks|knicks)\b", hay):
+            return "sports", "Basketball"
+        return "sports", "Soccer"
     elif lang == "ar" or ar_chars >= 4:
         cat = "local_eg"
     elif scope_hint == "science_events":
@@ -971,6 +986,7 @@ PRESELECT_CAPS = {
     "local_eg": 35,
     "personal_admin": 25,
     "science": 60,
+    "sports": 28,
 }
 
 
@@ -1137,11 +1153,12 @@ ITEMS:
 
 
 CATEGORY_TARGETS = {
-    "global": 48,
-    "local_us": 40,
-    "local_eg": 40,
-    "personal_admin": 24,
-    "science": 64,
+    "global": 72,
+    "local_us": 72,
+    "local_eg": 72,
+    "personal_admin": 28,
+    "science": 96,
+    "sports": 28,
 }
 
 
@@ -1195,8 +1212,8 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
     updates = []
     for cat, items in by_cat.items():
         is_acad = cat == "science"
-        per_src_cap = 6 if is_acad else 5
-        target = CATEGORY_TARGETS.get(cat, 24)
+        per_src_cap = 8 if is_acad else 7
+        target = CATEGORY_TARGETS.get(cat, 28)
 
         scored = []
         for r in items:
@@ -1254,7 +1271,7 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
 
         # Pass 1: respect soft per-source cap with MMR diversity penalty
         # Softly cap Conferences, Events & Publishers News in Science Desk so research papers stay rich
-        ev_max_total = 16
+        ev_max_total = 18
         while remaining and len(selected) < target:
             ev_selected = sum(1 for s in selected if s["is_event"])
             eligible = [
@@ -1392,7 +1409,7 @@ def run_pipeline(args):
             print("[OK] Seed-only mode complete.")
             return
 
-        if args.reclassify_existing and not args.fetch_events_only:
+        if args.reclassify_existing and not args.fetch_events_only and not args.fetch_sports_only:
             deleted, changed = reclassify_and_clean_existing(conn)
             print(f"[OK] Cleaned {deleted} garbled/junk row(s) and reclassified {changed} recent row(s) into canonical topics.")
             # Skip full fetch when only reclassifying existing items
@@ -1418,7 +1435,15 @@ def run_pipeline(args):
                     prior_norm_titles.add(nt)
         all_known_hashes = prior_hashes | today_hashes
 
-        if args.fetch_events_only:
+        if args.fetch_sports_only:
+            sources = conn.execute(
+                """
+                SELECT * FROM newssources
+                WHERE enabled = 1 AND scope_hint = 'sports'
+                ORDER BY id
+                """
+            ).fetchall()
+        elif args.fetch_events_only:
             sources = conn.execute(
                 """
                 SELECT * FROM newssources
@@ -1559,7 +1584,7 @@ def run_pipeline(args):
             f"[INFO] Fetched {len(all_candidates)} raw items -> {len(deduped)} brand-new items "
             f"(skipped {skipped_prior} prior-edition repeats, {skipped_today} already saved today). Summarizing & categorizing..."
         )
-        if not args.fetch_events_only:
+        if not args.fetch_events_only and not args.fetch_sports_only:
             deduped = preselect_candidates_for_gemini(deduped, profile)
         t_gem = time.time()
         enriched = summarize_and_categorize_batch(deduped, profile, api_key)
@@ -1569,8 +1594,8 @@ def run_pipeline(args):
         filtered_out = 0
         min_rel = args.min_relevance
         for it, meta in zip(deduped, enriched):
-            # Interest profile acts as a personalization filter (always keep personal/admin emails)
-            if meta["category"] != "personal_admin" and int(meta["relevance_score"]) < min_rel:
+            # Interest profile acts as a personalization filter (always keep personal/admin & explicitly requested sports)
+            if meta["category"] not in ("personal_admin", "sports") and int(meta["relevance_score"]) < min_rel:
                 filtered_out += 1
                 continue
             cur = conn.execute(
@@ -1658,6 +1683,7 @@ def main():
     parser.add_argument("--rescan-bookmarks", action="store_true", help="Re-probe all bookmark domains for news/RSS feeds")
     parser.add_argument("--reclassify-existing", action="store_true", help="Clean garbled/junk items and reclassify recent editions into canonical topics")
     parser.add_argument("--fetch-events-only", action="store_true", help="Fetch only science_events and UTF-8 IslamWeb feeds")
+    parser.add_argument("--fetch-sports-only", action="store_true", help="Fetch only sports feeds (Soccer, Basketball, Ping Pong, Karate)")
     parser.add_argument("--force-fetch", action="store_true", help="Continue fetching even when --reclassify-existing is set")
     parser.add_argument("--skip-email", action="store_true", help="Skip Gmail inbox bridge ingestion")
     parser.add_argument("--skip-sync", action="store_true", help="Skip running sync_content.py after updating DB")
