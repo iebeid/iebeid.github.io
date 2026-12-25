@@ -45,7 +45,7 @@ from build_interest_profile import (
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 ACAD_USER_AGENT = "MorningNewsPipeline/1.0 (https://iebeid.github.io; mailto:islam.akef@gmail.com)"
-VALID_CATEGORIES = {"global", "local_us", "local_eg", "personal_admin", "science_latest", "science_sota", "sports"}
+VALID_CATEGORIES = {"global", "local_us", "local_eg", "personal_admin", "science_latest", "science_sota", "sports", "faith", "culture"}
 
 EVENTS_TOPIC = "Conferences, Events & Publishers News"
 
@@ -56,7 +56,18 @@ SECTION_TOPICS = {
         "Global Economy & Markets",
         "Tech & AI",
         "Science, Climate & Health",
-        "Culture, Faith & Society",
+    ],
+    "faith": [
+        "Quran, Hadith & Spirituality",
+        "Islamic Scholarship & Ethics",
+        "Muslim Community & Institutions",
+        "Interfaith, Theology & World Religions",
+    ],
+    "culture": [
+        "Poetry & Verse",
+        "Literature, Books & Essays",
+        "Visual Arts, Museums & Heritage",
+        "Music, Film & Cultural Criticism",
     ],
     "local_us": [
         "US Politics & Policy",
@@ -874,31 +885,57 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
         cat = "local_eg"
     elif scope_hint == "science_events":
         cat = "science_latest"
-    elif cat.startswith("science") and re.search(
-        r"\b(coinbase|bitcoin|crypto|ethereum|roth ira|401\(k\)|fsa funds|tax refund|coupon|mortgage|stock market)\b",
-        hay,
-    ) and not re.search(r"\b(arxiv|doi\.org|journal|theorem|benchmark|neural|algorithm|clinical)\b", hay):
-        cat = "local_us"
-    elif cat == "global":
+    else:
         src_l = src.lower()
-        if (
-            re.search(r"\b(fbi|homeland security|dhs)\b", src_l)
-            or (scope_hint == "local_us" and re.search(r"\b(fbi|homeland security|dhs|counterterrorism|trafficking)\b", hay))
-            or re.search(
-                r"\b(roth ira|401\(k\)|fsa funds|texa\$aver|empower-retirement|u\.s\. core|us core|"
-                r"u\.s\. economy|federal reserve|congress|senate|white house|medicare|medicaid|irs|"
-                r"texas|dallas|denton|plano|austin|houston|american muslims|icna|usaf aikido)\b",
-                hay,
-            )
-        ):
-            cat = "local_us"
-        elif re.search(
-            r"\b(ieee |acm |abet |neurips|icml|iclr|ijcai|aaai|sigchi|kdd|vldb|mcbios|iscb|ismb|"
-            r"springer nature|taylor & francis|scholarone|retraction watch|scholarly kitchen|"
-            r"common crawl|web graphs|annual conference|call for papers|peer review|communications magazine)\b",
+        security_crime = bool(re.search(
+            r"\b(counterterrorism|counter-terrorism|police|crown court|plead guilty|arson|terrorist|attack|arrest|charged|sentenced|unoct|fbi|homeland security|dhs)\b",
             hay,
-        ):
-            cat = "science_latest"
+        ))
+        faith_source = bool(re.search(
+            r"(muslim central|yaqeen|seekersguidance|aboutislam|religion news|islam21c|\bisna\b|\bicna\b|unity muslims|mansfield islamic|muslim space|austin muslim|al-azhar & dar al-ifta|pew research — religion|mcssaustin)",
+            src_l,
+        ))
+        culture_source = bool(re.search(
+            r"(poetry foundation|poets\.org|thrush poetry|literary hub|lithub|\baeon\b|marginalian|arablit|paris review|bbc culture|smithsonian|pushkin|art house dallas|dallas museum of art)",
+            src_l,
+        ))
+        faith_text = bool(re.search(
+            r"\b(quran|hadith|bukhari|fiqh|sunnah|ramadan|rajab|shaykh|nouman ali khan|fatwa|islamic ethics|theology|interfaith|sermon|worship|al-adab al-mufrad|prophet muhammad|dua|tafsir|christian folk|world religions?)\b",
+            hay,
+        ))
+        culture_text = bool(re.search(
+            r"\b(poetry|poem|poet|literary|novel|book review|museum|exhibition|cinema|film review|music review|eulogy|verse|essays?|heated rivalry|memoir|playwright|novelist)\b",
+            hay,
+        ))
+
+        if cat.startswith("science") and re.search(
+            r"\b(coinbase|bitcoin|crypto|ethereum|roth ira|401\(k\)|fsa funds|tax refund|coupon|mortgage|stock market)\b",
+            hay,
+        ) and not re.search(r"\b(arxiv|doi\.org|journal|theorem|benchmark|neural|algorithm|clinical)\b", hay):
+            cat = "local_us"
+        elif not security_crime and (scope_hint == "faith" or faith_source or cat == "faith" or (faith_text and not cat.startswith("science"))):
+            cat = "faith"
+        elif not security_crime and (scope_hint == "culture" or culture_source or cat == "culture" or (culture_text and not cat.startswith("science"))):
+            cat = "culture"
+        elif cat == "global":
+            if (
+                re.search(r"\b(fbi|homeland security|dhs)\b", src_l)
+                or (scope_hint == "local_us" and re.search(r"\b(fbi|homeland security|dhs|counterterrorism|trafficking)\b", hay))
+                or re.search(
+                    r"\b(roth ira|401\(k\)|fsa funds|texa\$aver|empower-retirement|u\.s\. core|us core|"
+                    r"u\.s\. economy|federal reserve|congress|senate|white house|medicare|medicaid|irs|"
+                    r"texas|dallas|denton|plano|austin|houston|american muslims|usaf aikido)\b",
+                    hay,
+                )
+            ):
+                cat = "local_us"
+            elif re.search(
+                r"\b(ieee |acm |abet |neurips|icml|iclr|ijcai|aaai|sigchi|kdd|vldb|mcbios|iscb|ismb|"
+                r"springer nature|taylor & francis|scholarone|retraction watch|scholarly kitchen|"
+                r"common crawl|web graphs|annual conference|call for papers|peer review|communications magazine)\b",
+                hay,
+            ):
+                cat = "science_latest"
 
     # Step B — Canonical topic_tag per section group
     if cat.startswith("science"):
@@ -982,6 +1019,28 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             return cat, "Newsletters & Digests"
         return cat, "Personal & Logistics"
 
+    if cat == "faith":
+        if tag in SECTION_TOPICS["faith"]:
+            return cat, tag
+        if re.search(r"\b(quran|hadith|bukhari|tafsir|dua|prayer|rajab|ramadan|prophet|seerah|sunnah|heart|soul|spirit|emotionally|healing|reflection)\b", hay):
+            return cat, "Quran, Hadith & Spirituality"
+        if re.search(r"\b(interfaith|christian|jewish|hindu|buddhist|catholic|church|pope|pew|world religion|religion news|theology|secular|worship music)\b", hay):
+            return cat, "Interfaith, Theology & World Religions"
+        if re.search(r"\b(mosque|masjid|community|isna|icna|charity|relief|youth|council|center|austin|dallas|volunteer|family|event|summit|conference)\b", hay):
+            return cat, "Muslim Community & Institutions"
+        return cat, "Islamic Scholarship & Ethics"
+
+    if cat == "culture":
+        if tag in SECTION_TOPICS["culture"]:
+            return cat, tag
+        if re.search(r"\b(poetry|poem|poet|verse|stanza|sonnet|eulogy|thrush|poets\.org|lyric)\b", hay):
+            return cat, "Poetry & Verse"
+        if re.search(r"\b(museum|gallery|exhibition|sculpture|painting|architect|heritage|archaeolog|artifact|visual art|smithsonian|dma)\b", hay):
+            return cat, "Visual Arts, Museums & Heritage"
+        if re.search(r"\b(music|song|album|film|movie|cinema|streamer|theater|theatre|podcast|tv|television|show|critic|comedy)\b", hay):
+            return cat, "Music, Film & Cultural Criticism"
+        return cat, "Literature, Books & Essays"
+
     # global
     if tag in SECTION_TOPICS["global"]:
         return cat, tag
@@ -993,8 +1052,6 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
         return cat, "Tech & AI"
     if re.search(r"\b(climate|science|health|who\b|medical|vaccine|environment|genetic|23andme|space|dna|disease|cancer)\b", hay):
         return cat, "Science, Climate & Health"
-    if re.search(r"\b(islam|muslim|quran|allah|rajab|worship|culture|art|heritage|community|volunteer|muhsen|charity|faith|basmah)\b", hay):
-        return cat, "Culture, Faith & Society"
     return cat, "Geopolitics & Diplomacy"
 
 
@@ -1035,6 +1092,8 @@ PRESELECT_CAPS = {
     "global": 45,
     "local_us": 35,
     "local_eg": 35,
+    "faith": 30,
+    "culture": 30,
     "personal_admin": 25,
     "science": 60,
     "sports": 28,
@@ -1126,7 +1185,9 @@ Priority keywords: {priority_kws}
 
 Rules:
 - "category" MUST be one of:
-  - "global": world news outside the United States and Egypt
+  - "global": world news outside the United States and Egypt (geopolitics, humanitarian, economy, tech/AI, science/climate/health — NO faith sermons or poetry)
+  - "faith": Islamic scholarship, Quran/Hadith reflections, ethics, Muslim community life, interfaith & world religion news
+  - "culture": poetry, verse, literature, book reviews, essays, museums, visual arts, music, film & cultural criticism
   - "local_us": United States news (including Texas, US tech/business/finance/crypto, US universities/agencies)
   - "local_eg": Egypt news & Arabic-language items (KEEP brief_summary in ORIGINAL ARABIC for Arabic items)
   - "personal_admin": personal/administrative email items
@@ -1134,6 +1195,8 @@ Rules:
   - "science_sota": highly-cited / state-of-the-art research papers
 - "topic_tag": MUST be chosen verbatim from the exact allowlist for the chosen category:
   - global: {", ".join(SECTION_TOPICS["global"])}
+  - faith: {", ".join(SECTION_TOPICS["faith"])}
+  - culture: {", ".join(SECTION_TOPICS["culture"])}
   - local_us: {", ".join(SECTION_TOPICS["local_us"])}
   - local_eg: {", ".join(SECTION_TOPICS["local_eg"])}
   - personal_admin: {", ".join(SECTION_TOPICS["personal_admin"])}
@@ -1211,6 +1274,8 @@ CATEGORY_TARGETS = {
     "global": 72,
     "local_us": 72,
     "local_eg": 72,
+    "faith": 40,
+    "culture": 40,
     "personal_admin": 28,
     "science": 96,
     "sports": 28,
@@ -1267,7 +1332,8 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
     updates = []
     for cat, items in by_cat.items():
         is_acad = cat == "science"
-        per_src_cap = 8 if is_acad else 7
+        per_src_cap = 6 if is_acad else (4 if cat == "sports" else 3)
+        max_src_hard = 8 if is_acad else (5 if cat in ("personal_admin", "sports") else 4)
         target = CATEGORY_TARGETS.get(cat, 28)
 
         scored = []
@@ -1354,11 +1420,14 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
             topic_counts[best["topic"]] = topic_counts.get(best["topic"], 0) + 1
             source_counts[best["source"]] = source_counts.get(best["source"], 0) + 1
 
-        # Pass 2: relax per-source cap if we still have room and remaining unique items
+        # Pass 2: relax soft per-source cap up to hard ceiling so no single outlet floods a section
         while remaining and len(selected) < target:
+            eligible2 = [x for x in remaining if source_counts.get(x["source"], 0) < max_src_hard]
+            if not eligible2:
+                break
             best = None
             best_mmr = -1e9
-            for x in remaining:
+            for x in eligible2:
                 max_ov = max((jaccard_sim(x["tokens"], s["tokens"]) for s in selected), default=0.0)
                 mmr = (
                     x["composite"]
@@ -1495,6 +1564,14 @@ def run_pipeline(args):
                 """
                 SELECT * FROM newssources
                 WHERE enabled = 1 AND scope_hint = 'sports'
+                ORDER BY id
+                """
+            ).fetchall()
+        elif args.fetch_faith_culture_only:
+            sources = conn.execute(
+                """
+                SELECT * FROM newssources
+                WHERE enabled = 1 AND scope_hint IN ('faith', 'culture')
                 ORDER BY id
                 """
             ).fetchall()
@@ -1660,7 +1737,7 @@ def run_pipeline(args):
             f"[INFO] Fetched {len(all_candidates)} raw items -> {len(deduped)} brand-new items "
             f"(skipped {skipped_prior} prior-edition repeats, {skipped_today} already saved today). Summarizing & categorizing..."
         )
-        if not args.fetch_events_only and not args.fetch_sports_only:
+        if not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_faith_culture_only:
             deduped = preselect_candidates_for_gemini(deduped, profile)
         t_gem = time.time()
         enriched = summarize_and_categorize_batch(deduped, profile, api_key)
@@ -1760,6 +1837,7 @@ def main():
     parser.add_argument("--reclassify-existing", action="store_true", help="Clean garbled/junk items and reclassify recent editions into canonical topics")
     parser.add_argument("--fetch-events-only", action="store_true", help="Fetch only science_events and UTF-8 IslamWeb feeds")
     parser.add_argument("--fetch-sports-only", action="store_true", help="Fetch only sports feeds (Soccer, Basketball, Ping Pong, Karate)")
+    parser.add_argument("--fetch-faith-culture-only", action="store_true", help="Fetch only Faith & Religion and Culture & Poetry feeds")
     parser.add_argument("--force-fetch", action="store_true", help="Continue fetching even when --reclassify-existing is set")
     parser.add_argument("--skip-email", action="store_true", help="Skip Gmail inbox bridge ingestion")
     parser.add_argument("--skip-sync", action="store_true", help="Skip running sync_content.py after updating DB")

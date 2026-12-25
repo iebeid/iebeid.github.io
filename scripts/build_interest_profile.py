@@ -120,6 +120,23 @@ CORE_SEED_FEEDS = [
     ("FBI Counterterrorism & Trafficking News", "https://news.google.com/rss/search?q=site:fbi.gov+(terrorism+OR+counterterrorism+OR+%22human+trafficking%22)+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "local_us", "en", "seed"),
     ("Counter Terrorism Policing UK", "https://www.counterterrorism.police.uk/feed/", "rss", "global", "en", "seed"),
     ("US Dept. of Homeland Security (DHS News)", "https://news.google.com/rss/search?q=site:dhs.gov/news+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "local_us", "en", "seed"),
+    # Faith & Religion Desk (standalone section outside Global News)
+    ("Yaqeen Institute", "https://news.google.com/rss/search?q=site:yaqeeninstitute.org+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "faith", "en", "seed"),
+    ("SeekersGuidance", "https://news.google.com/rss/search?q=site:seekersguidance.org+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "faith", "en", "seed"),
+    ("AboutIslam", "https://aboutislam.net/feed/", "rss", "faith", "en", "seed"),
+    ("Religion News Service (RNS)", "https://religionnews.com/feed/", "rss", "faith", "en", "seed"),
+    ("Islam21c", "https://www.islam21c.com/feed/", "rss", "faith", "en", "seed"),
+    ("Al-Azhar & Dar al-Ifta News", "https://news.google.com/rss/search?q=(%22Al-Azhar%22+OR+%22Dar+al-Ifta%22)+(Islamic+OR+scholar+OR+interfaith)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "faith", "en", "seed"),
+    ("Pew Research — Religion", "https://news.google.com/rss/search?q=site:pewresearch.org+(religion+OR+faith+OR+muslim)+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "faith", "en", "seed"),
+    # Culture & Poetry Desk (standalone section outside Global News)
+    ("Literary Hub (LitHub)", "https://lithub.com/feed/", "rss", "culture", "en", "seed"),
+    ("Aeon Essays", "https://aeon.co/feed.rss", "rss", "culture", "en", "seed"),
+    ("The Marginalian", "https://www.themarginalian.org/feed/", "rss", "culture", "en", "seed"),
+    ("ArabLit & Arabic Literature", "https://arablit.org/feed/", "rss", "culture", "en", "seed"),
+    ("Poets.org (Academy of American Poets)", "https://news.google.com/rss/search?q=site:poets.org+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "culture", "en", "seed"),
+    ("The Paris Review", "https://www.theparisreview.org/blog/feed/", "rss", "culture", "en", "seed"),
+    ("BBC Culture", "https://news.google.com/rss/search?q=site:bbc.com/culture+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "culture", "en", "seed"),
+    ("Smithsonian Magazine — Arts & Culture", "https://www.smithsonianmag.com/rss/arts-culture/", "rss", "culture", "en", "seed"),
 ]
 
 PINNED_RESEARCH_KEYWORDS = [
@@ -933,9 +950,23 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
         if cur.rowcount > 0:
             inserted += 1
 
-    # 1. Core world, US, Egypt Arabic, and science RSS feeds
+    # 1. Core world, US, Egypt Arabic, faith, culture, and science RSS feeds
     for name, url, stype, scope, lang, origin in CORE_SEED_FEEDS:
         add_source(name, url, stype, scope, "", lang, origin)
+
+    # Re-scope existing bookmark-discovered faith & culture sources out of global/local_us
+    faith_domains = (
+        "muslimcentral.com", "isna.net", "icna.org", "unitymuslims.net",
+        "mansfieldmasjid.org", "muslimspace.org", "atxmuslims.com", "mcssaustin.org",
+    )
+    for dom in faith_domains:
+        cur.execute("UPDATE newssources SET scope_hint = 'faith' WHERE url LIKE ? AND scope_hint != 'faith'", (f"%{dom}%",))
+    culture_domains = (
+        "poetryfoundation.org", "thrushpoetryjournal.com", "pushkin.fm",
+        "arthousedallas.com", "dma.org",
+    )
+    for dom in culture_domains:
+        cur.execute("UPDATE newssources SET scope_hint = 'culture' WHERE url LIKE ? AND scope_hint != 'culture'", (f"%{dom}%",))
 
     # Disable all known broken/duplicate feed URLs
     if DEAD_FEED_URLS:

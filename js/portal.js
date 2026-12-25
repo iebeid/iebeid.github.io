@@ -15608,9 +15608,11 @@ ${JSON.stringify(payload)}`;
         }
         const authors = it.authors ? `<div class="np-by">${escapeHtml(it.authors)}</div>` : '';
         const href = it.url ? escapeHtml(it.url) : '#';
-        const dirAttr = isRtl ? ' dir="rtl" lang="ar"' : '';
+        const itemRtl = Boolean(isRtl || it.language === 'ar' || /[\u0600-\u06FF]/.test(String(it.title || '')));
+        const dirAttr = itemRtl ? ' dir="rtl" lang="ar"' : '';
+        const arCls = itemRtl ? ' np-ar' : '';
         return `
-            <article class="np-item"${dirAttr}>
+            <article class="np-item${arCls}"${dirAttr}>
                 ${topicHtml}
                 <a class="np-hl" href="${href}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title || '')}</a>
                 ${authors}
@@ -15634,9 +15636,11 @@ ${JSON.stringify(payload)}`;
             cites > 0 ? `${cites.toLocaleString()} cites` : '',
         ].filter(Boolean).join(' &middot; ');
         const href = it.url ? escapeHtml(it.url) : '#';
-        const dirAttr = isRtl ? ' dir="rtl" lang="ar"' : '';
+        const itemRtl = Boolean(isRtl || it.language === 'ar' || /[\u0600-\u06FF]/.test(String(it.title || '')));
+        const dirAttr = itemRtl ? ' dir="rtl" lang="ar"' : '';
+        const arCls = itemRtl ? ' np-ar' : '';
         return `
-            <div class="np-brief-item"${dirAttr}>
+            <div class="np-brief-item${arCls}"${dirAttr}>
                 <a href="${href}" target="_blank" rel="noopener noreferrer">${sotaHtml}${escapeHtml(it.title || '')}</a>
                 ${metaBits ? `<div class="np-brief-meta">${metaBits}</div>` : ''}
             </div>`;
@@ -15779,9 +15783,11 @@ ${JSON.stringify(payload)}`;
         const globalMoreEl = document.getElementById('news-global-more');
         const usEl = document.getElementById('news-local-us-body');
         const egEl = document.getElementById('news-local-eg-body');
+        const faithEl = document.getElementById('news-faith-body');
+        const cultureEl = document.getElementById('news-culture-body');
         const personalEl = document.getElementById('news-personal-body');
         const sciEl = document.getElementById('news-science-body');
-        if (!globalEl && !usEl && !egEl && !personalEl && !sciEl) return;
+        if (!globalEl && !usEl && !egEl && !faithEl && !cultureEl && !personalEl && !sciEl) return;
 
         if (!mn) return;
         const cats = mn.categories || {};
@@ -15798,8 +15804,9 @@ ${JSON.stringify(payload)}`;
             srcMetaEl.textContent = `${mn.source_count || 0} sources · ${total} items`;
         }
 
-        // Always update Sports widget data; defer DOM pixel optimization until tab is actually visible
+        // Always update Sports & Trail widgets; defer DOM pixel optimization until tab is actually visible
         renderMorningSportsWidget();
+        renderDailyTrailWidget();
         if (!isMorningNewsVisible()) return;
 
         // Preserve backend diverse MMR ranking (rank_position ASC), backfill always after fresh items
@@ -16148,6 +16155,20 @@ ${JSON.stringify(payload)}`;
         equalizeLocalDeskColumns(usMeta, egMeta);
 
         renderContinuousBroadsheet(
+            faithEl,
+            (cats.faith || []).slice(0, 40),
+            'No faith &amp; religion items in this edition yet. Run <code>python scripts/build_morning_news.py --fetch-faith-culture-only</code>.',
+            { maxCols: 3, primaryPerTopic: 6, showJumpBar: true, idPrefix: 'faith-topic-', fallbackTopic: 'Islamic Scholarship & Ethics' }
+        );
+
+        renderContinuousBroadsheet(
+            cultureEl,
+            (cats.culture || []).slice(0, 40),
+            'No culture &amp; poetry items in this edition yet. Run <code>python scripts/build_morning_news.py --fetch-faith-culture-only</code>.',
+            { maxCols: 3, primaryPerTopic: 6, showJumpBar: true, idPrefix: 'culture-topic-', fallbackTopic: 'Literature, Books & Essays' }
+        );
+
+        renderContinuousBroadsheet(
             personalEl,
             (cats.personal_admin || []).slice(0, 28),
             'No personal or administrative email briefs yet. Configure <code>GMAIL_BRIDGE_URL</code> and <code>GMAIL_BRIDGE_TOKEN</code> in <code>data/.env</code>.',
@@ -16181,7 +16202,68 @@ ${JSON.stringify(payload)}`;
                 }
             );
         }
+
+        _renderInstitutionsFn = () => {
+            const pillsEl = document.getElementById('news-institutions-pills');
+            const instEl = document.getElementById('news-institutions-body');
+            if (!instEl) return;
+            const allInst = Array.isArray(cats.institutions) ? cats.institutions : [];
+            const instList = Array.isArray(mn.institutions_list) && mn.institutions_list.length
+                ? mn.institutions_list
+                : (() => {
+                    const m = new Map();
+                    allInst.forEach(it => {
+                        const nm = String(it.institution || it.topic_tag || '').trim();
+                        if (nm) m.set(nm, (m.get(nm) || 0) + 1);
+                    });
+                    return Array.from(m.entries())
+                        .map(([name, count]) => ({ name, count }))
+                        .sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name));
+                })();
+
+            if (_morningInstFilter !== 'all' && !instList.some(x => x.name === _morningInstFilter)) {
+                _morningInstFilter = 'all';
+            }
+            if (pillsEl) {
+                const pills = [{ name: 'all', label: 'All Institutions', count: allInst.length }].concat(
+                    instList.map(x => ({ name: x.name, label: x.name, count: x.count }))
+                );
+                pillsEl.innerHTML = pills.map(p => {
+                    const active = _morningInstFilter === p.name;
+                    const safeVal = escapeHtml(p.name).replace(/'/g, '&#39;');
+                    return `<button type="button" class="np-inst-pill${active ? ' is-on' : ''}" data-inst="${escapeHtml(p.name)}" onclick="setMorningInstFilter('${safeVal}')">${escapeHtml(p.label)} <span>(${p.count})</span></button>`;
+                }).join('');
+            }
+            const filtered = _morningInstFilter === 'all'
+                ? allInst
+                : allInst.filter(x => (x.institution || x.topic_tag) === _morningInstFilter);
+            const cols = _morningInstFilter === 'all' ? 4 : Math.min(3, Math.max(1, filtered.length));
+            renderContinuousBroadsheet(
+                instEl,
+                filtered,
+                'No institutional news matching this filter yet.',
+                {
+                    maxCols: cols,
+                    primaryPerTopic: _morningInstFilter === 'all' ? 4 : 6,
+                    fallbackTopic: 'Educational & Research Institutions',
+                }
+            );
+        };
+        _renderInstitutionsFn();
     }
+
+    // ---- Educational & Research Institutions Filter State ------------------------
+    let _morningInstFilter = 'all';
+    let _renderInstitutionsFn = null;
+
+    window.setMorningInstFilter = function (instName) {
+        _morningInstFilter = instName || 'all';
+        if (typeof _renderInstitutionsFn === 'function') {
+            _renderInstitutionsFn();
+        } else {
+            scheduleMorningNewsLayout();
+        }
+    };
 
     // ---- Right Sidebar Live Sports & Match Results Widget ------------------------
     let _morningSportsFilter = 'all';
@@ -16357,6 +16439,170 @@ ${JSON.stringify(payload)}`;
         window.refreshMorningSports(false);
     }
 
+    // ---- Daily Hiking & Photography Spot Widget (36 curated global spots) --------
+    const DAILY_TRAIL_SPOTS = [
+        { name: 'Reinebringen & Lofoten Ridge', location: 'Nordland', country: 'Norway', continent: 'Europe', wikiTitle: 'Lofoten', trail: 'Reinebringen Stone Steps', stats: '3.2 km RT · 450 m gain', difficulty: 'Moderate–Steep', bestSeason: 'Jun–Sep / Feb–Mar', summary: 'Sheer granite spires rising directly from turquoise Arctic fjords above fishing villages of bright red rorbuer cabins.', photoTip: 'Use 24–35 mm from the upper stone platform 45 minutes before sunset; during winter, bring a tripod for aurora over the peaks.', lat: 67.9324, lng: 13.0890 },
+        { name: 'El Chaltén & Mount Fitz Roy', location: 'Santa Cruz', country: 'Argentina', continent: 'South America', wikiTitle: 'El_Chalt%C3%A9n', trail: 'Laguna de los Tres', stats: '20 km RT · 750 m gain', difficulty: 'Strenuous', bestSeason: 'Nov–Mar', summary: 'Patagonia’s iconic jagged granite cathedral towered above glacial lagoons and windswept southern beech forests.', photoTip: 'Start before dawn for alpenglow — Fitz Roy ignites crimson for 10 minutes at sunrise. Pack a 70–200 mm for spire compression.', lat: -49.3315, lng: -72.8863 },
+        { name: 'Mount Sinai (Jabal Musa)', location: 'South Sinai', country: 'Egypt', continent: 'Africa', wikiTitle: 'Mount_Sinai', trail: 'Camel Path & Steps of Repentance', stats: '11 km RT · 750 m gain', difficulty: 'Moderate', bestSeason: 'Oct–Apr', summary: 'Sacred red granite summit overlooking jagged Sinai desert ridges and the historic Monastery of Saint Catherine.', photoTip: 'Hike by headlamp for sunrise over layered rose-gold ridges; expose for the bright sky and recover desert texture in shadows.', lat: 28.5394, lng: 33.9750 },
+        { name: 'Wadi Rum Protected Area', location: 'Aqaba Governorate', country: 'Jordan', continent: 'Middle East', wikiTitle: 'Wadi_Rum', trail: 'Burdah Rock Bridge & Canyon Loop', stats: '8 km RT · 400 m gain', difficulty: 'Moderate', bestSeason: 'Oct–Apr', summary: 'Monumental sandstone monoliths, wind-carved arches, and crimson sand valleys under some of the clearest night skies on Earth.', photoTip: 'Shoot side-lit dunes at golden hour with a 50–85 mm lens for shadow relief, then stay for Milky Way panoramas after twilight.', lat: 29.5765, lng: 35.4194 },
+        { name: 'Seceda & Cortina Dolomites', location: 'South Tyrol & Veneto', country: 'Italy', continent: 'Europe', wikiTitle: 'Dolomites', trail: 'Tre Cime & Ridge Traverse', stats: '10 km loop · 420 m gain', difficulty: 'Moderate', bestSeason: 'Jun–Oct', summary: 'Pale limestone spires and alpine meadows turning neon magenta during the Dolomites’ famous enrosadira twilight glow.', photoTip: 'A circular polarizer deepens alpine skies; frame winding footpaths or mountain refuges in the foreground for scale.', lat: 46.5405, lng: 12.1357 },
+        { name: 'Torres del Paine', location: 'Magallanes', country: 'Chile', continent: 'South America', wikiTitle: 'Torres_del_Paine_National_Park', trail: 'Base Las Torres Trail', stats: '19 km RT · 880 m gain', difficulty: 'Strenuous', bestSeason: 'Nov–Mar', summary: 'Three sculpted granite horns towering over milky turquoise glacial lakes, glaciers, and roaming guanacos.', photoTip: 'Stabilize your tripod low against Patagonian gusts; use a fast shutter (1/500s) for clouds racing across the towers.', lat: -50.9423, lng: -73.4068 },
+        { name: 'Moraine Lake & Banff', location: 'Alberta', country: 'Canada', continent: 'North America', wikiTitle: 'Banff_National_Park', trail: 'Rockpile & Larch Valley', stats: '8.6 km RT · 535 m gain', difficulty: 'Moderate', bestSeason: 'Jun–Oct', summary: 'Electric glacial-flour lakes framed by the Valley of the Ten Peaks and golden autumn larch forests.', photoTip: 'Arrive before sunrise for mirror-calm water reflections before breezes ripple the lake surface; shoot at f/8 for crisp peaks.', lat: 51.3217, lng: -116.1860 },
+        { name: 'Yosemite Valley', location: 'California', country: 'United States', continent: 'North America', wikiTitle: 'Yosemite_Valley', trail: 'Mist Trail to Vernal & Nevada Fall', stats: '8.7 km RT · 610 m gain', difficulty: 'Moderate–Strenuous', bestSeason: 'May–Jun / Oct', summary: 'Monolithic granite cliffs of El Capitan and Half Dome plunging straight into pine meadows and thundering waterfalls.', photoTip: 'Late afternoon brings rainbows in Vernal Fall’s spray — carry a microfiber cloth and try 1/4s handheld or tripod silk water.', lat: 37.7456, lng: -119.5936 },
+        { name: 'Grand Canyon South Rim', location: 'Arizona', country: 'United States', continent: 'North America', wikiTitle: 'Grand_Canyon', trail: 'South Kaibab to Ooh Aah Point', stats: '2.9 km RT · 200 m gain', difficulty: 'Moderate', bestSeason: 'Mar–May / Oct–Nov', summary: 'Two billion years of stratified desert geology carved a mile deep by the Colorado River with vast atmospheric perspective.', photoTip: 'Blue-hour and first light reveal magenta haze between layers; use 35–105 mm to isolate terraced buttes rather than shooting too wide.', lat: 36.0544, lng: -112.1401 },
+        { name: 'Big Bend National Park', location: 'West Texas', country: 'United States', continent: 'North America', wikiTitle: 'Big_Bend_National_Park', trail: 'Lost Mine & Santa Elena Canyon', stats: '7.7 km RT · 340 m gain', difficulty: 'Moderate', bestSeason: 'Nov–Mar', summary: 'Chihuahuan Desert canyons, Chisos Mountain overlooks, and certified International Dark Sky horizons along the Rio Grande.', photoTip: 'Position inside Santa Elena Canyon at early morning light when sunlight illuminates the towering opposing limestone wall.', lat: 29.2500, lng: -103.2500 },
+        { name: 'Guadalupe Peak', location: 'West Texas', country: 'United States', continent: 'North America', wikiTitle: 'Guadalupe_Mountains_National_Park', trail: 'Guadalupe Peak Summit Trail', stats: '13.5 km RT · 915 m gain', difficulty: 'Strenuous', bestSeason: 'Oct–Nov / Mar–Apr', summary: 'The highest natural point in Texas, perched atop an ancient Permian fossil reef dropping sharply into desert salt flats.', photoTip: 'Shoot back down the canyon toward El Capitan’s sheer cliff face in late afternoon golden light; watch for strong ridge wind.', lat: 31.8912, lng: -104.8606 },
+        { name: 'Zion Canyon', location: 'Utah', country: 'United States', continent: 'North America', wikiTitle: 'Zion_National_Park', trail: 'Scout Lookout & The Narrows', stats: '6.8 km RT · 340 m gain', difficulty: 'Moderate–Strenuous', bestSeason: 'Apr–Jun / Sep–Nov', summary: 'Towering terracotta Navajo sandstone walls flanking the Virgin River, carved slot canyons, and emerald hanging gardens.', photoTip: 'Midday actually shines inside The Narrows as bounced warm canyon glow fills the shadows; protect your lens from river splash.', lat: 37.2982, lng: -113.0263 },
+        { name: 'Delicate Arch & Arches', location: 'Utah', country: 'United States', continent: 'North America', wikiTitle: 'Arches_National_Park', trail: 'Delicate Arch Trail', stats: '5.1 km RT · 150 m gain', difficulty: 'Moderate', bestSeason: 'Apr–May / Sep–Oct', summary: 'Over 2,000 natural red-rock sandstone arches sculpted across high desert slickrock beneath snow-dusted La Sal Mountains.', photoTip: 'The arch glows deepest burnt orange in the final 20 minutes before sunset; wait into blue hour for clean starlit silhouettes.', lat: 38.7436, lng: -109.4993 },
+        { name: 'Bryce Canyon Amphitheater', location: 'Utah', country: 'United States', continent: 'North America', wikiTitle: 'Bryce_Canyon_National_Park', trail: 'Navajo Loop & Queen’s Garden', stats: '4.6 km loop · 180 m gain', difficulty: 'Moderate', bestSeason: 'May–Oct', summary: 'A high-altitude natural amphitheater packed with glowing crimson and ivory hoodoo spires.', photoTip: 'Sunrise from Inspiration Point turns the hoodoos incandescent; bring a telephoto lens to stack rows of sunlit stone pillars.', lat: 37.5930, lng: -112.1871 },
+        { name: 'Grinnell Glacier', location: 'Montana', country: 'United States', continent: 'North America', wikiTitle: 'Grinnell_Glacier', trail: 'Grinnell Glacier Trail', stats: '17 km RT · 550 m gain', difficulty: 'Strenuous', bestSeason: 'Jul–Sep', summary: 'Emerald alpine lakes, hanging glaciers, wildflower basins, and mountain goats along the Continental Divide.', photoTip: 'Mid-morning sun lights up the turquoise glacial sediment of Grinnell Lake far below the switchbacks.', lat: 48.7519, lng: -113.7267 },
+        { name: 'Mount Rainier', location: 'Washington', country: 'United States', continent: 'North America', wikiTitle: 'Mount_Rainier', trail: 'Skyline Trail at Paradise', stats: '8.8 km loop · 520 m gain', difficulty: 'Moderate', bestSeason: 'Jul–Sep', summary: 'A towering glacier-clad stratovolcano rising above vibrant subalpine lupine and Indian paintbrush meadows.', photoTip: 'Use low wildflowers as leading foreground lines at 24 mm during golden hour while keeping the summit crisply exposed at f/11.', lat: 46.8523, lng: -121.7603 },
+        { name: 'Acadia & Jordan Pond', location: 'Maine', country: 'United States', continent: 'North America', wikiTitle: 'Acadia_National_Park', trail: 'Precipice & Jordan Pond Loop', stats: '5.5 km loop · 110 m gain', difficulty: 'Easy–Moderate', bestSeason: 'Sep–Oct', summary: 'Granite sea cliffs, autumn maple shorelines, and mist-wrapped Atlantic coves on Mount Desert Island.', photoTip: 'Peak autumn foliage pops under overcast skies and coastal fog; shoot Cadillac Mountain sunrise over the island bays.', lat: 44.3386, lng: -68.2733 },
+        { name: 'Trolltunga Cliff', location: 'Vestland', country: 'Norway', continent: 'Europe', wikiTitle: 'Trolltunga', trail: 'Trolltunga Main Route', stats: '20 km RT · 800 m gain', difficulty: 'Strenuous', bestSeason: 'Jun–Sep', summary: 'A dramatic horizontal slab of rock hovering 700 meters straight above the deep blue glacial waters of Ringedalsvatnet.', photoTip: 'Stand on the side ledges looking across for clean profile depth; overcast light keeps the fjord blues saturated and balanced.', lat: 60.1242, lng: 6.7400 },
+        { name: 'Preikestolen (Pulpit Rock)', location: 'Rogaland', country: 'Norway', continent: 'Europe', wikiTitle: 'Preikestolen', trail: 'Pulpit Rock Trail', stats: '8 km RT · 500 m gain', difficulty: 'Moderate', bestSeason: 'May–Oct', summary: 'A sheer flat-topped granite cliff plummeting 604 meters directly into the winding Lysefjord.', photoTip: 'Climb slightly above the plateau edge to frame the flat rock jutting straight over the curved fjord ribbon below.', lat: 58.9864, lng: 6.1904 },
+        { name: 'Matterhorn & Riffelsee', location: 'Valais', country: 'Switzerland', continent: 'Europe', wikiTitle: 'Matterhorn', trail: 'Five Lakes Walk (5-Seenweg)', stats: '9.8 km · 165 m gain', difficulty: 'Easy–Moderate', bestSeason: 'Jun–Oct', summary: 'Europe’s quintessential pyramidal alpine peak reflected cleanly in serene glacial tarns above Zermatt.', photoTip: 'Visit Riffelsee within an hour of sunrise for glass-still mirror reflections before hikers and breezes disturb the shoreline.', lat: 45.9765, lng: 7.6586 },
+        { name: 'Aiguille du Midi & Mont Blanc', location: 'Haute-Savoie', country: 'France', continent: 'Europe', wikiTitle: 'Mont_Blanc', trail: 'Grand Balcon Nord', stats: '11.5 km · 450 m gain', difficulty: 'Moderate', bestSeason: 'Jun–Sep', summary: 'Western Europe’s highest massif rising in gleaming seracs, snow ridges, and granite needles above Chamonix.', photoTip: 'Shoot from Lac Blanc on the opposite ridge at dawn so morning sun paints the entire snow dome warm rose-gold.', lat: 45.8326, lng: 6.8652 },
+        { name: 'Plitvice Lakes', location: 'Lika-Senj', country: 'Croatia', continent: 'Europe', wikiTitle: 'Plitvice_Lakes_National_Park', trail: 'Upper & Lower Lakes Boardwalk', stats: '8 km loop · 120 m gain', difficulty: 'Easy', bestSeason: 'Apr–May / Oct', summary: 'Sixteen terraced emerald-and-cyan travertine lakes linked by ribbons of cascading waterfalls inside lush beech forest.', photoTip: 'Use a polarizer + 3-stop ND filter on a tripod for 1/2s silky waterfalls while revealing clear turquoise depths.', lat: 44.8654, lng: 15.5820 },
+        { name: 'The Quiraing, Isle of Skye', location: 'Scottish Highlands', country: 'United Kingdom', continent: 'Europe', wikiTitle: 'Quiraing', trail: 'Quiraing Circuit Loop', stats: '6.8 km loop · 300 m gain', difficulty: 'Moderate', bestSeason: 'May–Oct', summary: 'Otherworldly volcanic landslips, jagged basalt pinnacles, and emerald plateaus dropping toward the stormy Atlantic coast.', photoTip: 'Dramatic passing rainclouds create pools of spotlighting across the green ridges — wait 15 minutes for light to shift.', lat: 57.6436, lng: -6.2654 },
+        { name: 'Cappadocia Fairy Chimneys', location: 'Nevşehir', country: 'Turkey', continent: 'Middle East', wikiTitle: 'Cappadocia', trail: 'Rose & Red Valley Loop', stats: '6.5 km loop · 210 m gain', difficulty: 'Easy–Moderate', bestSeason: 'Apr–Jun / Sep–Oct', summary: 'Honeycomb volcanic rock valleys, ancient carved cliff churches, and hundreds of hot-air balloons drifting at sunrise.', photoTip: 'Climb the Rose Valley ridge 20 minutes before sunrise with 24–70 mm to catch balloons backlit in warm golden mist.', lat: 38.6431, lng: 34.8289 },
+        { name: 'Petra & The Monastery', location: 'Ma’an Governorate', country: 'Jordan', continent: 'Middle East', wikiTitle: 'Petra', trail: 'Ad-Deir Monastery 800-Step Trail', stats: '7 km RT · 250 m gain', difficulty: 'Moderate', bestSeason: 'Oct–Apr', summary: 'Nabataean sandstone temples and cliffside facades glowing amber inside narrow canyons and sweeping desert plateaus.', photoTip: 'Visit The Monastery in late afternoon when direct golden light hits the carved facade, balancing warm sandstone against cool shade.', lat: 30.3285, lng: 35.4444 },
+        { name: 'Mount Fuji & Lake Kawaguchi', location: 'Yamanashi', country: 'Japan', continent: 'Asia', wikiTitle: 'Mount_Fuji', trail: 'Chureito Pagoda & North Shore Path', stats: '5.2 km RT · 200 m gain', difficulty: 'Easy–Moderate', bestSeason: 'Oct–Nov / Mar–Apr', summary: 'A remarkably symmetrical snow-capped volcanic cone rising above cedar shrines, autumn maples, and mirrored lakes.', photoTip: 'Crisp winter dawns offer the cleanest atmospheric clarity; frame cherry blossoms or crimson maples as soft leading anchors.', lat: 35.3606, lng: 138.7274 },
+        { name: 'Kamikōchi Alpine Valley', location: 'Nagano Prefecture', country: 'Japan', continent: 'Asia', wikiTitle: 'Kamik%C5%8Dchi', trail: 'Taisho Pond to Kappa Bridge', stats: '7.5 km RT · 60 m gain', difficulty: 'Easy', bestSeason: 'May–Oct', summary: 'Crystal-clear glacial Azusa River winding beneath dramatic peaks of the Northern Japanese Alps and drifting morning mist.', photoTip: 'Catch early mist hovering over the submerged cedar trunks of Taisho Pond right after the first bus arrives.', lat: 36.2489, lng: 137.6380 },
+        { name: 'Zhangjiajie Sandstone Pillars', location: 'Hunan', country: 'China', continent: 'Asia', wikiTitle: 'Zhangjiajie_National_Forest_Park', trail: 'Golden Whip Stream & Tianzi Ridge', stats: '9 km · 360 m gain', difficulty: 'Moderate', bestSeason: 'Apr–May / Sep–Nov', summary: 'Hundreds of towering quartz-sandstone spires emerging through drifting clouds and ancient pine groves.', photoTip: 'After rain, low clouds weave between columns; use a 70–200 mm lens to compress layered misty pillars into ink-wash frames.', lat: 29.3249, lng: 110.4343 },
+        { name: 'Annapurna Massif', location: 'Gandaki Province', country: 'Nepal', continent: 'Asia', wikiTitle: 'Annapurna_Massif', trail: 'Poon Hill Sunrise Circuit', stats: '14 km RT · 700 m gain', difficulty: 'Moderate', bestSeason: 'Oct–Nov / Mar–Apr', summary: 'Sweeping Himalayan amphitheater dominated by Annapurna South, Machapuchare, and terraced rhododendron foothills.', photoTip: 'Expose carefully for bright snowy summits during dawn alpenglow; bracket 3 exposures (±1 EV) to preserve valley forests.', lat: 28.5961, lng: 83.8203 },
+        { name: 'Milford Sound (Piopiotahi)', location: 'Fiordland', country: 'New Zealand', continent: 'Oceania', wikiTitle: 'Milford_Sound', trail: 'Key Summit Track', stats: '6.8 km RT · 400 m gain', difficulty: 'Moderate', bestSeason: 'Nov–Apr', summary: 'Rainforest-draped vertical granite cliffs, sheer Mitre Peak, and dozens of waterfalls pouring directly into dark fjord waters.', photoTip: 'Rainy days are prime photography here — hundreds of temporary waterfalls awaken and mist drapes every granite wall.', lat: -44.6716, lng: 167.9256 },
+        { name: 'Hooker Valley Track', location: 'Canterbury', country: 'New Zealand', continent: 'Oceania', wikiTitle: 'Hooker_Valley_Track', trail: 'Hooker Valley Suspension Trail', stats: '10 km RT · 100 m gain', difficulty: 'Easy', bestSeason: 'Oct–Apr', summary: 'Wooden boardwalks and swing bridges across alpine tussock flats leading directly to iceberg-studded glacial lakes under Aoraki.', photoTip: 'Use the wooden boardwalk leading lines straight toward Aoraki’s sunlit ridge; twilight turns the lake blue-silver.', lat: -43.7346, lng: 170.0964 },
+        { name: 'Table Mountain', location: 'Cape Town', country: 'South Africa', continent: 'Africa', wikiTitle: 'Table_Mountain', trail: 'Skeleton Gorge to Maclear’s Beacon', stats: '10 km loop · 780 m gain', difficulty: 'Strenuous', bestSeason: 'Nov–Apr', summary: 'A dramatic flat sandstone massif overlooking twin oceans, dramatic cliffs, and biodiverse fynbos plateau gardens.', photoTip: 'Late afternoon "tablecloth" clouds cascading down the cliffs make compelling long exposures (4–8s) from Bloubergstrand.', lat: -33.9628, lng: 18.4098 },
+        { name: 'Sossusvlei & Deadvlei', location: 'Hardap Region', country: 'Namibia', continent: 'Africa', wikiTitle: 'Sossusvlei', trail: 'Big Daddy Dune & Deadvlei Pan', stats: '5 km RT · 325 m gain', difficulty: 'Moderate', bestSeason: 'May–Sep', summary: 'Rust-red towering star dunes framing stark white clay pans punctuated by 900-year-old sculptural camel thorn trees.', photoTip: 'Just after sunrise, half the dune glows fire-orange while the backdrop stays dark indigo — shoot with 100–200 mm for graphic contrast.', lat: -24.7592, lng: 15.2917 },
+        { name: 'Mount Kilimanjaro', location: 'Kilimanjaro Region', country: 'Tanzania', continent: 'Africa', wikiTitle: 'Kilimanjaro', trail: 'Machame & Lava Tower Ridge', stats: '11 km · 620 m gain', difficulty: 'Strenuous', bestSeason: 'Jan–Mar / Jul–Oct', summary: 'Africa’s tallest peak rising cleanly above savannah plains through rainforest, giant lobelia moorland, and high-altitude glaciers.', photoTip: 'Frame the snow dome from Amboseli or lower moorland at first light before midday cumulus builds over the crater.', lat: -3.0674, lng: 37.3556 },
+        { name: 'Simien Mountains', location: 'Amhara Region', country: 'Ethiopia', continent: 'Africa', wikiTitle: 'Simien_Mountains', trail: 'Sankaber to Geech Escarpment', stats: '12 km · 450 m gain', difficulty: 'Moderate', bestSeason: 'Oct–Mar', summary: 'Dramatic volcanic escarpments dropping thousands of feet into canyons inhabited by gelada baboons and soaring lammergeiers.', photoTip: 'Golden light raking across sheer cliff spires creates cinematic depth; pack a fast tele lens for gelada portraits.', lat: 13.2500, lng: 38.0833 },
+        { name: 'Salar de Uyuni', location: 'Potosí', country: 'Bolivia', continent: 'South America', wikiTitle: 'Salar_de_Uyuni', trail: 'Incahuasi Cactus Island Walk', stats: '3.5 km loop · 80 m gain', difficulty: 'Easy', bestSeason: 'Jan–Mar (mirror) / May–Oct (hex)', summary: 'The world’s largest salt flat transforming seamlessly between crisp hexagonal crusts and a boundless sky-mirroring horizon.', photoTip: 'Lower the camera to inches above the water during mirror season; golden-hour reflections yield razor-sharp symmetry.', lat: -20.1338, lng: -67.4891 }
+    ];
+
+    const _trailImgCache = new Map();
+    let _trailSpotIndex = null;
+
+    function getTodayTrailIndex() {
+        const now = new Date();
+        const utcDays = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000);
+        return Math.abs(utcDays) % DAILY_TRAIL_SPOTS.length;
+    }
+
+    async function loadTrailWikiImage(wikiTitle) {
+        if (_trailImgCache.has(wikiTitle)) return _trailImgCache.get(wikiTitle);
+        try {
+            const data = await fetchJsonWithTimeout(`https://en.wikipedia.org/api/rest_v1/page/summary/${wikiTitle}`, 8000);
+            const url = (data && data.originalimage && data.originalimage.source) || (data && data.thumbnail && data.thumbnail.source) || '';
+            const info = { url, pageUrl: (data && data.content_urls && data.content_urls.desktop && data.content_urls.desktop.page) || `https://en.wikipedia.org/wiki/${wikiTitle}` };
+            _trailImgCache.set(wikiTitle, info);
+            return info;
+        } catch (e) {
+            const fallback = { url: '', pageUrl: `https://en.wikipedia.org/wiki/${wikiTitle}` };
+            _trailImgCache.set(wikiTitle, fallback);
+            return fallback;
+        }
+    }
+
+    function renderDailyTrailWidget() {
+        const body = document.getElementById('trail-feature-body');
+        if (!body) return;
+        const todayIdx = getTodayTrailIndex();
+        if (_trailSpotIndex === null) _trailSpotIndex = todayIdx;
+        const spot = DAILY_TRAIL_SPOTS[_trailSpotIndex];
+        const isToday = _trailSpotIndex === todayIdx;
+        const todayBtn = document.getElementById('trail-today-btn');
+        if (todayBtn) todayBtn.classList.toggle('is-on', isToday);
+
+        const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${spot.lat},${spot.lng}`;
+        const wikiUrl = `https://en.wikipedia.org/wiki/${spot.wikiTitle}`;
+        const requestedTitle = spot.wikiTitle;
+        const cached = _trailImgCache.get(requestedTitle);
+        const dateLabel = isToday ? 'Today’s Feature' : `Spot ${_trailSpotIndex + 1} of ${DAILY_TRAIL_SPOTS.length}`;
+
+        body.innerHTML = `
+            <div class="np-trail-grid">
+                <div class="np-trail-photo-wrap">
+                    <div class="np-trail-photo-fallback" id="trail-photo-fallback">
+                        <i class="fas fa-mountain" style="font-size:1.8rem;opacity:.45"></i>
+                        <span>${escapeHtml(spot.country)}</span>
+                    </div>
+                    <img id="trail-photo-img" class="np-trail-photo ${cached && cached.url ? 'is-loaded' : ''}" alt="${escapeHtml(spot.name)} in ${escapeHtml(spot.country)}" ${cached && cached.url ? `src="${escapeHtml(cached.url)}"` : ''} loading="lazy" />
+                    <span class="np-trail-badge">${escapeHtml(dateLabel)} · ${escapeHtml(spot.continent)}</span>
+                    <div class="np-trail-caption">
+                        <span><i class="fas fa-map-marker-alt" style="margin-right:4px"></i>${escapeHtml(spot.lat.toFixed(2))}°, ${escapeHtml(spot.lng.toFixed(2))}°</span>
+                        <span>Photo via Wikimedia Commons</span>
+                    </div>
+                </div>
+                <div class="np-trail-body">
+                    <div>
+                        <div class="np-trail-loc">${escapeHtml(spot.location)} · ${escapeHtml(spot.country)}</div>
+                        <h3 class="np-trail-title">${escapeHtml(spot.name)}</h3>
+                        <div class="np-trail-sub">${escapeHtml(spot.trail)}</div>
+                        <div class="np-trail-meta-row">
+                            <span class="np-trail-pill"><i class="fas fa-hiking"></i>${escapeHtml(spot.stats)}</span>
+                            <span class="np-trail-pill"><i class="fas fa-signal"></i>${escapeHtml(spot.difficulty)}</span>
+                            <span class="np-trail-pill"><i class="fas fa-calendar-day"></i>Best: ${escapeHtml(spot.bestSeason)}</span>
+                        </div>
+                    </div>
+                    <p class="np-trail-desc">${escapeHtml(spot.summary)}</p>
+                    <div class="np-trail-tip">
+                        <strong><i class="fas fa-camera" style="margin-right:4px"></i>Photography Tip</strong>
+                        ${escapeHtml(spot.photoTip)}
+                    </div>
+                    <div class="np-trail-actions">
+                        <a class="np-trail-link" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer"><i class="fas fa-map"></i>Open in Maps</a>
+                        <a class="np-trail-link" id="trail-wiki-link" href="${escapeHtml((cached && cached.pageUrl) || wikiUrl)}" target="_blank" rel="noopener noreferrer"><i class="fas fa-book-open"></i>Wikipedia</a>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        if (!cached) {
+            loadTrailWikiImage(requestedTitle).then(info => {
+                if (DAILY_TRAIL_SPOTS[_trailSpotIndex].wikiTitle !== requestedTitle) return;
+                const imgEl = document.getElementById('trail-photo-img');
+                const wkEl = document.getElementById('trail-wiki-link');
+                const fbEl = document.getElementById('trail-photo-fallback');
+                if (wkEl && info.pageUrl) wkEl.href = info.pageUrl;
+                if (imgEl && info.url) {
+                    imgEl.onload = () => {
+                        imgEl.classList.add('is-loaded');
+                        if (fbEl) fbEl.style.display = 'none';
+                    };
+                    imgEl.src = info.url;
+                }
+            });
+        } else if (cached.url) {
+            const fbEl = document.getElementById('trail-photo-fallback');
+            if (fbEl) fbEl.style.display = 'none';
+        }
+    }
+
+    window.stepDailyTrailSpot = function (delta) {
+        const cur = _trailSpotIndex === null ? getTodayTrailIndex() : _trailSpotIndex;
+        _trailSpotIndex = (cur + delta + DAILY_TRAIL_SPOTS.length) % DAILY_TRAIL_SPOTS.length;
+        renderDailyTrailWidget();
+    };
+
+    window.randomDailyTrailSpot = function () {
+        if (DAILY_TRAIL_SPOTS.length <= 1) return;
+        let next = _trailSpotIndex;
+        while (next === _trailSpotIndex) {
+            next = Math.floor(Math.random() * DAILY_TRAIL_SPOTS.length);
+        }
+        _trailSpotIndex = next;
+        renderDailyTrailWidget();
+    };
+
+    window.resetDailyTrailSpot = function () {
+        _trailSpotIndex = getTodayTrailIndex();
+        renderDailyTrailWidget();
+    };
+
+    function initDailyTrailWidget() {
+        renderDailyTrailWidget();
+    }
+
     window.setConsolidatedScienceTab = function () {
         scheduleMorningNewsLayout();
     };
@@ -16366,6 +16612,7 @@ ${JSON.stringify(payload)}`;
             setNewsDate();
             renderNewsAgenda(getStoredTasks());
             initMorningSportsWidget();
+            initDailyTrailWidget();
             scheduleMorningNewsLayout();
         } catch (e) { }
     };
@@ -16375,6 +16622,7 @@ ${JSON.stringify(payload)}`;
             setNewsDate();
             renderNewsAgenda(getStoredTasks());
             initMorningSportsWidget();
+            initDailyTrailWidget();
             scheduleMorningNewsLayout();
         } catch (e) {
             console.warn('[Morning News] init', e);
