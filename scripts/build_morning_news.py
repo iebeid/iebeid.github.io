@@ -834,11 +834,16 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
     ) and not re.search(r"\b(arxiv|doi\.org|journal|theorem|benchmark|neural|algorithm|clinical)\b", hay):
         cat = "local_us"
     elif cat == "global":
-        if re.search(
-            r"\b(roth ira|401\(k\)|fsa funds|texa\$aver|empower-retirement|u\.s\. core|us core|"
-            r"u\.s\. economy|federal reserve|congress|senate|white house|medicare|medicaid|irs|"
-            r"texas|dallas|denton|plano|austin|houston|american muslims|icna|usaf aikido)\b",
-            hay,
+        src_l = src.lower()
+        if (
+            re.search(r"\b(fbi|homeland security|dhs)\b", src_l)
+            or (scope_hint == "local_us" and re.search(r"\b(fbi|homeland security|dhs|counterterrorism|trafficking)\b", hay))
+            or re.search(
+                r"\b(roth ira|401\(k\)|fsa funds|texa\$aver|empower-retirement|u\.s\. core|us core|"
+                r"u\.s\. economy|federal reserve|congress|senate|white house|medicare|medicaid|irs|"
+                r"texas|dallas|denton|plano|austin|houston|american muslims|icna|usaf aikido)\b",
+                hay,
+            )
         ):
             cat = "local_us"
         elif re.search(
@@ -885,7 +890,7 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             (r"(أجور|الحد الأدنى|جنيه|تضخم|فقر|اقتصاد|استثمار|بورصة|بنك|دولار|أسعار|قوة شرائية|تمويل|ضرائب|تجارة|صادرات|صندوق مصر السيادي)", "الاقتصاد والأسواق"),
             (r"(صحة|مستشفى|علاج|طبي|تلوث|أمراض|دواء|تغذية|وزن|نفسية|أرصاد|طقس|أمطار|بيئة|دوار|تنفسية)", "الصحة والمجتمع"),
             (r"(غزة|فلسطين|إسرائيل|سوريا|لبنان|السودان|ليبيا|أوروبا|أمريكا|ترامب|إيران|روسيا|أوكرانيا|دولي|إغاثة)", "الشأن العربي والدولي"),
-            (r"(مدبولي|السيسي|الحكومة|الوزراء|مجلس النواب|برلمان|وزارة|العاصمة الجديدة|قانون|مشروع قومي|محافظة|قرار جمهوري)", "السياسة والحكومة"),
+            (r"(مدبولي|السيسي|الحكومة|الوزراء|مجلس النواب|برلمان|وزارة|العاصمة الجديدة|قانون|مشروع قومي|محافظة|قرار جمهوري|إرهاب|مكافحة الإرهاب|أمن قومي|الاتجار بالبشر)", "السياسة والحكومة"),
         ]
         # Priority 1: match on headline (title) first so summaries don't hijack the topic
         for pat, label in ar_rules:
@@ -912,7 +917,7 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             return cat, "Tech & Industry"
         if re.search(r"\b(health|hospital|medical|ecmo|nasa|psychology|happiness|fitness|aikido|community|disease|clinic|wellness|doctor)\b", hay):
             return cat, "Health & Society"
-        if re.search(r"\b(congress|senate|trump|biden|white house|federal|judge|supreme court|policy|agency|regulation|statistics|voting|civic|icna|deport|refugee|law|bill)\b", hay):
+        if re.search(r"\b(congress|senate|trump|biden|white house|federal|judge|supreme court|policy|agency|regulation|statistics|voting|civic|icna|deport|refugee|law|bill|fbi|dhs|homeland security|counterterrorism|terrorism|trafficking)\b", hay):
             return cat, "US Politics & Policy"
         return cat, "US Politics & Policy"
 
@@ -1049,6 +1054,9 @@ def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> 
     summary_ctx = str(profile.get("semantic_summary") or "")[:650]
     theme_names = ", ".join(str(t.get("topic") or "").strip() for t in themes if isinstance(t, dict) and t.get("topic"))[:500]
     bm_domains = ", ".join(str(d) for d in (profile.get("bookmark_domains") or [])[:16])[:400]
+    priority_kws = ", ".join(dict.fromkeys(
+        [str(k).strip() for k in (profile.get("news_keywords") or []) + (profile.get("research_keywords") or []) if str(k).strip()]
+    ))[:650]
     batches = [(start, items[start : start + batch_size]) for start in range(0, len(items), batch_size)]
 
     def _process_batch(start_and_chunk):
@@ -1068,6 +1076,7 @@ def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> 
 User profile: {summary_ctx}
 Core diverse themes: {theme_names}
 Bookmark domains: {bm_domains}
+Priority keywords: {priority_kws}
 
 Rules:
 - "category" MUST be one of:

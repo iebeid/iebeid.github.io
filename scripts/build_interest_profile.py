@@ -112,7 +112,42 @@ CORE_SEED_FEEDS = [
     ("Basketball News & NBA Results", "https://news.google.com/rss/search?q=(NBA+OR+EuroLeague+OR+FIBA)+(game+OR+score+OR+wins+OR+beats+OR+result)+when:3d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
     ("Ping Pong & Table Tennis (WTT/ITTF)", "https://news.google.com/rss/search?q=(%22World+Table+Tennis%22+OR+WTT+OR+ITTF+OR+%22table+tennis%22)+(final+OR+match+OR+result+OR+title+OR+champion+OR+tournament)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
     ("Karate News & Tournament Results (WKF)", "https://news.google.com/rss/search?q=(%22World+Karate+Federation%22+OR+WKF+OR+%22Karate+1%22+OR+%22Karate+Combat%22+OR+karate)+(championship+OR+medal+OR+result+OR+final+OR+tournament)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
+    # Security, Counter-Terrorism & Official Media Sources
+    ("UN Office of Counter-Terrorism (UNOCT)", "https://news.google.com/rss/search?q=(site:un.org/counterterrorism+OR+(site:news.un.org+%22counter-terrorism%22)+OR+(%22UNOCT%22+-careers+-vacancy))+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "global", "en", "seed"),
+    ("الهيئة العامة للاستعلامات (Egypt SIS)", "https://news.google.com/rss/search?q=site:sis.gov.eg+when:3d&hl=ar&gl=EG&ceid=EG:ar", "rss", "local_eg", "ar", "seed"),
+    ("ماسبيرو - الهيئة الوطنية للإعلام (Maspero)", "https://news.google.com/rss/search?q=site:maspero.eg+when:3d&hl=ar&gl=EG&ceid=EG:ar", "rss", "local_eg", "ar", "seed"),
+    ("BBC News Counter-Terrorism", "https://feeds.bbci.co.uk/news/topics/cvenzmgygl5t/rss.xml", "rss", "global", "en", "seed"),
+    ("FBI Counterterrorism & Trafficking News", "https://news.google.com/rss/search?q=site:fbi.gov+(terrorism+OR+counterterrorism+OR+%22human+trafficking%22)+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "local_us", "en", "seed"),
+    ("Counter Terrorism Policing UK", "https://www.counterterrorism.police.uk/feed/", "rss", "global", "en", "seed"),
+    ("US Dept. of Homeland Security (DHS News)", "https://news.google.com/rss/search?q=site:dhs.gov/news+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "local_us", "en", "seed"),
 ]
+
+PINNED_RESEARCH_KEYWORDS = [
+    "graph neural networks",
+    "graph theory",
+]
+
+PINNED_NEWS_KEYWORDS = [
+    "graph neural networks",
+    "graph theory",
+    "terrorism",
+    "human trafficking",
+]
+
+
+def _merge_pinned_keywords(items: list, pinned: list, prepend: bool = True) -> list:
+    """Case-insensitively deduplicate and ensure pinned keywords stay present (at front when prepend=True)."""
+    base = [str(x).strip() for x in (items or []) if str(x).strip()]
+    pins = [str(p).strip() for p in (pinned or []) if str(p).strip()]
+    seen = set()
+    out = []
+    ordered = (pins + base) if prepend else (base + pins)
+    for kw in ordered:
+        key = kw.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(kw)
+    return out
 
 DEAD_FEED_URLS = {
     "https://islamweb.net/rss.xml",
@@ -506,11 +541,26 @@ def build_local_fallback_profile(corpus: dict) -> dict:
 
 
 def generate_interest_profile(conn: sqlite3.Connection, force: bool = False) -> dict:
+    def _ensure_pinned_on_profile(prof: dict) -> bool:
+        changed = False
+        new_rk = _merge_pinned_keywords(prof.get("research_keywords") or [], PINNED_RESEARCH_KEYWORDS, prepend=True)
+        if new_rk != (prof.get("research_keywords") or []):
+            prof["research_keywords"] = new_rk
+            changed = True
+        new_nk = _merge_pinned_keywords(prof.get("news_keywords") or [], PINNED_NEWS_KEYWORDS, prepend=True)
+        if new_nk != (prof.get("news_keywords") or []):
+            prof["news_keywords"] = new_nk
+            changed = True
+        return changed
+
     corpus = collect_corpus(conn)
     if not force and PROFILE_PATH.exists():
         try:
             existing = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
             if existing.get("corpus_hash") == corpus["corpus_hash"] and existing.get("generator") != "local_fallback":
+                if _ensure_pinned_on_profile(existing):
+                    PROFILE_PATH.write_text(json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8")
+                    print(f"[OK] Merged pinned keywords into existing {PROFILE_PATH.name}.")
                 print(f"[OK] Existing {PROFILE_PATH.name} is up-to-date (hash {corpus['corpus_hash']}).")
                 return existing
         except Exception:
@@ -563,6 +613,9 @@ CORPUS:
             try:
                 existing = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
                 if existing.get("generator") == "gemini" and existing.get("semantic_summary"):
+                    if _ensure_pinned_on_profile(existing):
+                        PROFILE_PATH.write_text(json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8")
+                        print(f"[OK] Merged pinned keywords into preserved {PROFILE_PATH.name}.")
                     print(f"[INFO] Preserving existing Gemini {PROFILE_PATH.name} (skipping local_fallback overwrite).")
                     return existing
             except Exception:
@@ -582,6 +635,7 @@ CORPUS:
         },
         **profile_body,
     }
+    _ensure_pinned_on_profile(out)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     PROFILE_PATH.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"[OK] Wrote {PROFILE_PATH} (generator={out['generator']}, {len(out.get('research_keywords', []))} research queries)")
