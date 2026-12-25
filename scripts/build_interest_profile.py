@@ -69,9 +69,9 @@ PROBE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 BOOKMARK_FEED_CATALOG = [
     ("dallasnews.com", "Dallas Morning News", "https://www.dallasnews.com/arc/outboundfeeds/rss/?outputType=xml", "local_us", "en"),
     ("natmachintell", "Nature Machine Intelligence", "https://www.nature.com/natmachintell.rss", "science", "en"),
-    ("natcomputsci", "Nature Computational Science", "https://www.nature.com/natcomputsci.rss", "science", "en"),
-    ("nature.com/sdata", "Nature Scientific Data", "https://www.nature.com/sdata.rss", "science", "en"),
-    ("nature.com/srep", "Nature Scientific Reports", "https://www.nature.com/srep.rss", "science", "en"),
+    ("natcomputsci", "Nature Computational Science", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Nature+Computational+Science%22+when:30d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
+    ("nature.com/sdata", "Nature Scientific Data", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Scientific+Data%22+when:30d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
+    ("nature.com/srep", "Nature Scientific Reports", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Scientific+Reports%22+when:14d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
     ("biorxiv", "bioRxiv Bioinformatics", "https://connect.biorxiv.org/biorxiv_xml.php?subject=bioinformatics", "science", "en"),
     ("ieee.org", "IEEE Spectrum", "https://spectrum.ieee.org/feeds/feed.rss", "science", "en"),
     ("acm.org", "Communications of the ACM", "https://cacm.acm.org/feed/", "science", "en"),
@@ -159,6 +159,9 @@ DEAD_FEED_URLS = {
     "https://un.org/rss.xml",
     "https://www.computer.org/cms/Computer.org/Marketing/tkde.rss",
     "https://www.computer.org/cms/Computer.org/Marketing/rss/tkde.xml",
+    "https://www.nature.com/natcomputsci.rss",
+    "https://www.nature.com/sdata.rss",
+    "https://www.nature.com/srep.rss",
 }
 
 
@@ -888,6 +891,8 @@ def discover_bookmark_news_sources(conn: sqlite3.Connection, api_key: str = "", 
         "SELECT domain, feed_url, feed_name, scope_hint, language, status FROM bookmark_feed_probes WHERE status IN ('native_rss', 'gnews_site') AND feed_url != ''"
     ).fetchall()
     for dom, furl, fname, sc, lg, st in discovered:
+        if furl.strip() in DEAD_FEED_URLS:
+            continue
         label = (fname or dom).strip()
         cur.execute(
             """

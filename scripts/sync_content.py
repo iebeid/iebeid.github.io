@@ -1156,7 +1156,7 @@ def git_commit_and_push(commit_msg: str | None = None, push: bool = True):
     print(f"[GIT] Preparing GitHub staging and commit (push={'ENABLED' if push else 'DISABLED'})...")
 
     # 1. Stage all tracked and untracked public files (respecting .gitignore)
-    subprocess.run(["git", "-C", str(REPO_ROOT), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(REPO_ROOT), "-c", "core.safecrlf=false", "add", "-A"], check=True)
 
     # 2. Explicit safety check: ensure private DB, portal bundles, and 2FA secrets are never staged
     private_paths = [

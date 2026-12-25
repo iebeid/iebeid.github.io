@@ -283,15 +283,28 @@ def http_get_text(url: str, timeout: int = 18, headers: dict = None, lang: str =
 
 
 def http_get_json(url: str, timeout: int = 20, retry_429: bool = False, headers: dict = None) -> dict:
-    for attempt in range(2 if retry_429 else 1):
+    attempts = 3 if retry_429 else 1
+    for attempt in range(attempts):
         try:
             txt = http_get_text(url, timeout=timeout, headers=headers)
             if not txt or not txt.strip():
                 raise RuntimeError("Empty response body")
             return json.loads(txt)
         except urllib.error.HTTPError as e:
-            if retry_429 and e.code == 429 and attempt == 0:
-                time.sleep(3.0)
+            if retry_429 and e.code == 429 and attempt < attempts - 1:
+                wait_s = 5.0
+                try:
+                    ra = e.headers.get("Retry-After") if e.headers else None
+                    if ra:
+                        wait_s = float(str(ra).strip())
+                    else:
+                        body = e.read().decode("utf-8", errors="ignore")[:400]
+                        parsed = json.loads(body) if body.strip().startswith("{") else {}
+                        if parsed.get("retryAfter") is not None:
+                            wait_s = float(parsed["retryAfter"])
+                except Exception:
+                    wait_s = 5.0
+                time.sleep(min(20.0, max(3.0, wait_s + 1.0)))
                 continue
             raise
 
@@ -320,6 +333,39 @@ def parse_rss_or_atom(xml_text: str, source_name: str, scope_hint: str, lang: st
             # Clean Google News trailing " - Source"
             if lang == "ar" and " - " in title:
                 title = title.rsplit(" - ", 1)[0].strip()
+            if has_garbled_text(title) or is_junk_title(title, source_name):
+                continue
+            if _is_stale_rss_date(pub, max_age_days=effective_max_age):
+                continue
+            if has_garbled_text(desc):
+                desc = ""
+            items.append({
+                "title": title[:260],
+                "url": link,
+                "raw_text": desc[:1400],
+                "published_at": pub[:40],
+                "scope_hint": scope_hint,
+                "language": lang,
+                "source_name": source_name,
+                "authors": "",
+                "venue": source_name,
+                "cited_by_count": 0,
+            })
+        return items
+
+    # RSS 1.0 / RDF <rdf:RDF><item> (e.g., Nature feeds)
+    rdf_ns = {"r": "http://purl.org/rss/1.0/", "dc": "http://purl.org/dc/elements/1.1/"}
+    rdf_items = root.findall(".//r:item", rdf_ns)
+    if rdf_items:
+        for el in rdf_items:
+            if len(items) >= max_items:
+                break
+            title = strip_tags(el.findtext("r:title", default="", namespaces=rdf_ns) or "")
+            link = (el.findtext("r:link", default="", namespaces=rdf_ns) or "").strip()
+            desc = strip_tags(el.findtext("r:description", default="", namespaces=rdf_ns) or "")
+            pub = (el.findtext("dc:date", default="", namespaces=rdf_ns) or "").strip()
+            if not title:
+                continue
             if has_garbled_text(title) or is_junk_title(title, source_name):
                 continue
             if _is_stale_rss_date(pub, max_age_days=effective_max_age):
@@ -430,10 +476,10 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
         return parsed
 
     if "api.openalex.org/works" in url:
-        time.sleep(0.7)
+        oa_key = get_config_value("OPENALEX_API_KEY")
+        time.sleep(0.3 if oa_key else 1.2)
         from_d = from_sota if is_sota else from_latest
         sort = "cited_by_count:desc" if is_sota else "publication_date:desc"
-        oa_key = get_config_value("OPENALEX_API_KEY")
         key_param = f"&api_key={urllib.parse.quote(oa_key)}" if oa_key else ""
         fetch_per = 25 if is_sota else max_items
         q_url = (
@@ -1475,7 +1521,16 @@ def run_pipeline(args):
         t_rss = time.time()
         def _run_rss(r):
             lang = r["language"] or "en"
-            xml_text = http_get_text(r["url"], timeout=10, lang=lang)
+            xml_text = ""
+            for attempt in range(2):
+                try:
+                    xml_text = http_get_text(r["url"], timeout=10, lang=lang)
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code in (502, 503, 504) and attempt == 0:
+                        time.sleep(1.5)
+                        continue
+                    raise
             items = parse_rss_or_atom(xml_text, r["name"], r["scope_hint"], lang, args.max_per_source)
             for f in items:
                 f["source_id"] = r["id"]
@@ -1500,8 +1555,20 @@ def run_pipeline(args):
                     print(f"[WARN] {r['name']}: {e}")
 
         print(f"[TIME] RSS ({len(rss_rows)} feeds): {time.time() - t_rss:.1f}s")
-        # 2. Fetch academic APIs with per-host circuit breaker (stops hammering 429'd hosts)
+        # 2. Fetch academic APIs round-robin by host with per-host circuit breaker
         t_api = time.time()
+        by_host = {}
+        for r in api_rows:
+            h = urllib.parse.urlparse(r["url"]).netloc.lower()
+            by_host.setdefault(h, []).append(r)
+        interleaved_api_rows = []
+        if by_host:
+            max_len = max(len(v) for v in by_host.values())
+            for i in range(max_len):
+                for h_rows in by_host.values():
+                    if i < len(h_rows):
+                        interleaved_api_rows.append(h_rows[i])
+        api_rows = interleaved_api_rows
         tripped_hosts = {}
         host_failures = {}
         skipped_counts = {}
