@@ -67,23 +67,28 @@ UTILITY_HOST_REGEX = re.compile(
 PROBE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 BOOKMARK_FEED_CATALOG = [
-    ("dallasnews.com", "Dallas Morning News", "https://www.dallasnews.com/arc/outboundfeeds/rss/?outputType=xml", "local_us", "en"),
+    ("dallasnews.com", "Dallas Morning News", "https://news.google.com/rss/search?q=site:dallasnews.com+when:3d&hl=en-US&gl=US&ceid=US:en", "local_us", "en"),
     ("natmachintell", "Nature Machine Intelligence", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Nature+Machine+Intelligence%22+when:30d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
     ("natcomputsci", "Nature Computational Science", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Nature+Computational+Science%22+when:30d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
     ("nature.com/sdata", "Nature Scientific Data", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Scientific+Data%22+when:30d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
     ("nature.com/srep", "Nature Scientific Reports", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Scientific+Reports%22+when:14d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
     ("biorxiv", "bioRxiv Bioinformatics", "https://connect.biorxiv.org/biorxiv_xml.php?subject=bioinformatics", "science", "en"),
     ("ieee.org", "IEEE Spectrum", "https://spectrum.ieee.org/feeds/feed.rss", "science", "en"),
-    ("acm.org", "Communications of the ACM", "https://cacm.acm.org/feed/", "science", "en"),
-    ("nih.gov", "NIH Funding Opportunities", "https://grants.nih.gov/grants/guide/newsfeed/fundingopps.xml", "science", "en"),
-    ("rescue.org", "International Rescue Committee", "https://www.rescue.org/rss.xml", "global", "en"),
+    ("acm.org", "ACM & CACM News", "https://news.google.com/rss/search?q=(site:acm.org+OR+site:cacm.acm.org)+when:14d&hl=en-US&gl=US&ceid=US:en", "science_events", "en"),
+    ("nih.gov", "NIH News & Funding", "https://news.google.com/rss/search?q=site:nih.gov/news-events+when:14d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
+    ("rescue.org", "International Rescue Committee", "https://news.google.com/rss/search?q=site:rescue.org+when:14d&hl=en-US&gl=US&ceid=US:en", "global", "en"),
+    ("openai.com", "OpenAI News", "https://openai.com/news/rss.xml", "tech", "en"),
+    ("nvidia.com", "NVIDIA Blog", "https://blogs.nvidia.com/feed/", "tech", "en"),
+    ("cloud.google.com", "Google Cloud Blog", "https://cloudblog.withgoogle.com/rss/", "tech", "en"),
+    ("islamweb.net", "إسلام ويب (IslamWeb)", "https://news.google.com/rss/search?q=site:islamweb.net/ar+when:7d&hl=ar&gl=EG&ceid=EG:ar", "local_eg", "ar"),
+    ("un.org", "UN News (All)", "https://news.un.org/feed/subscribe/en/news/all/rss.xml", "global", "en"),
 ]
 
 CORE_SEED_FEEDS = [
     # Global (non-US, non-Egypt)
     ("BBC World News", "https://feeds.bbci.co.uk/news/world/rss.xml", "rss", "global", "en", "seed"),
     ("Reuters World (via Google News)", "https://news.google.com/rss/search?q=when:1d+source:Reuters&hl=en-US&gl=US&ceid=US:en", "rss", "global", "en", "seed"),
-    ("Al Jazeera English", "https://www.aljazeera.com/xml/rss/all.xml", "rss", "global", "en", "seed"),
+    ("Al Jazeera English", "https://news.google.com/rss/search?q=site:aljazeera.com+when:3d&hl=en-US&gl=US&ceid=US:en", "rss", "global", "en", "seed"),
     ("UN News (All)", "https://news.un.org/feed/subscribe/en/news/all/rss.xml", "rss", "global", "en", "seed"),
     # US Local / National
     ("NPR News", "https://feeds.npr.org/1001/rss.xml", "rss", "local_us", "en", "seed"),
@@ -146,6 +151,9 @@ CORE_SEED_FEEDS = [
     ("The Paris Review", "https://www.theparisreview.org/blog/feed/", "rss", "culture", "en", "seed"),
     ("BBC Culture", "https://news.google.com/rss/search?q=site:bbc.com/culture+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "culture", "en", "seed"),
     ("Smithsonian Magazine — Arts & Culture", "https://www.smithsonianmag.com/rss/arts-culture/", "rss", "culture", "en", "seed"),
+    # Tech, AI & Industry Desk
+    ("DeepLearning.AI — The Batch", "https://news.google.com/rss/search?q=site:deeplearning.ai/the-batch+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "tech", "en", "seed"),
+    ("Google Blog", "https://blog.google/rss/", "rss", "tech", "en", "seed"),
 ]
 
 PINNED_RESEARCH_KEYWORDS = [
@@ -191,6 +199,15 @@ DEAD_FEED_URLS = {
     "https://www.nature.com/nature.rss",
     "https://www.nature.com/natmachintell.rss",
     "https://www.nature.com/nbt.rss",
+    "https://cacm.acm.org/feed/",
+    "https://grants.nih.gov/grants/guide/newsfeed/fundingopps.xml",
+    "https://www.rescue.org/rss.xml",
+    "https://www.dallasnews.com/arc/outboundfeeds/rss/?outputType=xml",
+    "https://www.aljazeera.com/xml/rss/all.xml",
+    "https://new.nsf.gov/rss/news.xml",
+    "https://www.nih.gov/news-events/news-releases?format=rss",
+    "https://technews.acm.org/rss/technews.rss",
+    "https://dentonrc.com/search/?f=rss&t=article&l=10&s=start_time&sd=desc",
 }
 
 
@@ -217,17 +234,23 @@ def get_config_value(key: str, default: str = "") -> str:
     return load_env_file().get(key, default).strip()
 
 
-_DISCOVERED_GEMINI_MODELS = None
-_STICKY_GEMINI_MODEL = None
+_RAW_DISCOVERED_GEMINI_MODELS = None
+_STICKY_GEMINI_MODEL_BY_TIER = {}
+_LOGGED_TIER_MODELS = set()
+_LOGGED_TIER_DISCOVERY = set()
 _FAILED_GEMINI_MODELS = set()
 _GEMINI_QUOTA_EXHAUSTED = False
 
 
-def discover_gemini_models(api_key: str) -> list:
-    """Auto-discover available generateContent models from the Gemini API key."""
-    global _DISCOVERED_GEMINI_MODELS
-    if _DISCOVERED_GEMINI_MODELS is not None:
-        return _DISCOVERED_GEMINI_MODELS
+def _is_fast_fail_strong_model(name: str) -> bool:
+    nl = (name or "").lower()
+    return any(tok in nl for tok in ("-pro", "neon"))
+
+
+def _fetch_raw_gemini_text_models(api_key: str) -> list:
+    global _RAW_DISCOVERED_GEMINI_MODELS
+    if _RAW_DISCOVERED_GEMINI_MODELS is not None:
+        return _RAW_DISCOVERED_GEMINI_MODELS
     discovered = []
     try:
         list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key)}"
@@ -241,44 +264,111 @@ def discover_gemini_models(api_key: str) -> list:
             name = str(m.get("name") or "").replace("models/", "").strip()
             if not name:
                 continue
-            if re.search(r"image|audio|tts|live|embedding|robotics|computer-use|imagen|veo|omni|gemini-2\.5-flash", name, re.I):
+            if re.search(
+                r"image|audio|tts|live|embedding|robotics|computer-use|imagen|veo|omni|"
+                r"transcribe|lyria|nano-banana|antigravity|gemma|gemini-2\.5-flash|gemini-2\.5-pro",
+                name,
+                re.I,
+            ):
                 continue
-            if "flash" in name.lower():
+            if "gemini" in name.lower():
                 discovered.append(name)
-        # Prefer flash-lite models first (free-tier quota available), newest version first
-        def _rank(n: str):
-            nl = n.lower()
-            is_exp = 1 if ("exp" in nl or "thinking" in nl) else 0
-            not_lite = 0 if "lite" in nl else 1
-            is_preview = 1 if "preview" in nl else 0
-            m = re.search(r"gemini-(\d+(?:\.\d+)?)", nl)
-            ver = float(m.group(1)) if m else 0.0
-            return (is_exp, not_lite, is_preview, -ver, nl)
-        discovered.sort(key=_rank)
     except Exception as e:
         print(f"[WARN] Could not list Gemini models ({e}); using fallback list.")
     if not discovered:
-        discovered = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"]
-    _DISCOVERED_GEMINI_MODELS = discovered
-    print(f"[AI] Discovered Gemini models: {', '.join(discovered[:5])}")
+        discovered = [
+            "gemini-4-helium",
+            "gemini-3-flash-preview",
+            "gemini-3.5-flash",
+            "gemini-flash-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+        ]
+    _RAW_DISCOVERED_GEMINI_MODELS = discovered
     return discovered
 
 
-def call_gemini_json(api_key: str, prompt: str, models=None, timeout: int = 20) -> dict:
-    global _STICKY_GEMINI_MODEL, _GEMINI_QUOTA_EXHAUSTED
+def discover_gemini_models(api_key: str, tier: str = "bulk") -> list:
+    """Auto-discover available text generateContent models ranked by tier ('strong' or 'bulk')."""
+    raw = _fetch_raw_gemini_text_models(api_key)
+    norm_tier = "strong" if str(tier or "").lower() == "strong" else "bulk"
+
+    strong_priority = [
+        "gemini-4-neon",
+        "gemini-3.1-pro-preview",
+        "gemini-pro-latest",
+        "gemini-4-helium",
+        "gemini-helium",
+    ]
+    full_flash_priority = [
+        "gemini-3-flash-preview",
+        "gemini-3.5-flash",
+        "gemini-flash-latest",
+    ]
+    lite_priority = [
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-3.1-flash-lite",
+        "gemini-3.1-flash-lite-preview",
+    ]
+
+    def _ver_num(n: str) -> float:
+        m = re.search(r"gemini-(\d+(?:\.\d+)?)", n.lower())
+        return float(m.group(1)) if m else 0.0
+
+    def _rank(n: str):
+        nl = n.lower()
+        if norm_tier == "strong":
+            if nl in strong_priority:
+                return (0, strong_priority.index(nl), 0.0, nl)
+            if nl in full_flash_priority:
+                return (1, full_flash_priority.index(nl), 0.0, nl)
+            if "flash" in nl and "lite" not in nl and "exp" not in nl and "thinking" not in nl:
+                return (2, 0, -_ver_num(nl), nl)
+            if nl in lite_priority:
+                return (3, lite_priority.index(nl), 0.0, nl)
+            if "flash" in nl:
+                return (4, 0, -_ver_num(nl), nl)
+            return (5, 0, -_ver_num(nl), nl)
+        else:
+            if nl in full_flash_priority:
+                return (0, full_flash_priority.index(nl), 0.0, nl)
+            if "flash" in nl and "lite" not in nl and "exp" not in nl and "thinking" not in nl:
+                return (1, 0, -_ver_num(nl), nl)
+            if nl in lite_priority:
+                return (2, lite_priority.index(nl), 0.0, nl)
+            if "lite" in nl and "flash" in nl:
+                return (3, 0, -_ver_num(nl), nl)
+            return (4, 0, -_ver_num(nl), nl)
+
+    if norm_tier == "bulk":
+        # Keep bulk tier on Flash / Flash-Lite (do not waste Pro/Gemini-4 quota on bulk headline batches)
+        pool = [m for m in raw if "flash" in m.lower()] or list(raw)
+    else:
+        pool = list(raw)
+
+    ordered = sorted(dict.fromkeys(pool), key=_rank)
+    if norm_tier not in _LOGGED_TIER_DISCOVERY:
+        _LOGGED_TIER_DISCOVERY.add(norm_tier)
+        print(f"[AI] Discovered Gemini models ({norm_tier}): {', '.join(ordered[:7])}")
+    return ordered
+
+
+def call_gemini_json(api_key: str, prompt: str, models=None, timeout: int = 25, tier: str = "bulk") -> dict:
+    global _GEMINI_QUOTA_EXHAUSTED
     if _GEMINI_QUOTA_EXHAUSTED:
         raise RuntimeError("Gemini quota exhausted for this run (circuit breaker active)")
+    norm_tier = "strong" if str(tier or "").lower() == "strong" else "bulk"
     if not models:
-        candidates = [m for m in discover_gemini_models(api_key) if m not in _FAILED_GEMINI_MODELS]
+        candidates = [m for m in discover_gemini_models(api_key, tier=norm_tier) if m not in _FAILED_GEMINI_MODELS]
         if not candidates:
             _GEMINI_QUOTA_EXHAUSTED = True
             raise RuntimeError("All discovered Gemini models failed/rate-limited in this run")
-        models = ([_STICKY_GEMINI_MODEL] + [m for m in candidates if m != _STICKY_GEMINI_MODEL]) if (_STICKY_GEMINI_MODEL and _STICKY_GEMINI_MODEL not in _FAILED_GEMINI_MODELS) else candidates
+        sticky = _STICKY_GEMINI_MODEL_BY_TIER.get(norm_tier)
+        models = ([sticky] + [m for m in candidates if m != sticky]) if (sticky and sticky not in _FAILED_GEMINI_MODELS) else candidates
+    req_timeout = min(timeout, 55) if norm_tier == "strong" else min(timeout, 35)
     last_err = None
-    tried_count = 0
-    rate_limited_count = 0
-    for mdl in models[:5]:
-        tried_count += 1
+    for mdl in models[:8]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={urllib.parse.quote(api_key)}"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -295,12 +385,19 @@ def call_gemini_json(api_key: str, prompt: str, models=None, timeout: int = 20) 
         )
         for attempt in range(2):
             try:
-                with urllib.request.urlopen(req, timeout=min(timeout, 30)) as resp:
+                with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
-                txt = data["candidates"][0]["content"]["parts"][0]["text"]
+                parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+                non_thought = [p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
+                txt = "\n".join(non_thought).strip() if non_thought else "".join(p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")).strip()
+                if not txt:
+                    raise RuntimeError("Empty text in Gemini response parts")
                 clean = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", txt.strip())
                 parsed = json.loads(clean)
-                _STICKY_GEMINI_MODEL = mdl
+                _STICKY_GEMINI_MODEL_BY_TIER[norm_tier] = mdl
+                if (norm_tier, mdl) not in _LOGGED_TIER_MODELS:
+                    _LOGGED_TIER_MODELS.add((norm_tier, mdl))
+                    print(f"[AI] Active Gemini model ({norm_tier}): {mdl}")
                 return parsed
             except urllib.error.HTTPError as e:
                 body = ""
@@ -315,13 +412,13 @@ def call_gemini_json(api_key: str, prompt: str, models=None, timeout: int = 20) 
                 if e.code == 503:
                     # Transient overload: retry same model once, do not permanently mark failed
                     if attempt == 0:
-                        time.sleep(2.5)
+                        time.sleep(2.0)
                         continue
                     break
                 if e.code == 429:
-                    rate_limited_count += 1
                     _FAILED_GEMINI_MODELS.add(mdl)
-                    time.sleep(3.5)
+                    if not _is_fast_fail_strong_model(mdl):
+                        time.sleep(2.0)
                     break
                 if e.code == 404:
                     _FAILED_GEMINI_MODELS.add(mdl)
@@ -331,7 +428,9 @@ def call_gemini_json(api_key: str, prompt: str, models=None, timeout: int = 20) 
                 last_err = RuntimeError(f"{mdl}: {e}")
                 _FAILED_GEMINI_MODELS.add(mdl)
                 break
-    if tried_count > 0 and rate_limited_count >= tried_count:
+    # Only trip the global circuit breaker when NO flash or flash-lite candidates remain
+    remaining_bulk = [m for m in discover_gemini_models(api_key, tier="bulk") if m not in _FAILED_GEMINI_MODELS]
+    if not remaining_bulk:
         _GEMINI_QUOTA_EXHAUSTED = True
     raise RuntimeError(f"Gemini API call failed: {last_err}")
 
@@ -647,8 +746,8 @@ REQUIREMENTS: Produce 8 to 12 diverse items in "core_themes" (do not collapse ev
 CORPUS:
 {corpus['corpus_text']}"""
         try:
-            print("[AI] Calling Gemini to generate global interest profile...")
-            raw = call_gemini_json(api_key, prompt)
+            print("[AI] Calling Gemini (strong tier) to generate global interest profile...")
+            raw = call_gemini_json(api_key, prompt, timeout=55, tier="strong")
             profile_body = {
                 "semantic_summary": str(raw.get("semantic_summary") or "").strip(),
                 "core_themes": raw.get("core_themes") if isinstance(raw.get("core_themes"), list) else [],
@@ -790,7 +889,7 @@ def _probe_single_bookmark_domain(item: dict) -> dict:
             except Exception:
                 continue
 
-    if discovered_feed:
+    if discovered_feed and discovered_feed.strip() not in DEAD_FEED_URLS:
         clean_name = dom.split(".")[0].capitalize()
         if sample_title and 3 <= len(sample_title) <= 45 and not re.search(r"http|login|sign in", sample_title, re.I):
             clean_name = f"{dom} ({sample_title[:28]})"
@@ -883,12 +982,12 @@ def discover_bookmark_news_sources(conn: sqlite3.Connection, api_key: str = "", 
                 ]
                 prompt = (
                     "Evaluate each bookmarked domain and decide whether it is a news outlet, magazine, "
-                    "tech/industry blog, scholarly journal, university news hub, research institute, think tank, "
-                    "or civic/cultural publisher that regularly publishes timely news or articles worth tracking "
-                    "in a personal Morning News briefing.\n"
+                    "tech/AI/industry blog, scholarly journal, university news hub, research institute, "
+                    "research/funding agency, medical center, think tank, or civic/cultural/faith publisher "
+                    "that regularly publishes timely news or articles worth tracking in a personal Morning News briefing.\n"
                     "Exclude login portals, web apps, software tools, shopping sites, personal drives, "
-                    "static documentation, package registries, banks, and personal profile pages.\n"
-                    'Return ONLY JSON: {"domains":[{"domain":"...","is_news":true,"name":"Clean Name","scope_hint":"global|local_us|local_eg|science","language":"en|ar"}]}\n\n'
+                    "static documentation, package registries, banks, insurance portals, utilities, and personal profile pages.\n"
+                    'Return ONLY JSON: {"domains":[{"domain":"...","is_news":true,"name":"Clean Name","scope_hint":"global|regional|local_us|local_eg|tech|health|faith|culture|science","language":"en|ar"}]}\n\n'
                     f"DOMAINS:\n{json.dumps(compact, ensure_ascii=False)}"
                 )
                 try:
@@ -905,7 +1004,7 @@ def discover_bookmark_news_sources(conn: sqlite3.Connection, api_key: str = "", 
             v = ai_verdicts.get(dom)
             if v and v.get("is_news"):
                 sc = str(v.get("scope_hint") or r["scope_hint"]).strip()
-                if sc not in {"global", "local_us", "local_eg", "science"}:
+                if sc not in {"global", "regional", "local_us", "local_eg", "tech", "health", "faith", "culture", "science"}:
                     sc = r["scope_hint"]
                 lg = "ar" if (str(v.get("language") or r["language"]).strip().lower() == "ar" or sc == "local_eg") else "en"
                 if lg == "ar":
@@ -937,22 +1036,25 @@ def discover_bookmark_news_sources(conn: sqlite3.Connection, api_key: str = "", 
         )
         conn.commit()
 
-    # Sync all discovered feeds (native_rss + gnews_site) into newssources
+    # Sync ALL non-non_news discovered feeds into newssources (insert or re-enable)
     inserted = 0
     discovered = cur.execute(
-        "SELECT domain, feed_url, feed_name, scope_hint, language, status FROM bookmark_feed_probes WHERE status IN ('native_rss', 'gnews_site') AND feed_url != ''"
+        "SELECT domain, feed_url, feed_name, scope_hint, language, status FROM bookmark_feed_probes WHERE status != 'non_news' AND feed_url != ''"
     ).fetchall()
     for dom, furl, fname, sc, lg, st in discovered:
-        if furl.strip() in DEAD_FEED_URLS:
+        fu = furl.strip()
+        if fu in DEAD_FEED_URLS:
             continue
         label = (fname or dom).strip()
         cur.execute(
             """
-            INSERT OR IGNORE INTO newssources
+            INSERT INTO newssources
                 (name, url, source_type, scope_hint, query_keywords, language, origin, enabled, created_at)
             VALUES (?, ?, 'rss', ?, '', ?, 'bookmark_discovered', 1, ?)
+            ON CONFLICT(url, query_keywords) DO UPDATE SET
+                enabled = 1
             """,
-            (label, furl.strip(), sc or "global", lg or "en", now_iso),
+            (label, fu, sc or "global", lg or "en", now_iso),
         )
         if cur.rowcount > 0:
             inserted += 1
@@ -1012,17 +1114,15 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
         cur.execute("UPDATE newssources SET scope_hint = 'regional' WHERE url LIKE ? AND scope_hint != 'regional'", (f"%{dom}%",))
     cur.execute("UPDATE newssources SET scope_hint = 'science' WHERE url LIKE '%arxiv.org%' AND scope_hint != 'science'")
 
-    # Disable all known broken/duplicate feed URLs
+    # Completely remove known broken/duplicate/superseded feed URLs (preserving historical news_items)
     if DEAD_FEED_URLS:
         placeholders = ",".join("?" for _ in DEAD_FEED_URLS)
         cur.execute(
-            f"""
-            UPDATE newssources
-            SET enabled = 0,
-                last_status = 'DISABLED',
-                last_error = 'Disabled broken/duplicate feed URL'
-            WHERE url IN ({placeholders})
-            """,
+            f"UPDATE news_items SET source_id = NULL WHERE source_id IN (SELECT id FROM newssources WHERE url IN ({placeholders}))",
+            tuple(DEAD_FEED_URLS),
+        )
+        cur.execute(
+            f"DELETE FROM newssources WHERE url IN ({placeholders})",
             tuple(DEAD_FEED_URLS),
         )
 
@@ -1065,26 +1165,39 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
         for kw in active_kws:
             add_source(f"{api_name}: {kw}", api_url, "api_query", scope, kw, "en", "profile_query")
 
-    # Prune stale accumulated api_query rows so only the active 6 keywords x 5 APIs (30) stay enabled
+    # Remove stale accumulated api_query rows (preserving historical news_items) so only active 6 keywords x 5 APIs (30) remain
     if active_kws:
         kw_placeholders = ",".join("?" for _ in active_kws)
+        active_api_urls = tuple(u for _, u, _ in api_specs)
+        url_placeholders = ",".join("?" for _ in active_api_urls)
         cur.execute(
             f"""
-            UPDATE newssources
-            SET enabled = 0,
-                last_status = 'DISABLED',
-                last_error = 'Pruned stale profile query'
-            WHERE source_type = 'api_query' AND query_keywords NOT IN ({kw_placeholders})
+            UPDATE news_items SET source_id = NULL
+            WHERE source_id IN (
+                SELECT id FROM newssources
+                WHERE source_type = 'api_query'
+                  AND (query_keywords NOT IN ({kw_placeholders}) OR url NOT IN ({url_placeholders}))
+            )
             """,
-            tuple(active_kws),
+            tuple(active_kws) + active_api_urls,
+        )
+        cur.execute(
+            f"""
+            DELETE FROM newssources
+            WHERE source_type = 'api_query'
+              AND (query_keywords NOT IN ({kw_placeholders}) OR url NOT IN ({url_placeholders}))
+            """,
+            tuple(active_kws) + active_api_urls,
         )
         cur.execute(
             f"""
             UPDATE newssources
             SET enabled = 1
-            WHERE source_type = 'api_query' AND query_keywords IN ({kw_placeholders})
+            WHERE source_type = 'api_query'
+              AND query_keywords IN ({kw_placeholders})
+              AND url IN ({url_placeholders})
             """,
-            tuple(active_kws),
+            tuple(active_kws) + active_api_urls,
         )
 
     # 5. Probe ALL bookmark domains for native RSS/Atom or publisher news feeds
@@ -1101,6 +1214,11 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
         "en",
         "email",
     )
+
+    # 7. Remove any remaining legacy disabled rows (preserving news_items) and ensure ALL remaining rows are enabled
+    cur.execute("UPDATE news_items SET source_id = NULL WHERE source_id IN (SELECT id FROM newssources WHERE enabled = 0)")
+    cur.execute("DELETE FROM newssources WHERE enabled = 0")
+    cur.execute("UPDATE newssources SET enabled = 1")
 
     conn.commit()
     total = cur.execute("SELECT COUNT(*) FROM newssources").fetchone()[0]

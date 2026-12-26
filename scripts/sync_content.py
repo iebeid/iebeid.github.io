@@ -880,12 +880,16 @@ def export_public_content(conn: sqlite3.Connection):
                     "our", "new", "via", "more", "than", "also", "its", "their", "his", "her",
                 }
 
-                def _canon_url(u):
+                def _canon_url(u, title=""):
                     s = str(u or "").strip().lower()
                     if not s or s == "#" or s.startswith("gmail://"):
                         return ""
                     if "mail.google.com/" in s and "#" in s:
-                        return s.split("?", 1)[0].rstrip("/")
+                        base = s.split("?", 1)[0].rstrip("/")
+                        if title:
+                            nt = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", str(title).lower())[:70]
+                            return f"{base}|{nt}" if nt else base
+                        return base
                     return s.split("#", 1)[0].split("?", 1)[0].rstrip("/")
 
                 def _toks(t):
@@ -894,7 +898,7 @@ def export_public_content(conn: sqlite3.Connection):
                 def _is_global_dup(iid, title_str, url_str):
                     if iid in seen_ids:
                         return True
-                    uk = _canon_url(url_str)
+                    uk = _canon_url(url_str, title_str)
                     if uk and uk in seen_urls:
                         return True
                     nt = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", title_str.lower())[:70]
@@ -910,7 +914,7 @@ def export_public_content(conn: sqlite3.Connection):
 
                 def _mark_global_seen(iid, title_str, url_str):
                     seen_ids.add(iid)
-                    uk = _canon_url(url_str)
+                    uk = _canon_url(url_str, title_str)
                     if uk:
                         seen_urls.add(uk)
                     nt = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", title_str.lower())[:70]
@@ -1052,7 +1056,7 @@ def export_public_content(conn: sqlite3.Connection):
                     for item in blist:
                         v_total += 1
                         iid = item["id"]
-                        uk = _canon_url(item.get("url", ""))
+                        uk = _canon_url(item.get("url", ""), item.get("title", ""))
                         nt = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", str(item.get("title") or "").lower())[:70]
                         if iid in v_ids or (uk and uk in v_urls) or (nt and nt in v_titles):
                             v_dups += 1

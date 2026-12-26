@@ -10,6 +10,7 @@ into `portal_tasks`, stores results in `news_items`, and syncs private portal bu
 import argparse
 import codecs
 import concurrent.futures
+import gzip
 import hashlib
 import html as html_lib
 import json
@@ -33,8 +34,10 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from build_interest_profile import (
     DB_PATH,
+    IGNORED_DOMAINS,
     PROFILE_PATH,
     REPO_ROOT,
+    UTILITY_NON_NEWS_DOMAINS,
     call_gemini_json,
     collect_corpus,
     ensure_news_tables,
@@ -124,7 +127,9 @@ SECTION_TOPICS = {
 }
 
 _SCIENCE_PAPER_HOSTS_RE = re.compile(
-    r"(arxiv|openalex|europe pmc|pubmed|biorxiv|medrxiv|frontiers in|semanticscholar|semantic scholar|crossref|nature\.com|science\.org)",
+    r"(arxiv|openalex|europe pmc|pubmed|biorxiv|medrxiv|\bfrontiers\b|semanticscholar|semantic scholar|crossref|"
+    r"nature\.com|\bnature\s+(?:machine|computational|scientific|biotechnology|medicine|communications|methods|reviews|portfolio)\b|"
+    r"science\.org|google scholar|american psychological association)",
     re.I,
 )
 _SCIENCE_EVENTS_RE = re.compile(
@@ -234,6 +239,24 @@ def is_junk_title(title: str, source_name: str = "") -> bool:
         return True
     if re.search(r"(free download and install|icalendar for google|link\.springernature\.com|microsoft store$)", tl):
         return True
+    if re.search(r"\b(a-z index|site ?map)\b|^(contact us|privacy policy|terms of (use|service)|cookie policy)\b|\bcontact us\s+github\b", tl):
+        return True
+    if re.search(r"^search\s*[-–:]\s*nsf\b", tl):
+        return True
+    if re.search(r"^about\s+nsf\s+tip\b", tl):
+        return True
+    if re.search(r"^[A-Z]{3,5}\s+(?!20\d{2}\b|19\d{2}\b)\d{4}\s*[-–:]", t):
+        return True
+    if re.search(r"^google alert\s*[-–:]", tl):
+        return True
+    if re.search(r"^(back\s*&\s*spine|adventure trips|rome,\s*italy)\b", tl):
+        return True
+    if re.search(r"^frontiers in [a-z\s]+(\s*[-–|]\s*frontiers)?$", tl):
+        return True
+    if re.search(r"^lesson\s+\d+\s*[-–:]\s*quiz\b", tl):
+        return True
+    if re.search(r"^(?:[\W_]*)(best wishes from|merry christmas from|happy holidays from|season'?s greetings|meow-y christmas)\b", tl):
+        return True
     norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", tl)
     if not norm_t or len(norm_t) < 6:
         return True
@@ -321,6 +344,11 @@ def http_get_text(url: str, timeout: int = 18, headers: dict = None, lang: str =
     req = urllib.request.Request(url, headers=hdrs)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
+        if raw[:2] == b"\x1f\x8b" or "gzip" in (resp.headers.get("Content-Encoding") or "").lower():
+            try:
+                raw = gzip.decompress(raw)
+            except Exception:
+                pass
         http_enc = ""
         try:
             http_enc = resp.headers.get_content_charset() or ""
@@ -714,12 +742,12 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
     return items
 
 
-def fetch_and_process_email(conn: sqlite3.Connection, api_key: str, edition_date: str) -> tuple:
+def fetch_and_process_email(conn: sqlite3.Connection, api_key: str, edition_date: str, profile: dict = None) -> tuple:
     """
     Fetches emails via GMAIL_BRIDGE_URL + GMAIL_BRIDGE_TOKEN from env or data/.env.
     Classifies each message into:
       - administrative -> detailed action items into portal_tasks + personal_admin brief
-      - news_digest    -> news_items linking straight to Gmail
+      - news_digest    -> 1..5 unpacked stories routed to their true topic desks (linking to Gmail)
       - ad_noise       -> dropped completely
     Returns (news_candidates, tasks_added, status_msg).
     """
@@ -728,19 +756,42 @@ def fetch_and_process_email(conn: sqlite3.Connection, api_key: str, edition_date
     if not bridge_url or not bridge_token:
         return [], 0, "Skipped (set GMAIL_BRIDGE_URL and GMAIL_BRIDGE_TOKEN in data/.env to enable email ingestion)"
 
+    if profile is None and PROFILE_PATH.exists():
+        try:
+            profile = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            profile = {}
+    matcher = build_profile_matcher(profile or {}, conn)
+    profile_ctx = format_profile_context(profile or {}, matcher)
+
     sep = "&" if "?" in bridge_url else "?"
-    fetch_url = f"{bridge_url}{sep}token={urllib.parse.quote(bridge_token)}&days=2&limit=35&unread=false&primaryOnly=false"
-    data = http_get_json(fetch_url, timeout=30)
+    fetch_url = f"{bridge_url}{sep}token={urllib.parse.quote(bridge_token)}&days=3&limit=80&unread=false&primaryOnly=false"
+    data = None
+    last_err = None
+    for attempt in range(2):
+        try:
+            data = http_get_json(fetch_url, timeout=50)
+            break
+        except Exception as e:
+            last_err = e
+            if attempt == 0:
+                time.sleep(2.0)
+                continue
+    if data is None:
+        raise RuntimeError(f"Gmail bridge request failed: {last_err}")
     if not data.get("ok"):
         raise RuntimeError(f"Gmail bridge error: {data.get('error', 'unknown')}")
 
-    emails = data.get("emails") or data.get("messages") or []
+    emails = (data.get("emails") or data.get("messages") or [])[:80]
     if not emails:
         return [], 0, "OK (0 recent emails)"
 
     compact = []
-    for idx, em in enumerate(emails[:35]):
-        body = strip_tags(em.get("body") or em.get("snippet") or "")[:500]
+    for idx, em in enumerate(emails):
+        raw_body = em.get("bodyExcerpt") or em.get("body") or em.get("snippet") or ""
+        body = re.sub(r"\[image:[^\]]*\]", " ", str(raw_body))
+        body = re.sub(r"<?\s*\(?\[link\]\)?>?", " ", body)
+        body = strip_tags(body)[:2000]
         compact.append({
             "idx": idx,
             "subject": str(em.get("subject") or "").strip()[:180],
@@ -749,12 +800,41 @@ def fetch_and_process_email(conn: sqlite3.Connection, api_key: str, edition_date
             "body": body,
         })
 
-    classified = None
+    by_idx = {}
     if api_key:
-        prompt = f"""Classify each email for Dr. Islam Akef Ebeid into EXACTLY ONE type:
-- "administrative": real action required, deadlines, meetings, university/student/grant/committee/HR/personal logistics. Extract detailed, actionable to-do items.
-- "news_digest": newsletters, scholarly alerts, news digests, press updates, industry briefings worth reading.
-- "ad_noise": marketing promotions, coupons, retail ads, spam, automated receipts with no action. (These will be dropped.)
+        batch_size = 12
+        quota_stopped = False
+        for start in range(0, len(compact), batch_size):
+            if start > 0 and not quota_stopped:
+                time.sleep(1.2)
+            chunk = compact[start : start + batch_size]
+            prompt = f"""Classify each email for Dr. Islam Akef Ebeid into EXACTLY ONE type:
+- "administrative": real action required, deadlines, meetings, university/student/grant/committee/HR/personal logistics, job alerts, bank/account alerts, meetup event invites. Extract detailed, actionable to-do items.
+- "news_digest": newsletters, scholarly alerts, news digests, press updates, industry briefings, daily roundups, essays, religious/cultural reflections worth reading.
+- "ad_noise": marketing promotions, coupons, retail ads, spam, automated receipts with no action, pure sponsor blurbs, or empty holiday greetings with no real news. (These will be dropped.)
+
+INTEREST PROFILE (use this to prioritize which stories to unpack from multi-article digests and judge relevance):
+{profile_ctx}
+
+Taxonomy categories for news stories:
+- "global": world news OUTSIDE the US and MENA (Europe, Asia, Latin America, Sub-Saharan Africa, UN & humanitarian affairs, international counter-terrorism)
+- "regional": United States (national politics/policy/economy/finance) AND Middle East & North Africa (MENA) news
+- "local_us": Local TEXAS news ONLY (Dallas, Denton, Austin, Houston, Fort Worth, DFW, Plano, Texas community/civic)
+- "local_eg": Egypt & NATIVELY ARABIC news ONLY (never non-Arabic titles)
+- "tech": Tech, AI & Industry (AI platforms, LLMs, software, cloud, cybersecurity, semiconductors, startups, UX, digital economy)
+- "health": Health & Wellness (medicine, clinical care, public health, mental health, fitness, biotech, genetics, nutrition)
+- "faith": Islamic scholarship, Quran/Hadith reflections, ethics, Muslim community life, interfaith & world religion news
+- "culture": poetry, verse, literature, book reviews, essays, museums, visual arts, music, film, TV & cultural criticism
+- "science_latest": scholarly research papers, preprints, math/science discoveries, climate/natural sciences, higher ed policy, conferences, events, academic publishing
+- "sports": soccer, basketball, ping pong, karate
+- "personal_admin": ONLY for "administrative" emails
+
+Unpacking rules for "news_digest" emails:
+- Return a "stories" array of 1 to 5 distinct substantive stories unpacked from the email body.
+- Single-topic newsletter -> 1 story in "stories".
+- Multi-story digest/roundup (e.g., Medium Daily Digest, NYT Briefing, Denton Record-Chronicle, The Batch) -> unpack up to 5 distinct substantive stories into separate "stories" entries with their actual article titles (NOT the generic newsletter subject), prioritizing stories that align with Dr. Ebeid's core themes, tracked organizations, and keywords above.
+- Skip sponsor ads, promotional blurbs, crosswords/puzzles, subscription nags, and empty holiday greetings; if an email contains ONLY ads or a holiday greeting with no real news, classify the email as "ad_noise".
+- CRITICAL LANGUAGE RULE: Strictly preserve native language per story. Arabic headline -> Arabic brief_summary and category "local_eg". English headline -> English brief_summary. NEVER translate between Arabic and English.
 
 Return ONLY JSON:
 {{
@@ -762,27 +842,38 @@ Return ONLY JSON:
     {{
       "idx": 0,
       "kind": "administrative|news_digest|ad_noise",
-      "brief_summary": "1-2 concise factual sentences",
-      "category": "personal_admin|global|local_us|local_eg|science_latest",
+      "brief_summary": "1-2 concise factual sentences (used for administrative emails)",
+      "category": "personal_admin",
       "action_items": [
         {{"title": "Specific imperative action including sender/date/context", "priority": "high|milestone|normal"}}
+      ],
+      "stories": [
+        {{
+          "title": "Actual article or story headline",
+          "brief_summary": "2-4 complete factual sentences in the exact same language as the title",
+          "category": "global|regional|local_us|local_eg|tech|health|faith|culture|science_latest|sports",
+          "topic_tag": "optional canonical topic"
+        }}
       ]
     }}
   ]
 }}
 
 EMAILS:
-{json.dumps(compact, ensure_ascii=False)}"""
-        try:
-            classified = call_gemini_json(api_key, prompt, timeout=45)
-        except Exception as e:
-            print(f"[WARN] Email Gemini classification fallback: {e}")
-
-    by_idx = {}
-    if classified and isinstance(classified.get("items"), list):
-        for entry in classified["items"]:
-            if isinstance(entry, dict) and "idx" in entry:
-                by_idx[int(entry["idx"])] = entry
+{json.dumps(chunk, ensure_ascii=False)}"""
+            try:
+                classified = call_gemini_json(api_key, prompt, timeout=55, tier="strong")
+                raw_items = classified.get("items") if isinstance(classified, dict) else (classified if isinstance(classified, list) else [])
+                for entry in raw_items or []:
+                    if isinstance(entry, dict) and "idx" in entry:
+                        by_idx[int(entry["idx"])] = entry
+            except Exception as e:
+                emsg = str(e)
+                if "circuit breaker active" in emsg.lower() or "quota exhausted" in emsg.lower():
+                    print(f"[INFO] Email Gemini quota exhausted — using local fallback from email {start} onward.")
+                    quota_stopped = True
+                    break
+                print(f"[WARN] Email Gemini batch {start}-{start + len(chunk)} fallback: {emsg}")
 
     cur = conn.cursor()
     raw_existing_tasks = [r[0] or "" for r in cur.execute("SELECT title FROM portal_tasks").fetchall()]
@@ -794,11 +885,13 @@ EMAILS:
     news_out = []
     tasks_added = 0
     dropped_ads = 0
+    kept_emails = 0
+    digest_story_count = 0
 
-    for idx, em in enumerate(emails[:35]):
+    for idx, em in enumerate(emails):
         subject = str(em.get("subject") or "(No Subject)").strip()[:220]
         sender = str(em.get("from") or em.get("sender") or "").strip()[:120]
-        snippet = strip_tags(em.get("snippet") or em.get("body") or "")[:360]
+        snippet = strip_tags(em.get("snippet") or em.get("bodyExcerpt") or em.get("body") or "")[:360]
         thread_id = str(em.get("threadId") or em.get("id") or "").strip()
         permalink = str(em.get("permalink") or (f"https://mail.google.com/mail/u/0/#inbox/{thread_id}" if thread_id else "https://mail.google.com/mail/u/0/#inbox")).strip()
         date_str = str(em.get("date") or edition_date)[:20]
@@ -807,8 +900,9 @@ EMAILS:
         if cls_entry:
             kind = str(cls_entry.get("kind") or "news_digest").strip()
             brief = str(cls_entry.get("brief_summary") or snippet).strip()
-            cat = str(cls_entry.get("category") or "personal_admin").strip()
+            cat = str(cls_entry.get("category") or "global").strip()
             actions = cls_entry.get("action_items") if isinstance(cls_entry.get("action_items"), list) else []
+            stories = cls_entry.get("stories") if isinstance(cls_entry.get("stories"), list) else []
         else:
             hay = f"{subject} {sender} {snippet}".lower()
             if re.search(r"\b(unsubscribe|sale|discount|% off|deal|promo|shop now|coupon|clearance|limited time)\b", hay):
@@ -818,13 +912,19 @@ EMAILS:
             else:
                 kind = "news_digest"
             brief = snippet or f"From {sender}"
-            cat = "personal_admin"
+            cat = "personal_admin" if kind == "administrative" else "global"
             actions = [{"title": f"Review email from {sender}: {subject}", "priority": "normal"}] if kind == "administrative" else []
+            stories = []
 
+        is_job_sender = bool(re.search(r"(linkedin job|jobs-noreply@linkedin|glassdoor|indeed\.com|idealist\.org|jobnotification)", sender.lower()))
+        if is_job_sender:
+            kind = "administrative"
+            cat = "personal_admin"
         if kind == "ad_noise":
             dropped_ads += 1
             continue
 
+        kept_emails += 1
         if kind == "administrative":
             for a in actions:
                 atitle = str((a or {}).get("title") or "").strip()[:240]
@@ -857,30 +957,73 @@ EMAILS:
                 "category": "personal_admin",
                 "published_at": date_str,
                 "scope_hint": "personal_admin",
-                "language": "en",
+                "language": "ar" if is_natively_arabic(subject) else "en",
                 "source_name": f"Email · {sender}" if sender else "Email Inbox",
                 "authors": sender,
                 "venue": "islam.akef@gmail.com",
                 "cited_by_count": 0,
             })
         else:
-            news_out.append({
-                "title": subject,
-                "url": permalink,
-                "raw_text": brief,
-                "brief_summary": brief,
-                "category": cat if cat in VALID_CATEGORIES else "global",
-                "published_at": date_str,
-                "scope_hint": cat if cat in VALID_CATEGORIES else "auto",
-                "language": "ar" if re.search(r"[\u0600-\u06FF]", subject) else "en",
-                "source_name": f"Email Digest · {sender}" if sender else "Email Digest",
-                "authors": sender,
-                "venue": "islam.akef@gmail.com",
-                "cited_by_count": 0,
-            })
+            raw_stories = [s for s in stories if isinstance(s, dict) and str(s.get("title") or "").strip()][:5]
+            if not raw_stories:
+                raw_stories = [{
+                    "title": subject,
+                    "brief_summary": brief,
+                    "category": cat if (cat in VALID_CATEGORIES and cat != "personal_admin") else "global",
+                    "topic_tag": "",
+                }]
+            seen_story_keys = set()
+            for st in raw_stories:
+                st_title = strip_tags(str(st.get("title") or ""))[:220]
+                if not st_title or is_junk_title(st_title):
+                    continue
+                sk = norm_title_key(st_title)
+                if sk and sk in seen_story_keys:
+                    continue
+                if sk:
+                    seen_story_keys.add(sk)
+                st_lang = "ar" if is_natively_arabic(st_title) else "en"
+                st_brief = strip_tags(str(st.get("brief_summary") or brief or snippet))[:900]
+                if has_garbled_text(st_brief) or is_language_mismatch(st_title, st_brief):
+                    st_brief = "" if is_language_mismatch(st_title, snippet) else snippet
+                st_cat = str(st.get("category") or cat or "global").strip()
+                if st_lang == "ar":
+                    st_cat = "local_eg"
+                elif st_cat not in VALID_CATEGORIES or st_cat == "personal_admin":
+                    st_cat = "global"
+                st_tag = str(st.get("topic_tag") or "").strip()
+                st_src = f"Email Digest · {sender}" if sender else "Email Digest"
+                st_cat, st_tag = enforce_category_and_topic(
+                    {
+                        "title": st_title,
+                        "brief_summary": st_brief,
+                        "source_name": st_src,
+                        "venue": "islam.akef@gmail.com",
+                        "language": st_lang,
+                        "scope_hint": st_cat,
+                    },
+                    st_cat,
+                    st_tag,
+                )
+                news_out.append({
+                    "title": st_title,
+                    "url": permalink,
+                    "raw_text": st_brief,
+                    "brief_summary": st_brief,
+                    "category": st_cat,
+                    "topic_tag": st_tag,
+                    "published_at": date_str,
+                    "scope_hint": st_cat,
+                    "language": st_lang,
+                    "source_name": st_src,
+                    "authors": sender,
+                    "venue": "islam.akef@gmail.com",
+                    "cited_by_count": 0,
+                })
+                digest_story_count += 1
 
     conn.commit()
-    return news_out, tasks_added, f"OK ({len(emails)} scanned, {len(news_out)} kept, {dropped_ads} ads dropped, +{tasks_added} tasks)"
+    return news_out, tasks_added, f"OK ({len(emails)} scanned, {kept_emails} kept -> {len(news_out)} items [{digest_story_count} digest stories], {dropped_ads} ads dropped, +{tasks_added} tasks)"
 
 
 def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tuple:
@@ -908,6 +1051,14 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
     tag = str(topic_tag or "").strip()
 
     # Step A — Strict Section Guardrails
+    is_email_digest = src_l.startswith("email digest")
+    is_job_alert_email = bool(re.search(r"(linkedin job|jobs-noreply@linkedin|glassdoor jobs|indeed|idealist|jobnotification)", src_l))
+    if is_job_alert_email:
+        cat = "personal_admin"
+    elif is_email_digest and (cat == "personal_admin" or scope_hint == "personal_admin"):
+        cat = "global"
+        scope_hint = "auto"
+
     if cat == "personal_admin" or scope_hint == "personal_admin":
         cat = "personal_admin"
     elif cat == "sports" or scope_hint == "sports":
@@ -929,6 +1080,7 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
 
         is_acad_source = bool(
             _SCIENCE_PAPER_HOSTS_RE.search(src_venue_l)
+            or src_l.strip() == "nature"
             or re.search(
                 r"(neurips|icml|iclr|ijcai|kdd|vldb|aaai|\bacm\b|\bieee\b|asist|ischools|\babet\b|"
                 r"springer nature|taylor & francis|scholarone|retraction watch|scholarly kitchen|"
@@ -942,11 +1094,11 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             hay,
         ))
         faith_source = bool(re.search(
-            r"(muslim central|yaqeen|seekersguidance|aboutislam|religion news|islam21c|\bisna\b|\bicna\b|unity muslims|mansfield islamic|muslim space|austin muslim|al-azhar & dar al-ifta|pew research — religion|mcssaustin)",
+            r"(muslim central|yaqeen|seekersguidance|aboutislam|religion news|islam21c|\bisna\b|\bicna\b|islamic society|muslim american society|mas dallas|unity muslims|mansfield islamic|muslim space|austin muslim|al-azhar & dar al-ifta|pew research — religion|mcssaustin|gainpeace)",
             src_l,
         ))
         culture_source = bool(re.search(
-            r"(poetry foundation|poets\.org|thrush poetry|literary hub|lithub|\baeon\b|marginalian|arablit|paris review|bbc culture|smithsonian|pushkin|art house dallas|dallas museum of art)",
+            r"(poetry foundation|poets\.org|thrush poetry|literary hub|lithub|\baeon\b|marginalian|arablit|paris review|bbc culture|smithsonian|pushkin|art house dallas|dallas museum of art|coldtowne)",
             src_l,
         ))
         health_source = bool(re.search(
@@ -954,15 +1106,15 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             src_l,
         ))
         tech_source = bool(re.search(
-            r"(techcrunch|microsoft news|intel developer|jetbrains|cloudflare|wired|theverge)",
+            r"(techcrunch|microsoft news|intel developer|jetbrains|cloudflare|wired|theverge|deeplearning\.ai|the batch|google blog|ux planet|neural notions|chatgpt|openai|anthropic)",
             src_l,
         ))
         tx_source = bool(re.search(
-            r"(denton record-chronicle|texas tribune|dfw & north texas|dallas makerspace|dallas morning news|kera news)",
+            r"(denton record-chronicle|texas tribune|dfw & north texas|dallas makerspace|dallas morning news|kera news|best of denton|texas aft)",
             src_l,
         ))
         us_nat_source = bool(re.search(
-            r"(^fbi\b|homeland security|\bdhs\b|u\.s\. department of state|state\.gov|\bcnbc\b|\bnpr\b|\bpbs\b|empower-retirement|empower\.com)",
+            r"(^fbi\b|homeland security|\bdhs\b|u\.s\. department of state|state\.gov|\bcnbc\b|\bnpr\b|\bpbs\b|\bwgbh\b|empower-retirement|empower\.com)",
             src_l,
         ))
         faith_text = bool(re.search(
@@ -970,27 +1122,30 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             hay,
         ))
         culture_text = bool(re.search(
-            r"\b(poetry|poem|poet|literary|novel|book review|museum|exhibition|cinema|film review|music review|eulogy|verse|heated rivalry|memoir|playwright|novelist|tv shows?)\b",
-            hay,
-        ))
-        health_text = bool(re.search(
-            r"\b(health|medical|hospital|patient|kidney|cancer|diabetes|vaccine|mental health|anxiety|therapy|depression|clinic|doctor|wellness|fitness|nutrition|disease|epidemic|who\b|medicare|medicaid|healthcare|surgery|ecmo|mortality|alzheimer)\b",
+            r"\b(poetry|poem|poet|literary|graphic novel|debut novel|book review|museum|exhibition|cinema|film review|music review|eulogy|verse|heated rivalry|memoir|playwright|novelist|tv shows?|shows? to watch|watch on tv|television|movies?|comedy|sketch|theater|theatre|good advice)\b",
             title_l,
         ))
+        health_text = bool(
+            re.search(r"\bWHO\b", title)
+            or re.search(
+                r"(\b(health|medical|hospital|patient|kidney|cancer|diabetes|vaccine|mental health|anxiety|therapy|depression|clinic|doctor|wellness|fitness|nutrition|disease|epidemic|world health organization|medicare|medicaid|healthcare|surgery|ecmo|mortality|alzheimer|autism|adhd|neurodivers|diagnosed|organ donor|polio|ebola|outbreak)\b|^well:\s)",
+                title_l,
+            )
+        )
         tech_text = bool(re.search(
-            r"\b(ai\b|artificial intelligence|llm|openai|anthropic|chatgpt|copilot|microsoft|apple|google|meta|nvidia|intel|amd|tesla|cybercab|roblox|software|cloud|cybersecurity|ransomware|phishing|hacking|semiconductor|chip law|chips|quantum|post-quantum|startup|silicon valley|ux design|5g|vran|saas)\b",
+            r"\b(ai\b|artificial intelligence|llm|openai|anthropic|chatgpt|copilot|microsoft|apple|google|meta|nvidia|intel|amd|tesla|cybercab|roblox|software|cloud|cybersecurity|ransomware|phishing|hacking|semiconductor|chip law|chips|quantum|post-quantum|startup|silicon valley|ux design|5g|vran|saas|dbdiagram|system architecture|superintelligence)\b",
             title_l,
         ))
         climate_sci_text = bool(re.search(
-            r"\b(climate|emissions|carbon|wildfire|ocean|glacier|biodiversity|conservation|ecosystem|astronomy|telescope|spacecraft|physics|chemistry|quantum mechanics|biology|ecology|higher ed|higher education|research funding|nsf grant|nih grant|tenure|faculty position|open rank professor|peer review|call for papers|workshop|conference)\b",
-            hay,
+            r"\b(climate|emissions|carbon|wildfire|ocean|glacier|biodiversity|conservation|ecosystem|astronomy|telescope|spacecraft|spacewalk|international space station|mars rover|exoplanet|black hole|asteroid|physics|chemistry|quantum mechanics|biology|ecology|mathematical mystery|theorem|formal foundation|distributed coordination|difference equations?|matrix dynamics|higher ed|higher education|research funding|nsf grant|nih grant|tenure|faculty position|open rank professor|peer review|call for papers|workshop|conference)\b",
+            title_l,
         ))
         tx_text = bool(re.search(
             r"\b(texas|dallas|denton|fort worth|dfw|plano|sanger|frisco|arlington|richardson|austin|houston|san antonio|ut austin|forty acres|twu|unt|utd|uta|smu)\b",
             title_l,
         ))
         mena_text = bool(re.search(
-            r"\b(gaza|palestin|israel|hebron|egypt|cairo|sinai|alexandria|jordan|lebanon|syria|iran|iraq|yemen|saudi|uae|qatar|kuwait|oman|bahrain|morocco|algeria|tunisia|libya|sudan|middle east|north africa|mena|arab|unrwa|baitulmaal)\b",
+            r"\b(gaza|palestin|israel|israeli|west bank|jerusalem|ramallah|nablus|tel aviv|hebron|egypt|cairo|sinai|alexandria|jordan|lebanon|syria|iran|iraq|yemen|saudi|uae|qatar|kuwait|oman|bahrain|morocco|algeria|tunisia|libya|sudan|middle east|north africa|mena|arab|hamas|hezbollah|houthi|idf|unrwa|baitulmaal)\b",
             title_l,
         ))
         humanitarian_un = bool(
@@ -1022,10 +1177,12 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
                 cat = "global"
         elif (faith_source and not (re.search(r"pew research", src_l) and tech_text and not faith_text)) or (faith_text and not is_acad_source):
             cat = "faith"
-        elif culture_source or (culture_text and not tech_text and not tx_source and not is_acad_source):
+        elif culture_source:
             cat = "culture"
         elif scope_hint == "health" or health_source or (health_text and not cat.startswith("science")):
             cat = "health"
+        elif culture_text and not tech_text and not tx_source and not is_acad_source:
+            cat = "culture"
         elif (tx_source or tx_text) and not (tech_text and "roblox" in title_l):
             # Local Texas campus/community news stays in local_us unless it's pure research funding -> science
             if re.search(r"\b(research grant|nsf grant|nih grant|open rank professor|call for papers|tenure-track)\b", hay):
@@ -1106,9 +1263,16 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
         return cat, "Texas State, Economy & Civic"
 
     if cat == "regional":
+        us_domestic_in_title = bool(re.search(r"\b(texas|fbi|dhs|ice|u\.s\.|trump|biden|congress|senate|mass\.|boston)\b", title_l))
+        mena_pat = r"\b(gaza|palestin|israel|israeli|west bank|jerusalem|ramallah|nablus|tel aviv|hebron|egypt|cairo|sinai|jordan|lebanon|syria|iran|iraq|yemen|saudi|uae|qatar|kuwait|oman|bahrain|morocco|algeria|tunisia|libya|sudan|middle east|north africa|mena|arab|hamas|hezbollah|houthi|idf)\b"
+        mena_in_title = bool(re.search(mena_pat, title_l))
+        if mena_in_title and not (us_domestic_in_title and not re.search(r"\b(gaza|palestin|israel|israeli|west bank|jerusalem|iran|iraq|yemen|syria|lebanon|egypt|saudi|jordan|houthi|hamas|hezbollah|mena)\b", title_l)):
+            return cat, "Middle East & North Africa (MENA)"
+        if us_domestic_in_title and not mena_in_title and tag == "Middle East & North Africa (MENA)":
+            tag = ""
         if tag in SECTION_TOPICS["regional"]:
             return cat, tag
-        if re.search(r"\b(gaza|palestin|israel|hebron|egypt|cairo|sinai|jordan|lebanon|syria|iran|iraq|yemen|saudi|uae|qatar|kuwait|oman|bahrain|morocco|algeria|tunisia|libya|sudan|middle east|north africa|mena|arab)\b", hay):
+        if re.search(mena_pat, hay) and not (us_domestic_in_title and not mena_in_title):
             return cat, "Middle East & North Africa (MENA)"
         if re.search(r"\b(roth ira|401\(k\)|fsa|econom|market|invest|inflation|bank|financ|jobs|tariff|crypto|coinbase|bitcoin|stock|capital goods|dollar|treasury|budget|revenue|mortgage|advisor|tax|cnbc|empower)\b", hay):
             return cat, "US Economy & Finance"
@@ -1172,9 +1336,11 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
         return cat, "Literature, Books & Essays"
 
     # global (outside US & MENA, plus Humanitarian & UN Affairs)
+    if re.search(r"\b(weapon|missile|drone strike|counterterrorism|counter-terrorism|terrorism)\b", title_l):
+        return cat, "International Security & Counter-Terrorism"
     if tag in SECTION_TOPICS["global"]:
         return cat, tag
-    if re.search(r"\b(counterterrorism|counter-terrorism|terrorism|unoct|police|crown court|arrest|attack|extremism|cbrn|security|nato|defense)\b", hay):
+    if re.search(r"\b(counterterrorism|counter-terrorism|terrorism|unoct|police|crown court|arrest|attack|extremism|cbrn|security|nato|defense|ukraine|russia|weapon|missile|drone strike|war|military|strikes?)\b", hay):
         return cat, "International Security & Counter-Terrorism"
     if re.search(r"(un news|unhcr|unrwa|international rescue|world central kitchen|amnesty|baitulmaal|basmah)", src_l) or re.search(r"\b(united nations|\bun\b|unhcr|unrwa|unicef|humanitarian|refugees?|famine|displaced|crisis relief|relief aid)\b", hay):
         return cat, "Humanitarian & UN Affairs"
@@ -1183,7 +1349,186 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
     return cat, "Geopolitics & Diplomacy"
 
 
-def local_categorize_and_summarize(item: dict, keywords: list, themes: list = None) -> dict:
+_GENERIC_CLICKED_DOMAINS = {
+    "watchit.com", "yahoo.com", "proton.me", "amazon.eg", "alahlynet.com.eg",
+    "orange.eg", "postscanmail.com", "app.postscanmail.com", "grammarly.com",
+    "filerev.com", "my.filerev.com", "one.google.com", "search.google.com",
+    "aistudio.google.com", "cloud.google.com", "utexas.edu",
+}
+
+
+def build_profile_matcher(profile: dict, conn: sqlite3.Connection = None) -> dict:
+    """
+    Compiles data/interest_profile.json (keywords, core_themes focus/search_query,
+    companies_and_orgs) plus non-utility clicked/pinned portal_bookmarks into a
+    reusable, tokenized affinity scorer.
+    """
+    prof = profile or {}
+    org_patterns = []
+    seen_orgs = set()
+    for org in (prof.get("companies_and_orgs") or []):
+        o = str(org or "").strip()
+        if len(o) < 3 or o.lower() in seen_orgs:
+            continue
+        seen_orgs.add(o.lower())
+        org_patterns.append((o, re.compile(rf"\b{re.escape(o)}\b", re.I)))
+
+    raw_phrases = []
+    for kw in (prof.get("news_keywords") or []) + (prof.get("research_keywords") or []):
+        s = str(kw or "").strip()
+        if s:
+            raw_phrases.append(s)
+    for t in (prof.get("core_themes") or []):
+        if isinstance(t, dict):
+            for field in ("topic", "search_query", "focus"):
+                s = str(t.get(field) or "").strip()
+                if s:
+                    raw_phrases.append(s)
+
+    phrases = []
+    seen_phrases = set()
+    for s in raw_phrases:
+        sl = s.lower()
+        if sl in seen_phrases:
+            continue
+        seen_phrases.add(sl)
+        toks = title_tokens(s)
+        if toks:
+            phrases.append((sl, toks))
+
+    clicked_domains = {}
+    clicked_tokens = set()
+    clicked_labels = []
+    if conn is not None:
+        try:
+            bm_rows = conn.execute(
+                """
+                SELECT title, domain, url, pinned, click_count
+                FROM portal_bookmarks
+                WHERE click_count > 0 OR pinned = 1
+                ORDER BY click_count DESC, pinned DESC
+                LIMIT 80
+                """
+            ).fetchall()
+            excluded = {d.lower() for d in (UTILITY_NON_NEWS_DOMAINS | IGNORED_DOMAINS | _GENERIC_CLICKED_DOMAINS)}
+            for btitle, bdom, burl, bpinned, bclicks in bm_rows:
+                dom = str(bdom or "").strip().lower().removeprefix("www.")
+                if not dom and burl:
+                    dom = urllib.parse.urlparse(str(burl)).netloc.lower().removeprefix("www.")
+                if not dom or dom in excluded or re.match(r"^\d{1,3}(\.\d{1,3}){3}$", dom) or any(dom.endswith("." + ex) for ex in ("google.com", "live.com", "yahoo.com", "proton.me", "amazon.eg")):
+                    continue
+                if re.search(r"(@|mail|inbox|account|bank|login)", str(btitle or ""), re.I):
+                    continue
+                clicks = max(0, int(bclicks or 0))
+                pinned = bool(bpinned)
+                weight = min(10.0, math.log1p(clicks) * 2.5 + (3.0 if pinned else 0.0))
+                if weight <= 0:
+                    continue
+                clicked_domains[dom] = max(clicked_domains.get(dom, 0.0), round(weight, 2))
+                for tok in title_tokens(str(btitle or "")):
+                    if len(tok) >= 4:
+                        clicked_tokens.add(tok)
+                lbl = str(btitle or "").strip()
+                if lbl and lbl not in clicked_labels and len(clicked_labels) < 10:
+                    clicked_labels.append(lbl)
+        except Exception:
+            pass
+
+    return {
+        "org_patterns": org_patterns,
+        "phrases": phrases,
+        "clicked_domains": clicked_domains,
+        "clicked_tokens": clicked_tokens,
+        "clicked_labels": clicked_labels,
+    }
+
+
+def score_profile_affinity(title: str, text: str, url: str, source_name: str, matcher: dict) -> dict:
+    """
+    Scores an item against the compiled profile matcher using tokenized phrase matching,
+    tracked organizations (companies_and_orgs), and non-utility clicked/pinned bookmarks.
+    """
+    if not matcher:
+        return {"phrase_score": 0.0, "org_score": 0.0, "click_score": 0.0, "preselect_score": 0.0, "rank_boost": 0.0}
+    hay_l = f"{title} {text}".lower()
+    hay_tokens = title_tokens(f"{title} {text}")
+
+    phrase_score = 0.0
+    for pl, ptoks in (matcher.get("phrases") or []):
+        if len(ptoks) == 1:
+            if ptoks & hay_tokens:
+                phrase_score += 4.0
+        else:
+            if len(pl) <= 60 and pl in hay_l:
+                phrase_score += 8.0
+            else:
+                ov = len(ptoks & hay_tokens)
+                if ov >= 2 and (ov / float(len(ptoks))) >= 0.5:
+                    phrase_score += 5.0 * (ov / float(len(ptoks)))
+        if phrase_score >= 28.0:
+            phrase_score = 28.0
+            break
+
+    org_score = 0.0
+    for _oname, oreg in (matcher.get("org_patterns") or []):
+        if oreg.search(hay_l):
+            org_score += 10.0
+            if org_score >= 20.0:
+                org_score = 20.0
+                break
+
+    click_score = 0.0
+    dom = ""
+    if url:
+        dom = urllib.parse.urlparse(str(url)).netloc.lower().removeprefix("www.")
+    src_l = str(source_name or "").lower()
+    for cdom, cw in (matcher.get("clicked_domains") or {}).items():
+        if (dom and (dom == cdom or dom.endswith("." + cdom))) or (len(cdom) >= 5 and cdom.split(".")[0] in src_l and cdom in src_l):
+            click_score += cw
+            break
+    if matcher.get("clicked_tokens") and len(hay_tokens & matcher["clicked_tokens"]) >= 2:
+        click_score += 4.0
+    click_score = min(12.0, click_score)
+
+    preselect_score = min(60.0, phrase_score + org_score + click_score)
+    rank_boost = min(14.0, phrase_score * 0.32 + org_score * 0.5 + click_score * 0.6)
+    return {
+        "phrase_score": round(phrase_score, 2),
+        "org_score": round(org_score, 2),
+        "click_score": round(click_score, 2),
+        "preselect_score": round(preselect_score, 2),
+        "rank_boost": round(rank_boost, 2),
+    }
+
+
+def format_profile_context(profile: dict, matcher: dict = None) -> str:
+    """Formats a compact, high-signal profile block including theme focus, orgs, and clicked bookmarks."""
+    prof = profile or {}
+    summary = str(prof.get("semantic_summary") or "").strip()[:650]
+    theme_lines = []
+    for t in (prof.get("core_themes") or [])[:12]:
+        if isinstance(t, dict) and t.get("topic"):
+            focus = str(t.get("focus") or "").strip()
+            theme_lines.append(f"{str(t['topic']).strip()}: {focus}" if focus else str(t["topic"]).strip())
+    themes_str = "; ".join(theme_lines)[:900]
+    orgs_str = ", ".join(str(o).strip() for o in (prof.get("companies_and_orgs") or [])[:25] if str(o).strip())[:450]
+    bm_domains = ", ".join(str(d).strip() for d in (prof.get("bookmark_domains") or [])[:16] if str(d).strip())[:380]
+    priority_kws = ", ".join(dict.fromkeys(
+        [str(k).strip() for k in (prof.get("news_keywords") or []) + (prof.get("research_keywords") or []) if str(k).strip()]
+    ))[:700]
+    parts = [
+        f"Summary: {summary}" if summary else "",
+        f"Core themes & focus: {themes_str}" if themes_str else "",
+        f"Tracked organizations: {orgs_str}" if orgs_str else "",
+        f"Bookmark domains: {bm_domains}" if bm_domains else "",
+        f"Priority keywords: {priority_kws}" if priority_kws else "",
+    ]
+    if matcher and matcher.get("clicked_labels"):
+        parts.append("High-affinity bookmarks (clicked/pinned): " + ", ".join(matcher["clicked_labels"][:10]))
+    return "\n".join(p for p in parts if p)
+
+
+def local_categorize_and_summarize(item: dict, keywords: list, themes: list = None, matcher: dict = None) -> dict:
     hint = item.get("scope_hint") or "auto"
     if hint == "science_events":
         cat = "science_latest"
@@ -1208,9 +1553,9 @@ def local_categorize_and_summarize(item: dict, keywords: list, themes: list = No
         last_period = max(cut.rfind(". "), cut.rfind("؟ "), cut.rfind("۔ "), cut.rfind("، "))
         raw = (cut[: last_period + 1] if last_period > 220 else cut.rsplit(" ", 1)[0] + "…").strip()
 
-    hay = f"{item.get('title', '')} {raw}".lower()
-    hits = sum(1 for kw in keywords if kw and kw.lower() in hay)
-    score = min(98, 28 + hits * 14 + (12 if item.get("cited_by_count", 0) > 10 else 0))
+    eff_matcher = matcher or build_profile_matcher({"news_keywords": keywords, "core_themes": themes or []})
+    aff = score_profile_affinity(item.get("title", ""), raw, item.get("url", ""), item.get("source_name", ""), eff_matcher)
+    score = min(98, int(round(26 + aff["preselect_score"] + (12 if item.get("cited_by_count", 0) > 10 else 0))))
 
     cat, topic_tag = enforce_category_and_topic({**item, "brief_summary": raw}, cat, "")
     return {"brief_summary": raw, "category": cat, "relevance_score": score, "topic_tag": topic_tag}
@@ -1231,20 +1576,21 @@ PRESELECT_CAPS = {
 }
 
 
-def preselect_candidates_for_gemini(items: list, profile: dict) -> list:
+def preselect_candidates_for_gemini(items: list, profile: dict, conn: sqlite3.Connection = None) -> list:
     """
     Cheaply scores and trims large brand-new candidate pools down to ~200 items max
-    before calling Gemini, avoiding free-tier RPM/daily quota exhaustion.
+    before calling Gemini, using tokenized profile/org/bookmark-click matching.
     """
     if len(items) <= 200:
         return items
     themes = profile.get("core_themes") or []
     keywords = [str(k) for k in (profile.get("news_keywords") or []) + (profile.get("research_keywords") or [])]
+    matcher = build_profile_matcher(profile, conn)
     today_ed = datetime.now().strftime("%Y-%m-%d")
 
     buckets = {}
     for it in items:
-        est = local_categorize_and_summarize(it, keywords, themes)
+        est = local_categorize_and_summarize(it, keywords, themes, matcher=matcher)
         cat = est["category"]
         bucket = "science" if cat.startswith("science") else cat
         fresh = _freshness_bonus(it.get("published_at", ""), today_ed)
@@ -1279,20 +1625,16 @@ def preselect_candidates_for_gemini(items: list, profile: dict) -> list:
     return kept
 
 
-def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> list:
+def summarize_and_categorize_batch(items: list, profile: dict, api_key: str, conn: sqlite3.Connection = None) -> list:
     themes = profile.get("core_themes") or []
     keywords = [str(k) for k in (profile.get("news_keywords") or []) + (profile.get("research_keywords") or [])]
+    matcher = build_profile_matcher(profile, conn)
     if not api_key or not items:
-        return [local_categorize_and_summarize(it, keywords, themes) for it in items]
+        return [local_categorize_and_summarize(it, keywords, themes, matcher=matcher) for it in items]
 
     out = [None] * len(items)
     batch_size = 30
-    summary_ctx = str(profile.get("semantic_summary") or "")[:650]
-    theme_names = ", ".join(str(t.get("topic") or "").strip() for t in themes if isinstance(t, dict) and t.get("topic"))[:500]
-    bm_domains = ", ".join(str(d) for d in (profile.get("bookmark_domains") or [])[:16])[:400]
-    priority_kws = ", ".join(dict.fromkeys(
-        [str(k).strip() for k in (profile.get("news_keywords") or []) + (profile.get("research_keywords") or []) if str(k).strip()]
-    ))[:650]
+    profile_ctx = format_profile_context(profile, matcher)
     # Separate items by native headline language so Gemini NEVER mixes/translates AR <-> EN in one batch
     ar_indices = [i for i, it in enumerate(items) if is_natively_arabic(it.get("title", ""))]
     en_indices = [i for i, it in enumerate(items) if not is_natively_arabic(it.get("title", ""))]
@@ -1321,10 +1663,7 @@ def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> 
             for orig_idx in batch_indices
         ]
         prompt = f"""You are a concise, informative executive news editor summarizing and ranking items for Dr. Islam Akef Ebeid.
-User profile: {summary_ctx}
-Core diverse themes: {theme_names}
-Bookmark domains: {bm_domains}
-Priority keywords: {priority_kws}
+{profile_ctx}
 
 {lang_rule}
 
@@ -1369,7 +1708,7 @@ Return ONLY JSON: {{"items":[{{"i":0,"brief_summary":"...","category":"global","
 ITEMS:
 {json.dumps(payload, ensure_ascii=False)}"""
         try:
-            res = call_gemini_json(api_key, prompt, timeout=45)
+            res = call_gemini_json(api_key, prompt, timeout=45, tier="bulk")
             raw_rows = res if isinstance(res, list) else (res.get("items") if isinstance(res, dict) else [])
             rows = []
             for row in raw_rows or []:
@@ -1377,7 +1716,7 @@ ITEMS:
                     continue
                 idx = int(row.get("i", -1))
                 if 0 <= idx < len(items):
-                    local_fb = local_categorize_and_summarize(items[idx], keywords, themes)
+                    local_fb = local_categorize_and_summarize(items[idx], keywords, themes, matcher=matcher)
                     cat = str(row.get("category") or "").strip()
                     if cat not in VALID_CATEGORIES:
                         cat = local_fb["category"]
@@ -1418,7 +1757,7 @@ ITEMS:
 
     for idx, val in enumerate(out):
         if val is None:
-            out[idx] = local_categorize_and_summarize(items[idx], keywords, themes)
+            out[idx] = local_categorize_and_summarize(items[idx], keywords, themes, matcher=matcher)
     return out
 
 
@@ -1456,14 +1795,20 @@ def _freshness_bonus(published_at: str, edition_date: str) -> float:
         return 0.0
 
 
-def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
+def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str, profile: dict = None):
     """
     Re-ranks today's edition within each category using:
-      1. Composite score = relevance + freshness_bonus + bookmark_origin_bonus (+ citation log boost for SOTA)
+      1. Composite score = (relevance * 1.35) + profile_click_affinity + freshness_bonus + bookmark_origin_bonus (+ citation log boost for SOTA)
       2. Near-duplicate story suppression (title Jaccard >= 0.55 -> rank_position = 9999)
       3. Greedy MMR diversity selection across topic_tag, source_name, and title overlap
          with a soft per-source cap on pass 1 (3 news/RSS, 4 academic APIs).
     """
+    if profile is None and PROFILE_PATH.exists():
+        try:
+            profile = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            profile = {}
+    matcher = build_profile_matcher(profile or {}, conn)
     cur = conn.cursor()
     src_origins = {
         r[0]: (r[1] or "")
@@ -1471,7 +1816,7 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
     }
     rows = cur.execute(
         """
-        SELECT id, source_id, source_name, title, category, cited_by_count, published_at, relevance_score, topic_tag
+        SELECT id, source_id, source_name, title, category, cited_by_count, published_at, relevance_score, topic_tag, url, brief_summary
         FROM news_items
         WHERE edition_date = ?
         """,
@@ -1493,14 +1838,15 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
 
         scored = []
         for r in items:
-            iid, sid, sname, title, raw_cat, cites, pub, rel, ttag = r
+            iid, sid, sname, title, raw_cat, cites, pub, rel, ttag, url, brief = r
             origin = src_origins.get(sid, "")
             bm_bonus = 6.0 if origin in ("bookmark", "bookmark_discovered") else 0.0
             fresh_bonus = _freshness_bonus(pub, edition_date)
             cite_bonus = min(15.0, math.log10(max(0, int(cites or 0)) + 1) * 5.0) if (raw_cat == "science_sota" or int(cites or 0) > 0) else 0.0
             sota_bonus = 4.0 if raw_cat == "science_sota" else 0.0
             event_bonus = 3.0 if (ttag or "").strip() == EVENTS_TOPIC else 0.0
-            comp = float(rel or 50) + fresh_bonus + bm_bonus + cite_bonus + sota_bonus + event_bonus
+            aff = score_profile_affinity(title or "", brief or "", url or "", sname or "", matcher)
+            comp = (float(rel or 50) * 1.35) + aff["rank_boost"] + fresh_bonus + bm_bonus + cite_bonus + sota_bonus + event_bonus
             scored.append({
                 "id": iid,
                 "source": (sname or "").strip() or "unknown",
@@ -1669,15 +2015,26 @@ def reclassify_and_clean_existing(conn: sqlite3.Connection) -> tuple:
             brief_s = brief or ""
             clean_lang = "ar" if is_natively_arabic(title_s) else "en"
             clean_brief = "" if is_language_mismatch(title_s, brief_s) else brief_s
+            sname_l = (sname or "").strip().lower()
+            is_job_alert_email = bool(re.search(r"(linkedin job|jobs-noreply@linkedin|glassdoor jobs|indeed|idealist|jobnotification)", sname_l))
+            is_email_digest = sname_l.startswith("email digest")
+            if is_job_alert_email:
+                eff_scope = "personal_admin"
+                eff_cat = "personal_admin"
+                eff_tag = ""
+            else:
+                eff_scope = "auto" if is_email_digest else src_scopes.get(sid, "")
+                eff_cat = "global" if (is_email_digest and (cat or "") == "personal_admin") else (cat or "global")
+                eff_tag = "" if (is_email_digest and (cat or "") == "personal_admin") else (ttag or "")
             item_dict = {
                 "title": title_s,
                 "brief_summary": clean_brief,
                 "source_name": sname or "",
                 "venue": venue or "",
                 "language": clean_lang,
-                "scope_hint": src_scopes.get(sid, ""),
+                "scope_hint": eff_scope,
             }
-            new_cat, new_tag = enforce_category_and_topic(item_dict, cat or "global", ttag or "")
+            new_cat, new_tag = enforce_category_and_topic(item_dict, eff_cat, eff_tag)
             if (
                 new_cat != (cat or "")
                 or new_tag != (ttag or "")
@@ -1701,12 +2058,16 @@ def reclassify_and_clean_existing(conn: sqlite3.Connection) -> tuple:
     return len(delete_ids), reclassified
 
 
-def _canonical_url_key(url: str) -> str:
+def _canonical_url_key(url: str, title: str = "") -> str:
     u = str(url or "").strip().lower()
     if not u or u == "#" or u.startswith("gmail://"):
         return ""
     if "mail.google.com/" in u and "#" in u:
-        return u.split("?", 1)[0].rstrip("/")
+        base = u.split("?", 1)[0].rstrip("/")
+        if title:
+            nt = norm_title_key(title)
+            return f"{base}|{nt}" if nt else base
+        return base
     return u.split("#", 1)[0].split("?", 1)[0].rstrip("/")
 
 
@@ -1736,7 +2097,7 @@ def deduplicate_edition_globally(conn: sqlite3.Connection, edition_date: str) ->
     kept_tokens = []
     suppress_ids = []
     for iid, ed, cat, ttag, url, title, rpos, rel in rows:
-        uk = _canonical_url_key(url)
+        uk = _canonical_url_key(url, title)
         tk = norm_title_key(title or "")
         toks = title_tokens(title or "")
         is_dup = False
@@ -1777,7 +2138,7 @@ def verify_no_duplicates_in_db(conn: sqlite3.Connection, edition_date: str) -> d
     dup_urls = []
     dup_titles = []
     for iid, cat, ttag, url, title in rows:
-        uk = _canonical_url_key(url)
+        uk = _canonical_url_key(url, title)
         tk = norm_title_key(title or "")
         if uk:
             if uk in seen_urls:
@@ -1911,7 +2272,9 @@ def build_main_story(conn: sqlite3.Connection, edition_date: str, profile: dict,
     if not rows:
         return {}
 
-    # Score candidates with multi-source cluster boost
+    # Score candidates with relevance weighting, profile/org/click affinity, and multi-source cluster boost
+    matcher = build_profile_matcher(profile or {}, conn)
+    profile_ctx = format_profile_context(profile or {}, matcher)
     tok_list = [title_tokens(r[2] or "") for r in rows]
     scored = []
     for idx, r in enumerate(rows):
@@ -1920,7 +2283,8 @@ def build_main_story(conn: sqlite3.Connection, edition_date: str, profile: dict,
         cat_bonus = {"global": 10.0, "regional": 8.0, "tech": 6.0, "health": 6.0, "science_latest": 5.0, "science_sota": 6.0, "local_us": 3.0}.get(cat, 0.0)
         cluster_sz = sum(1 for j, t in enumerate(tok_list) if j != idx and tok_list[idx] and jaccard_sim(tok_list[idx], t) >= 0.28)
         fresh = _freshness_bonus(r[7] or "", edition_date)
-        scored.append((rel + cat_bonus + fresh + min(12.0, cluster_sz * 4.0), idx, r))
+        aff = score_profile_affinity(r[2] or "", r[4] or "", r[3] or "", r[1] or "", matcher)
+        scored.append(((rel * 1.25) + aff["rank_boost"] + cat_bonus + fresh + min(12.0, cluster_sz * 4.0), idx, r))
     scored.sort(key=lambda x: -x[0])
     top_cands = scored[:20]
 
@@ -1940,9 +2304,13 @@ def build_main_story(conn: sqlite3.Connection, edition_date: str, profile: dict,
             for k, c in enumerate(top_cands)
         ]
         prompt = f"""You are the Editor-in-Chief of Dr. Islam Akef Ebeid's Morning News broadsheet.
+READER INTEREST PROFILE:
+{profile_ctx}
+
 Pick the SINGLE most important, high-impact story of the day from the candidates below to lead the entire front page as the "Main Story".
-Prefer major geopolitical, global security, economic, AI/technology, health, or landmark scientific developments over minor local items or job postings.
+Balance major global, geopolitical, security, economic, AI/technology, health, or landmark scientific significance WITH relevance to Dr. Ebeid's core themes, tracked organizations, and research/civic focus above. Avoid minor local items or job postings.
 Include any genuinely related candidates as `related_indices` (0 to 4 indices).
+Tailor `why_it_matters` specifically to how this story affects Dr. Ebeid's research, academic, industry, or civic perspective.
 
 CRITICAL: Write strictly in polished ENGLISH (never Arabic).
 Return ONLY JSON with this exact shape:
@@ -1967,7 +2335,7 @@ Return ONLY JSON with this exact shape:
 CANDIDATES:
 {json.dumps(cand_payload, ensure_ascii=False)}"""
         try:
-            res = call_gemini_json(api_key, prompt, timeout=45)
+            res = call_gemini_json(api_key, prompt, timeout=55, tier="strong")
             if isinstance(res, dict) and res.get("headline") and res.get("long_brief"):
                 lead_i = int(res.get("lead_index") or 0)
                 if not (0 <= lead_i < len(top_cands)):
@@ -2092,6 +2460,7 @@ def run_pipeline(args):
         now_iso = datetime.now().isoformat(timespec="seconds")
 
         if args.build_main_story_only:
+            rank_edition_with_diversity(conn, edition_date, profile)
             deduplicate_edition_globally(conn, edition_date)
             build_main_story(conn, edition_date, profile, api_key)
             verify_no_duplicates_in_db(conn, edition_date)
@@ -2102,7 +2471,7 @@ def run_pipeline(args):
                 subprocess.run(sync_cmd, cwd=str(REPO_ROOT), check=True)
             return
 
-        if args.reclassify_existing and not args.fetch_events_only and not args.fetch_sports_only:
+        if args.reclassify_existing and not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_email_only:
             deleted, changed = reclassify_and_clean_existing(conn)
             print(f"[OK] Cleaned {deleted} garbled/junk row(s) and reclassified {changed} recent row(s) into canonical topics.")
             # Skip full fetch when only reclassifying existing items
@@ -2148,6 +2517,14 @@ def run_pipeline(args):
                 """
                 SELECT * FROM newssources
                 WHERE enabled = 1 AND scope_hint IN ('faith', 'culture')
+                ORDER BY id
+                """
+            ).fetchall()
+        elif args.fetch_email_only:
+            sources = conn.execute(
+                """
+                SELECT * FROM newssources
+                WHERE enabled = 1 AND source_type = 'email_inbox'
                 ORDER BY id
                 """
             ).fetchall()
@@ -2271,7 +2648,7 @@ def run_pipeline(args):
                 if args.skip_email:
                     status = "Skipped (--skip-email)"
                 else:
-                    fetched, added, status = fetch_and_process_email(conn, api_key, edition_date)
+                    fetched, added, status = fetch_and_process_email(conn, api_key, edition_date, profile=profile)
                     email_tasks_added += added
                     for f in fetched:
                         f["source_id"] = sid
@@ -2313,10 +2690,10 @@ def run_pipeline(args):
             f"[INFO] Fetched {len(all_candidates)} raw items -> {len(deduped)} brand-new items "
             f"(skipped {skipped_prior} prior-edition repeats, {skipped_today} already saved today). Summarizing & categorizing..."
         )
-        if not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_faith_culture_only and not args.fetch_new_desks_only:
-            deduped = preselect_candidates_for_gemini(deduped, profile)
+        if not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_faith_culture_only and not args.fetch_new_desks_only and not args.fetch_email_only:
+            deduped = preselect_candidates_for_gemini(deduped, profile, conn)
         t_gem = time.time()
-        enriched = summarize_and_categorize_batch(deduped, profile, api_key)
+        enriched = summarize_and_categorize_batch(deduped, profile, api_key, conn)
         print(f"[TIME] Gemini summarize/categorize: {time.time() - t_gem:.1f}s (total pipeline: {time.time() - t_start:.1f}s)")
 
         saved = 0
@@ -2360,7 +2737,7 @@ def run_pipeline(args):
         if args.reclassify_existing:
             deleted, changed = reclassify_and_clean_existing(conn)
             print(f"[OK] Cleaned {deleted} garbled/junk row(s) and reclassified {changed} recent row(s) into canonical topics.")
-        rank_edition_with_diversity(conn, edition_date)
+        rank_edition_with_diversity(conn, edition_date, profile)
         deduped_cnt = deduplicate_edition_globally(conn, edition_date)
         build_main_story(conn, edition_date, profile, api_key)
         verify_no_duplicates_in_db(conn, edition_date)
@@ -2414,6 +2791,7 @@ def main():
     parser.add_argument("--rebuild-profile", action="store_true", help="Force regenerate data/interest_profile.json")
     parser.add_argument("--rescan-bookmarks", action="store_true", help="Re-probe all bookmark domains for news/RSS feeds")
     parser.add_argument("--reclassify-existing", action="store_true", help="Clean garbled/junk items and reclassify recent editions into canonical topics")
+    parser.add_argument("--fetch-email-only", action="store_true", help="Fetch and process only the Gmail inbox source")
     parser.add_argument("--fetch-events-only", action="store_true", help="Fetch only science_events and UTF-8 IslamWeb feeds")
     parser.add_argument("--fetch-sports-only", action="store_true", help="Fetch only sports feeds (Soccer, Basketball, Ping Pong, Karate)")
     parser.add_argument("--fetch-faith-culture-only", action="store_true", help="Fetch only Faith & Religion and Culture & Poetry feeds")

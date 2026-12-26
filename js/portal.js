@@ -15799,6 +15799,9 @@ ${JSON.stringify(payload)}`;
         });
     }
 
+    const _morningTopicFilters = {};
+    const _morningDeskRenderState = new Map();
+
     function renderConsolidatedMorningNews() {
         const mn = getConsolidatedMorningNews();
         const updEl = document.getElementById('np-updated');
@@ -15892,6 +15895,9 @@ ${JSON.stringify(payload)}`;
             const showJumpBar = Boolean(opts.showJumpBar);
             const showSotaBadge = Boolean(opts.showSotaBadge);
 
+            // Store desk render state so filter pill clicks persist across re-renders
+            if (el.id) _morningDeskRenderState.set(el.id, { el, list, emptyMsg, opts });
+
             // Group cleanly by canonical topic_tag (preserving rank order across groups)
             const groupMap = new Map();
             const groups = [];
@@ -15905,14 +15911,23 @@ ${JSON.stringify(payload)}`;
                 groupMap.get(topic).items.push(it);
             });
 
+            // Resolve active subcategory filter for this desk
+            let activeTopic = (el.id && _morningTopicFilters[el.id]) ? _morningTopicFilters[el.id] : null;
+            if (activeTopic && !groupMap.has(activeTopic)) {
+                activeTopic = null;
+                if (el.id) _morningTopicFilters[el.id] = null;
+            }
+            const visibleGroups = activeTopic ? groups.filter(g => g.topic === activeTopic) : groups;
+
             // Build contiguous primary stream and reserve queues (per-topic + global)
             const orderedPrimary = [];
             const reserveByTopic = new Map();
             const reserveAll = [];
             const usedIds = new Set();
-            groups.forEach((grp) => {
-                const pItems = grp.items.slice(0, primaryPerTopic);
-                const rItems = grp.items.slice(primaryPerTopic);
+            visibleGroups.forEach((grp) => {
+                const effectivePrimaryPerTopic = activeTopic ? grp.items.length : primaryPerTopic;
+                const pItems = grp.items.slice(0, effectivePrimaryPerTopic);
+                const rItems = grp.items.slice(effectivePrimaryPerTopic);
                 pItems.forEach((it) => {
                     orderedPrimary.push({ item: it, topic: grp.topic });
                     usedIds.add(it.id);
@@ -15940,6 +15955,10 @@ ${JSON.stringify(payload)}`;
             if (showJumpBar && groups.length > 1) {
                 jumpBarEl = document.createElement('div');
                 jumpBarEl.className = 'np-topic-jumpbar';
+                if (isRtl) {
+                    jumpBarEl.setAttribute('dir', 'rtl');
+                    jumpBarEl.setAttribute('lang', 'ar');
+                }
                 el.appendChild(jumpBarEl);
             }
 
@@ -16045,67 +16064,39 @@ ${JSON.stringify(payload)}`;
                 node.textContent = String(topicCounts.get(t) || 0);
             });
             if (jumpBarEl) {
-                jumpBarEl.innerHTML = groups.map((grp) => {
-                    const gid = slugifyTopicId(idPrefix || 'np-topic-', grp.topic);
+                const allLabel = isRtl ? 'الكل' : 'All';
+                const allBtn = `<button type="button" class="np-topic-jump${!activeTopic ? ' is-active' : ''}" data-desk-id="${escapeHtml(el.id || '')}" data-topic="__all__">${allLabel} <span>(${sorted.length})</span></button>`;
+                const groupBtns = groups.map((grp) => {
                     const isEvents = grp.topic === EVENTS_TOPIC_LABEL;
-                    const cls = `np-topic-jump${isEvents ? ' is-events' : ''}`;
-                    const cnt = topicCounts.get(grp.topic) || 0;
-                    return `<a class="${cls}" href="#${escapeHtml(gid)}" onclick="event.preventDefault(); scrollToNewsSection('${escapeHtml(gid)}')">${escapeHtml(grp.topic)} <span>(${cnt})</span></a>`;
+                    const isOn = activeTopic === grp.topic;
+                    const cls = `np-topic-jump${isEvents ? ' is-events' : ''}${isOn ? ' is-active' : ''}`;
+                    const cnt = grp.items.length;
+                    return `<button type="button" class="${cls}" data-desk-id="${escapeHtml(el.id || '')}" data-topic="${escapeHtml(grp.topic)}">${escapeHtml(grp.topic)} <span>(${cnt})</span></button>`;
                 }).join('');
+                jumpBarEl.innerHTML = allBtn + groupBtns;
+                jumpBarEl.querySelectorAll('button.np-topic-jump').forEach((btn) => {
+                    btn.addEventListener('click', () => {
+                        const picked = btn.getAttribute('data-topic') || '__all__';
+                        const deskId = btn.getAttribute('data-desk-id') || el.id;
+                        if (!deskId) return;
+                        if (picked === '__all__' || _morningTopicFilters[deskId] === picked) {
+                            _morningTopicFilters[deskId] = null;
+                        } else {
+                            _morningTopicFilters[deskId] = picked;
+                        }
+                        renderContinuousBroadsheet(el, list, emptyMsg, opts);
+                        if (el.getBoundingClientRect().top < 72) {
+                            const scrollTarget = el.closest('.np-desk') || el;
+                            scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }
+                    });
+                });
             }
 
             // Bottom-flush flex micro-justification for tight residual gaps
             applyBottomFlushJustification(colsArr, 140);
 
             return { colsWrap, colsArr, colLastTopic, reserveByTopic, usedIds, isRtl, showSotaBadge, maxCols };
-        };
-
-        const equalizeLocalDeskColumns = (usMeta, egMeta) => {
-            if (!usMeta.colsArr.length || !egMeta.colsArr.length || (window.innerWidth || 1280) < 1024) return;
-            const getTallest = (arr) => Math.max(...arr.map(c => naturalColHeight(c)));
-            const popSameTopicForMeta = (meta, topic) => {
-                if (!topic || !meta.reserveByTopic || !meta.reserveByTopic.has(topic)) return null;
-                const q = meta.reserveByTopic.get(topic);
-                while (q.length) {
-                    const cand = q.shift();
-                    if (!meta.usedIds.has(cand.id)) {
-                        meta.usedIds.add(cand.id);
-                        return cand;
-                    }
-                }
-                return null;
-            };
-            let iter = 0;
-            while (iter < 24) {
-                const usH = getTallest(usMeta.colsArr);
-                const egH = getTallest(egMeta.colsArr);
-                const diff = usH - egH;
-                if (Math.abs(diff) <= 65) break;
-                const shorterMeta = diff > 0 ? egMeta : usMeta;
-                // Find the shortest column that actually has an unused SAME-TOPIC reserve item
-                let picked = null;
-                let targetCol = null;
-                const sortedCols = shorterMeta.colsArr
-                    .map((col, idx) => ({ col, idx, h: naturalColHeight(col) }))
-                    .sort((a, b) => a.h - b.h);
-                for (const cInfo of sortedCols) {
-                    const cand = popSameTopicForMeta(shorterMeta, shorterMeta.colLastTopic[cInfo.idx]);
-                    if (cand) {
-                        picked = cand;
-                        targetCol = cInfo.col;
-                        break;
-                    }
-                }
-                if (!picked || !targetCol) break;
-                if (Math.abs(diff) >= 165) {
-                    targetCol.insertAdjacentHTML('beforeend', mnCardHtml(picked, shorterMeta.isRtl, { hideTopic: true, showSotaBadge: shorterMeta.showSotaBadge }));
-                } else {
-                    appendBriefToCol(targetCol, mnBriefHtml(picked, shorterMeta.isRtl, shorterMeta.showSotaBadge), shorterMeta.isRtl);
-                }
-                iter++;
-            }
-            applyBottomFlushJustification(usMeta.colsArr, 160);
-            applyBottomFlushJustification(egMeta.colsArr, 160);
         };
 
         const renderMainStory = (ms) => {
@@ -16212,9 +16203,18 @@ ${JSON.stringify(payload)}`;
             { maxCols: 4, primaryPerTopic: 6, showJumpBar: true, idPrefix: 'reg-topic-', fallbackTopic: 'US Politics & Policy' }
         );
 
-        const usMeta = renderContinuousBroadsheet(usEl, (cats.local_us || []).slice(0, 48), 'No local Texas items in this edition yet.', { maxCols: 2, primaryPerTopic: 6, fallbackTopic: 'Dallas, Denton, Austin & Houston' });
-        const egMeta = renderContinuousBroadsheet(egEl, (cats.local_eg || []).slice(0, 60), 'لا توجد أخبار مصرية عربية أصلية في هذه النسخة بعد.', { isRtl: true, maxCols: 2, primaryPerTopic: 6, fallbackTopic: 'السياسة والحكومة' });
-        equalizeLocalDeskColumns(usMeta, egMeta);
+        renderContinuousBroadsheet(
+            usEl,
+            (cats.local_us || []).slice(0, 48),
+            'No local Texas items in this edition yet.',
+            { maxCols: 3, primaryPerTopic: 8, showJumpBar: true, idPrefix: 'tx-topic-', fallbackTopic: 'Dallas, Denton, Austin & Houston' }
+        );
+        renderContinuousBroadsheet(
+            egEl,
+            (cats.local_eg || []).slice(0, 60),
+            'لا توجد أخبار مصرية عربية أصلية في هذه النسخة بعد.',
+            { isRtl: true, maxCols: 4, primaryPerTopic: 6, showJumpBar: true, idPrefix: 'eg-topic-', fallbackTopic: 'السياسة والحكومة' }
+        );
 
         renderContinuousBroadsheet(
             techEl,
@@ -16248,7 +16248,7 @@ ${JSON.stringify(payload)}`;
             personalEl,
             (cats.personal_admin || []).slice(0, 28),
             'No personal or administrative email briefs yet. Configure <code>GMAIL_BRIDGE_URL</code> and <code>GMAIL_BRIDGE_TOKEN</code> in <code>data/.env</code>.',
-            { maxCols: 3, primaryPerTopic: 6, fallbackTopic: 'Personal & Logistics' }
+            { maxCols: 3, primaryPerTopic: 6, showJumpBar: true, idPrefix: 'pa-topic-', fallbackTopic: 'Personal & Logistics' }
         );
 
         if (sciEl) {
