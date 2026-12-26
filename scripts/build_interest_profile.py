@@ -401,6 +401,29 @@ def ensure_news_tables(conn: sqlite3.Connection):
             probed_at TEXT NOT NULL
         )
     """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS news_main_story (
+            edition_date TEXT PRIMARY KEY,
+            headline TEXT NOT NULL,
+            subheadline TEXT NOT NULL DEFAULT '',
+            kicker TEXT NOT NULL DEFAULT 'Main Story',
+            primary_category TEXT NOT NULL DEFAULT 'global',
+            primary_topic TEXT NOT NULL DEFAULT '',
+            lead_item_id INTEGER,
+            lead_url TEXT NOT NULL DEFAULT '',
+            lead_source TEXT NOT NULL DEFAULT '',
+            published_at TEXT NOT NULL DEFAULT '',
+            image_url TEXT NOT NULL DEFAULT '',
+            image_caption TEXT NOT NULL DEFAULT '',
+            image_credit TEXT NOT NULL DEFAULT '',
+            long_brief TEXT NOT NULL DEFAULT '',
+            why_it_matters TEXT NOT NULL DEFAULT '',
+            key_takeaways_json TEXT NOT NULL DEFAULT '[]',
+            story_arc_json TEXT NOT NULL DEFAULT '[]',
+            related_links_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        )
+    """)
     cur.execute("CREATE INDEX IF NOT EXISTS idx_news_items_edition_cat ON news_items(edition_date, category)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_news_items_edition_rank ON news_items(edition_date, category, rank_position)")
     conn.commit()

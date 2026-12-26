@@ -1002,7 +1002,11 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             title_l,
         ))
 
-        if scope_hint == "science_events" or is_acad_source:
+        edu_inst_source = bool(re.search(
+            r"(university of texas at austin|texas woman's university|university of north texas|university of texas at arlington|utdallas|southern methodist university|united nations university|national science foundation|\bnsf\b|american association of university professors|\baaup\b|\babet\b|\bischools\b|world education services|\bwes\.org\b|texas medical center|\btmc\b|american association for the advancement of science|\baaas\b)",
+            src_l,
+        ))
+        if scope_hint == "science_events" or is_acad_source or edu_inst_source:
             cat = "science_latest" if cat != "science_sota" else "science_sota"
         elif re.search(
             r"\b(coinbase|bitcoin|crypto|ethereum|roth ira|401\(k\)|fsa funds|tax refund|coupon|mortgage|financial advisor)\b",
@@ -1521,7 +1525,7 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
         source_counts = {}
         remaining = list(unique_pool)
 
-        # Reserve up to 12 Conferences, Events & Publishers News slots in the unified Science Desk
+        # Reserve up to 12 Conferences, Events & Publishers News slots and up to 10 Higher Ed & Research Policy slots in Science Desk
         if cat == "science":
             event_cands = [x for x in remaining if x["is_event"]]
             ev_cap = min(12, len(event_cands))
@@ -1540,6 +1544,25 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str):
                 event_cands.remove(best_ev)
                 topic_counts[best_ev["topic"]] = topic_counts.get(best_ev["topic"], 0) + 1
                 source_counts[best_ev["source"]] = source_counts.get(best_ev["source"], 0) + 1
+
+            he_key = "higher ed & research policy"
+            he_cands = [x for x in remaining if x["topic"] == he_key]
+            he_cap = min(10, len(he_cands))
+            while he_cands and sum(1 for s in selected if s["topic"] == he_key) < he_cap:
+                best_he = None
+                best_he_score = -1e9
+                for x in he_cands:
+                    sc = x["composite"] - 8.0 * source_counts.get(x["source"], 0)
+                    if sc > best_he_score:
+                        best_he_score = sc
+                        best_he = x
+                if best_he is None:
+                    break
+                selected.append(best_he)
+                remaining.remove(best_he)
+                he_cands.remove(best_he)
+                topic_counts[best_he["topic"]] = topic_counts.get(best_he["topic"], 0) + 1
+                source_counts[best_he["source"]] = source_counts.get(best_he["source"], 0) + 1
 
         # Pass 1: respect soft per-source cap with MMR diversity penalty
         # Softly cap Conferences, Events & Publishers News in Science Desk so research papers stay rich
@@ -1673,7 +1696,375 @@ def reclassify_and_clean_existing(conn: sqlite3.Connection) -> tuple:
         for ed in sorted(editions_touched | {latest_ed}):
             if ed:
                 rank_edition_with_diversity(conn, ed)
+        deduplicate_edition_globally(conn, latest_ed)
+        verify_no_duplicates_in_db(conn, latest_ed)
     return len(delete_ids), reclassified
+
+
+def _canonical_url_key(url: str) -> str:
+    u = str(url or "").strip().lower()
+    if not u or u == "#" or u.startswith("gmail://"):
+        return ""
+    if "mail.google.com/" in u and "#" in u:
+        return u.split("?", 1)[0].rstrip("/")
+    return u.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+
+
+def deduplicate_edition_globally(conn: sqlite3.Connection, edition_date: str) -> int:
+    """
+    Suppresses (rank_position = 9999) any active row across ALL categories/topics in
+    the last 4 days whose canonical URL, normalized title, or title-token Jaccard (>= 0.62)
+    already appeared in an earlier/higher-ranked row.
+    """
+    cur = conn.cursor()
+    rows = cur.execute(
+        """
+        SELECT id, edition_date, category, topic_tag, url, title, rank_position, relevance_score
+        FROM news_items
+        WHERE edition_date >= date(?, '-4 days') AND rank_position < 9999
+        ORDER BY
+            CASE WHEN edition_date = ? THEN 0 ELSE 1 END ASC,
+            edition_date DESC,
+            rank_position ASC,
+            relevance_score DESC,
+            id DESC
+        """,
+        (edition_date, edition_date),
+    ).fetchall()
+    seen_urls = set()
+    seen_titles = set()
+    kept_tokens = []
+    suppress_ids = []
+    for iid, ed, cat, ttag, url, title, rpos, rel in rows:
+        uk = _canonical_url_key(url)
+        tk = norm_title_key(title or "")
+        toks = title_tokens(title or "")
+        is_dup = False
+        if uk and uk in seen_urls:
+            is_dup = True
+        elif tk and tk in seen_titles:
+            is_dup = True
+        elif toks and len(toks) >= 4 and any(jaccard_sim(toks, kt) >= 0.62 for kt in kept_tokens):
+            is_dup = True
+        if is_dup:
+            suppress_ids.append((iid,))
+        else:
+            if uk:
+                seen_urls.add(uk)
+            if tk:
+                seen_titles.add(tk)
+            if toks and len(toks) >= 4:
+                kept_tokens.append(toks)
+    if suppress_ids:
+        cur.executemany("UPDATE news_items SET rank_position = 9999 WHERE id = ?", suppress_ids)
+        conn.commit()
+    return len(suppress_ids)
+
+
+def verify_no_duplicates_in_db(conn: sqlite3.Connection, edition_date: str) -> dict:
+    """Verifies zero duplicate URLs, normalized titles, or cross-topic overlaps in active rows of edition_date."""
+    cur = conn.cursor()
+    rows = cur.execute(
+        """
+        SELECT id, category, topic_tag, url, title
+        FROM news_items
+        WHERE edition_date = ? AND rank_position < 9999
+        """,
+        (edition_date,),
+    ).fetchall()
+    seen_urls = {}
+    seen_titles = {}
+    dup_urls = []
+    dup_titles = []
+    for iid, cat, ttag, url, title in rows:
+        uk = _canonical_url_key(url)
+        tk = norm_title_key(title or "")
+        if uk:
+            if uk in seen_urls:
+                dup_urls.append((uk, seen_urls[uk], (iid, cat, ttag)))
+            else:
+                seen_urls[uk] = (iid, cat, ttag)
+        if tk:
+            if tk in seen_titles:
+                dup_titles.append((tk, seen_titles[tk], (iid, cat, ttag)))
+            else:
+                seen_titles[tk] = (iid, cat, ttag)
+    if dup_urls or dup_titles:
+        print(f"[VERIFY WARN] Edition {edition_date}: {len(dup_urls)} dup URL(s), {len(dup_titles)} dup title(s).")
+    else:
+        print(f"[VERIFY OK] DB uniqueness check passed (0 duplicates, 0 cross-topic overlaps across {len(rows)} active rows in {edition_date}).")
+    return {"active_rows": len(rows), "dup_urls": len(dup_urls), "dup_titles": len(dup_titles)}
+
+
+def _is_valid_hero_image(img_url: str) -> bool:
+    u = str(img_url or "").strip()
+    if not u.startswith(("https://", "http://")):
+        return False
+    ul = u.lower()
+    if any(bad in ul for bad in (".svg", "favicon", "logo", "sprite", "placeholder", "lh3.googleusercontent.com/j6_cofb", "news.google.com")):
+        return False
+    try:
+        req = urllib.request.Request(u, headers={"User-Agent": USER_AGENT}, method="HEAD")
+        with urllib.request.urlopen(req, timeout=8) as r:
+            ct = (r.headers.get("Content-Type") or "").lower()
+            return r.status == 200 and ct.startswith("image/")
+    except Exception:
+        try:
+            req = urllib.request.Request(u, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-1024"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                ct = (r.headers.get("Content-Type") or "").lower()
+                return r.status in (200, 206) and ct.startswith("image/")
+        except Exception:
+            return False
+
+
+def _wiki_search_hero_image(query: str) -> tuple:
+    q = str(query or "").strip()
+    if not q:
+        return "", "", ""
+    try:
+        s_url = (
+            "https://en.wikipedia.org/w/api.php?action=query&list=search"
+            f"&srsearch={urllib.parse.quote(q)}&srlimit=4&format=json"
+        )
+        data = http_get_json(s_url, timeout=10, headers={"User-Agent": ACAD_USER_AGENT})
+        hits = ((data.get("query") or {}).get("search") or [])
+        for h in hits:
+            title = str(h.get("title") or "").strip()
+            if not title:
+                continue
+            enc = urllib.parse.quote(title.replace(" ", "_"), safe="")
+            sum_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{enc}"
+            try:
+                sdata = http_get_json(sum_url, timeout=10, headers={"User-Agent": ACAD_USER_AGENT})
+                img = ((sdata.get("originalimage") or {}).get("source") or (sdata.get("thumbnail") or {}).get("source") or "")
+                if img and _is_valid_hero_image(img):
+                    cap = str(sdata.get("description") or sdata.get("title") or title).strip()
+                    return img, cap, f"Wikimedia Commons / Wikipedia ({title})"
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return "", "", ""
+
+
+def fetch_main_story_image(lead_url: str, image_query: str, fallback_query: str = "") -> tuple:
+    # 1. Try og:image / twitter:image when lead_url is a direct publisher page (not Google News redirect)
+    u = str(lead_url or "").strip()
+    if u.startswith(("https://", "http://")) and "news.google.com" not in u.lower():
+        try:
+            page_html = http_get_text(u, timeout=8)
+            for pat in (
+                r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+                r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
+            ):
+                m = re.search(pat, page_html[:120000], re.I)
+                if m:
+                    cand = urllib.parse.urljoin(u, html_lib.unescape(m.group(1).strip()))
+                    if _is_valid_hero_image(cand):
+                        host = urllib.parse.urlparse(u).netloc.replace("www.", "")
+                        return cand, "", host
+        except Exception:
+            pass
+    # 2. Fall back to Wikipedia MediaWiki search -> REST summary photo
+    for q in (image_query, fallback_query, "United Nations General Assembly", "Earth from space"):
+        if q:
+            img, cap, cred = _wiki_search_hero_image(q)
+            if img:
+                return img, cap, cred
+    return "", "", ""
+
+
+def build_main_story(conn: sqlite3.Connection, edition_date: str, profile: dict, api_key: str) -> dict:
+    """
+    Synthesizes the single most important English Main Story / Major Headline for
+    edition_date with a longer multi-paragraph brief, key takeaways, story arc,
+    why it matters, single hero photograph, and related source links.
+    """
+    cur = conn.cursor()
+    rows = cur.execute(
+        """
+        SELECT id, source_name, title, url, brief_summary, category, topic_tag, published_at, relevance_score, rank_position, edition_date
+        FROM news_items
+        WHERE edition_date = ? AND rank_position < 9999
+          AND language = 'en'
+          AND category IN ('global', 'regional', 'tech', 'health', 'science_latest', 'science_sota', 'local_us')
+        ORDER BY rank_position ASC, relevance_score DESC, id DESC
+        LIMIT 60
+        """,
+        (edition_date,),
+    ).fetchall()
+    if len(rows) < 10:
+        rows = cur.execute(
+            """
+            SELECT id, source_name, title, url, brief_summary, category, topic_tag, published_at, relevance_score, rank_position, edition_date
+            FROM news_items
+            WHERE edition_date >= date(?, '-2 days') AND rank_position < 9999
+              AND language = 'en'
+              AND category IN ('global', 'regional', 'tech', 'health', 'science_latest', 'science_sota', 'local_us')
+            ORDER BY edition_date DESC, rank_position ASC, relevance_score DESC, id DESC
+            LIMIT 60
+            """,
+            (edition_date,),
+        ).fetchall()
+    if not rows:
+        return {}
+
+    # Score candidates with multi-source cluster boost
+    tok_list = [title_tokens(r[2] or "") for r in rows]
+    scored = []
+    for idx, r in enumerate(rows):
+        rel = float(r[8] or 50)
+        cat = r[5] or "global"
+        cat_bonus = {"global": 10.0, "regional": 8.0, "tech": 6.0, "health": 6.0, "science_latest": 5.0, "science_sota": 6.0, "local_us": 3.0}.get(cat, 0.0)
+        cluster_sz = sum(1 for j, t in enumerate(tok_list) if j != idx and tok_list[idx] and jaccard_sim(tok_list[idx], t) >= 0.28)
+        fresh = _freshness_bonus(r[7] or "", edition_date)
+        scored.append((rel + cat_bonus + fresh + min(12.0, cluster_sz * 4.0), idx, r))
+    scored.sort(key=lambda x: -x[0])
+    top_cands = scored[:20]
+
+    chosen = None
+    if api_key:
+        cand_payload = [
+            {
+                "i": k,
+                "id": c[2][0],
+                "source": c[2][1],
+                "category": c[2][5],
+                "topic": c[2][6],
+                "title": c[2][2],
+                "summary": (c[2][4] or "")[:450],
+                "published_at": c[2][7] or "",
+            }
+            for k, c in enumerate(top_cands)
+        ]
+        prompt = f"""You are the Editor-in-Chief of Dr. Islam Akef Ebeid's Morning News broadsheet.
+Pick the SINGLE most important, high-impact story of the day from the candidates below to lead the entire front page as the "Main Story".
+Prefer major geopolitical, global security, economic, AI/technology, health, or landmark scientific developments over minor local items or job postings.
+Include any genuinely related candidates as `related_indices` (0 to 4 indices).
+
+CRITICAL: Write strictly in polished ENGLISH (never Arabic).
+Return ONLY JSON with this exact shape:
+{{
+  "lead_index": 0,
+  "related_indices": [1, 2],
+  "kicker": "Short 2-4 word label (e.g. Global Security · Lead Report)",
+  "headline": "Crisp, authoritative front-page headline",
+  "subheadline": "One tight analytical sentence summarizing the stakes",
+  "long_brief": "Three rich paragraphs separated by \\n\\n (180-250 words total) explaining what happened, the key actors/evidence, and broader implications.",
+  "why_it_matters": "Two sharp sentences explaining why this development matters for global policy, industry, or research.",
+  "key_takeaways": ["4 concise bullet takeaways"],
+  "story_arc": [
+    {{"phase": "Background", "detail": "How we got here in 1-2 sentences."}},
+    {{"phase": "Turning Point", "detail": "The key catalyst or escalation leading into today."}},
+    {{"phase": "Today's Development", "detail": "What happened now in 1-2 sentences."}},
+    {{"phase": "What to Watch Next", "detail": "The concrete next milestone or risk to monitor."}}
+  ],
+  "image_search_query": "2-4 word iconic real-world Wikipedia subject (e.g. 'United Nations headquarters', 'Microsoft headquarters', 'Semiconductor wafer', 'European Parliament')"
+}}
+
+CANDIDATES:
+{json.dumps(cand_payload, ensure_ascii=False)}"""
+        try:
+            res = call_gemini_json(api_key, prompt, timeout=45)
+            if isinstance(res, dict) and res.get("headline") and res.get("long_brief"):
+                lead_i = int(res.get("lead_index") or 0)
+                if not (0 <= lead_i < len(top_cands)):
+                    lead_i = 0
+                lead_row = top_cands[lead_i][2]
+                rel_idxs = [int(x) for x in (res.get("related_indices") or []) if isinstance(x, (int, float, str)) and str(x).isdigit() and 0 <= int(x) < len(top_cands) and int(x) != lead_i][:4]
+                related_links = [
+                    {
+                        "id": top_cands[ri][2][0],
+                        "title": top_cands[ri][2][2],
+                        "source_name": top_cands[ri][2][1],
+                        "url": top_cands[ri][2][3],
+                        "published_at": top_cands[ri][2][7] or "",
+                    }
+                    for ri in rel_idxs
+                ]
+                img_q = str(res.get("image_search_query") or "").strip()
+                img_url, img_cap, img_cred = fetch_main_story_image(lead_row[3], img_q, lead_row[6] or lead_row[5])
+                chosen = {
+                    "edition_date": edition_date,
+                    "headline": str(res.get("headline") or lead_row[2]).strip()[:220],
+                    "subheadline": str(res.get("subheadline") or "").strip()[:320],
+                    "kicker": str(res.get("kicker") or "Main Story").strip()[:80],
+                    "primary_category": str(lead_row[5] or "global"),
+                    "primary_topic": str(lead_row[6] or ""),
+                    "lead_item_id": int(lead_row[0]),
+                    "lead_url": str(lead_row[3] or ""),
+                    "lead_source": str(lead_row[1] or ""),
+                    "published_at": str(lead_row[7] or ""),
+                    "image_url": img_url,
+                    "image_caption": img_cap,
+                    "image_credit": img_cred,
+                    "long_brief": str(res.get("long_brief") or lead_row[4] or "").strip(),
+                    "why_it_matters": str(res.get("why_it_matters") or "").strip(),
+                    "key_takeaways": [str(x).strip() for x in (res.get("key_takeaways") or []) if str(x).strip()][:5],
+                    "story_arc": [x for x in (res.get("story_arc") or []) if isinstance(x, dict) and x.get("phase") and x.get("detail")][:5],
+                    "related_links": related_links,
+                }
+        except Exception as e:
+            print(f"[WARN] Main Story Gemini synthesis fallback: {e}")
+
+    if not chosen:
+        lead_row = top_cands[0][2]
+        rel_rows = [c[2] for c in top_cands[1:4]]
+        img_url, img_cap, img_cred = fetch_main_story_image(lead_row[3], " ".join(lead_row[2].split()[:4]), lead_row[6] or "World map")
+        chosen = {
+            "edition_date": edition_date,
+            "headline": str(lead_row[2] or "").strip(),
+            "subheadline": str(lead_row[6] or lead_row[5]).strip(),
+            "kicker": f"Main Story · {lead_row[6] or lead_row[5]}",
+            "primary_category": str(lead_row[5] or "global"),
+            "primary_topic": str(lead_row[6] or ""),
+            "lead_item_id": int(lead_row[0]),
+            "lead_url": str(lead_row[3] or ""),
+            "lead_source": str(lead_row[1] or ""),
+            "published_at": str(lead_row[7] or ""),
+            "image_url": img_url,
+            "image_caption": img_cap,
+            "image_credit": img_cred,
+            "long_brief": str(lead_row[4] or "").strip(),
+            "why_it_matters": f"Top-ranked story across today's {lead_row[5]} coverage based on your interest profile.",
+            "key_takeaways": [f"Reported by {lead_row[1]} under {lead_row[6] or lead_row[5]}."],
+            "story_arc": [
+                {"phase": "Today's Development", "detail": str(lead_row[4] or lead_row[2])},
+                {"phase": "What to Watch Next", "detail": "Follow further reporting from linked sources below."},
+            ],
+            "related_links": [
+                {"id": rr[0], "title": rr[2], "source_name": rr[1], "url": rr[3], "published_at": rr[7] or ""}
+                for rr in rel_rows
+            ],
+        }
+
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    cur.execute(
+        """
+        INSERT OR REPLACE INTO news_main_story (
+            edition_date, headline, subheadline, kicker, primary_category, primary_topic,
+            lead_item_id, lead_url, lead_source, published_at,
+            image_url, image_caption, image_credit, long_brief, why_it_matters,
+            key_takeaways_json, story_arc_json, related_links_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            chosen["edition_date"], chosen["headline"], chosen["subheadline"], chosen["kicker"],
+            chosen["primary_category"], chosen["primary_topic"], chosen["lead_item_id"],
+            chosen["lead_url"], chosen["lead_source"], chosen["published_at"],
+            chosen["image_url"], chosen["image_caption"], chosen["image_credit"],
+            chosen["long_brief"], chosen["why_it_matters"],
+            json.dumps(chosen["key_takeaways"], ensure_ascii=False),
+            json.dumps(chosen["story_arc"], ensure_ascii=False),
+            json.dumps(chosen["related_links"], ensure_ascii=False),
+            now_iso,
+        ),
+    )
+    conn.commit()
+    print(f"[OK] Built Main Story for {edition_date}: {chosen['headline'][:80]!r} (image={'OK' if chosen['image_url'] else 'NONE'}, {len(chosen['story_arc'])} arc steps)")
+    return chosen
 
 
 def run_pipeline(args):
@@ -1696,16 +2087,27 @@ def run_pipeline(args):
             print("[OK] Seed-only mode complete.")
             return
 
+        api_key = get_config_value("GEMINI_API_KEY")
+        edition_date = datetime.now().strftime("%Y-%m-%d")
+        now_iso = datetime.now().isoformat(timespec="seconds")
+
+        if args.build_main_story_only:
+            deduplicate_edition_globally(conn, edition_date)
+            build_main_story(conn, edition_date, profile, api_key)
+            verify_no_duplicates_in_db(conn, edition_date)
+            conn.close()
+            if not args.skip_sync:
+                sync_cmd = [sys.executable, str(SCRIPT_DIR / "sync_content.py"), "--skip-reconcile", "--export-only"]
+                print("[INFO] Exporting private portal bundle via sync_content.py (--export-only)...")
+                subprocess.run(sync_cmd, cwd=str(REPO_ROOT), check=True)
+            return
+
         if args.reclassify_existing and not args.fetch_events_only and not args.fetch_sports_only:
             deleted, changed = reclassify_and_clean_existing(conn)
             print(f"[OK] Cleaned {deleted} garbled/junk row(s) and reclassified {changed} recent row(s) into canonical topics.")
             # Skip full fetch when only reclassifying existing items
             if not args.force_fetch:
                 return
-
-        api_key = get_config_value("GEMINI_API_KEY")
-        edition_date = datetime.now().strftime("%Y-%m-%d")
-        now_iso = datetime.now().isoformat(timespec="seconds")
 
         # Load prior-edition & same-day seen items BEFORE fetching/summarizing to prevent repeats
         prior_hashes = set()
@@ -1959,7 +2361,10 @@ def run_pipeline(args):
             deleted, changed = reclassify_and_clean_existing(conn)
             print(f"[OK] Cleaned {deleted} garbled/junk row(s) and reclassified {changed} recent row(s) into canonical topics.")
         rank_edition_with_diversity(conn, edition_date)
-        print(f"[OK] Saved {saved} brand-new items into news_items (filtered out {filtered_out} below relevance {min_rel}; +{email_tasks_added} email action items in portal_tasks) and applied diversity ranking.")
+        deduped_cnt = deduplicate_edition_globally(conn, edition_date)
+        build_main_story(conn, edition_date, profile, api_key)
+        verify_no_duplicates_in_db(conn, edition_date)
+        print(f"[OK] Saved {saved} brand-new items into news_items (filtered out {filtered_out} below relevance {min_rel}; suppressed {deduped_cnt} cross-topic dupes; +{email_tasks_added} email action items in portal_tasks) and applied diversity ranking.")
     finally:
         conn.close()
 
@@ -2013,6 +2418,7 @@ def main():
     parser.add_argument("--fetch-sports-only", action="store_true", help="Fetch only sports feeds (Soccer, Basketball, Ping Pong, Karate)")
     parser.add_argument("--fetch-faith-culture-only", action="store_true", help="Fetch only Faith & Religion and Culture & Poetry feeds")
     parser.add_argument("--fetch-new-desks-only", action="store_true", help="Fetch newly added Health, Nature, and Local Texas feeds")
+    parser.add_argument("--build-main-story-only", action="store_true", help="Synthesize today's Main Story and run global uniqueness verification without re-fetching feeds")
     parser.add_argument("--force-fetch", action="store_true", help="Continue fetching even when --reclassify-existing is set")
     parser.add_argument("--skip-email", action="store_true", help="Skip Gmail inbox bridge ingestion")
     parser.add_argument("--skip-sync", action="store_true", help="Skip running sync_content.py after updating DB")

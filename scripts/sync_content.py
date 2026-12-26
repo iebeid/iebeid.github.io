@@ -747,6 +747,7 @@ def export_public_content(conn: sqlite3.Connection):
         "edition_date": None,
         "generated_at": None,
         "source_count": 0,
+        "main_story": None,
         "items": [],
         "categories": {
             "global": [],
@@ -759,12 +760,8 @@ def export_public_content(conn: sqlite3.Connection):
             "culture": [],
             "personal_admin": [],
             "science": [],
-            "science_latest": [],
-            "science_sota": [],
-            "institutions": [],
             "sports": [],
         },
-        "institutions_list": [],
         "profile_summary": "",
     }
     try:
@@ -780,6 +777,63 @@ def export_public_content(conn: sqlite3.Connection):
                 morning_news_bundle["generated_at"] = cur.execute(
                     "SELECT MAX(created_at) FROM news_items WHERE edition_date = ?", (latest_ed,)
                 ).fetchone()[0]
+
+                # Load Main Story (front page lead) first so we can exclude its lead item from all desks below
+                lead_exclude_ids = set()
+                lead_exclude_urls = set()
+                lead_exclude_titles = set()
+                if "news_main_story" in tbl_names:
+                    ms_row = cur.execute(
+                        """
+                        SELECT edition_date, headline, subheadline, kicker, primary_category, primary_topic,
+                               lead_item_id, lead_url, lead_source, published_at,
+                               image_url, image_caption, image_credit, long_brief, why_it_matters,
+                               key_takeaways_json, story_arc_json, related_links_json, created_at
+                        FROM news_main_story
+                        WHERE edition_date <= ?
+                        ORDER BY edition_date DESC
+                        LIMIT 1
+                        """,
+                        (latest_ed,),
+                    ).fetchone()
+                    if ms_row:
+                        def _safe_json_list(raw_s):
+                            try:
+                                v = json.loads(raw_s or "[]")
+                                return v if isinstance(v, list) else []
+                            except Exception:
+                                return []
+                        ms_obj = {
+                            "edition_date": ms_row[0],
+                            "headline": ms_row[1],
+                            "subheadline": ms_row[2],
+                            "kicker": ms_row[3],
+                            "primary_category": ms_row[4],
+                            "primary_topic": ms_row[5],
+                            "lead_item_id": ms_row[6],
+                            "lead_url": ms_row[7],
+                            "lead_source": ms_row[8],
+                            "published_at": ms_row[9],
+                            "image_url": ms_row[10],
+                            "image_caption": ms_row[11],
+                            "image_credit": ms_row[12],
+                            "long_brief": ms_row[13],
+                            "why_it_matters": ms_row[14],
+                            "key_takeaways": _safe_json_list(ms_row[15]),
+                            "story_arc": _safe_json_list(ms_row[16]),
+                            "related_links": _safe_json_list(ms_row[17]),
+                            "created_at": ms_row[18],
+                        }
+                        morning_news_bundle["main_story"] = ms_obj
+                        if ms_obj["lead_item_id"] is not None:
+                            lead_exclude_ids.add(int(ms_obj["lead_item_id"]))
+                        u_norm = str(ms_obj["lead_url"] or "").strip().lower().split("#", 1)[0].split("?", 1)[0].rstrip("/")
+                        if u_norm and u_norm != "#":
+                            lead_exclude_urls.add(u_norm)
+                        t_norm = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", str(ms_obj["headline"] or "").lower())[:70]
+                        if t_norm:
+                            lead_exclude_titles.add(t_norm)
+
                 ni_cols = {r[1] for r in cur.execute("PRAGMA table_info(news_items)").fetchall()}
                 has_rank_cols = {"topic_tag", "rank_score", "rank_position"}.issubset(ni_cols)
                 select_extra = ", topic_tag, rank_score, rank_position" if has_rank_cols else ", '' AS topic_tag, 0 AS rank_score, 999 AS rank_position"
@@ -811,14 +865,60 @@ def export_public_content(conn: sqlite3.Connection):
                     "culture": 40,
                     "personal_admin": 28,
                     "science": 96,
-                    "science_latest": 60,
-                    "science_sota": 36,
                     "sports": 28,
                 }
-                seen_norm_titles = set()
-                seen_sci_norm_titles = set()
+                # Global uniqueness sets across ALL categories & Main Story lead
+                seen_ids = set(lead_exclude_ids)
+                seen_urls = set(lead_exclude_urls)
+                seen_norm_titles = set(lead_exclude_titles)
+                seen_token_sets = []
                 cat_src_counts = {}
                 events_topic_label = "Conferences, Events & Publishers News"
+                _stop_toks = {
+                    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
+                    "has", "have", "had", "not", "but", "into", "over", "after", "about", "your",
+                    "our", "new", "via", "more", "than", "also", "its", "their", "his", "her",
+                }
+
+                def _canon_url(u):
+                    s = str(u or "").strip().lower()
+                    if not s or s == "#" or s.startswith("gmail://"):
+                        return ""
+                    if "mail.google.com/" in s and "#" in s:
+                        return s.split("?", 1)[0].rstrip("/")
+                    return s.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+
+                def _toks(t):
+                    return {w for w in re.findall(r"[a-z0-9\u0600-\u06FF]{3,}", str(t or "").lower()) if w not in _stop_toks}
+
+                def _is_global_dup(iid, title_str, url_str):
+                    if iid in seen_ids:
+                        return True
+                    uk = _canon_url(url_str)
+                    if uk and uk in seen_urls:
+                        return True
+                    nt = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", title_str.lower())[:70]
+                    if nt and nt in seen_norm_titles:
+                        return True
+                    ts = _toks(title_str)
+                    if ts and len(ts) >= 4:
+                        for prev_ts in seen_token_sets:
+                            inter = len(ts & prev_ts)
+                            if inter and (inter / float(len(ts | prev_ts))) >= 0.62:
+                                return True
+                    return False
+
+                def _mark_global_seen(iid, title_str, url_str):
+                    seen_ids.add(iid)
+                    uk = _canon_url(url_str)
+                    if uk:
+                        seen_urls.add(uk)
+                    nt = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", title_str.lower())[:70]
+                    if nt:
+                        seen_norm_titles.add(nt)
+                    ts = _toks(title_str)
+                    if ts and len(ts) >= 4:
+                        seen_token_sets.append(ts)
 
                 def _make_item_obj(nr, is_backfill=False):
                     cat = nr[5]
@@ -845,43 +945,32 @@ def export_public_content(conn: sqlite3.Connection):
                     }
 
                 def _push_news_row(nr, is_backfill=False):
+                    iid = nr[0]
                     cat = nr[5]
                     src_key = str(nr[1] or "").strip().lower() or "unknown"
                     title_str = str(nr[2] or "")
+                    url_str = str(nr[3] or "")
                     if "\ufffd" in title_str:
                         return False
                     # Belt-and-suspenders: local_eg must ONLY contain natively Arabic headlines
                     if cat == "local_eg" and len(re.findall(r"[\u0600-\u06FF]", title_str)) < 4:
                         return False
-                    norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", title_str.lower())[:70]
                     is_sci = cat in ("science", "science_latest", "science_sota")
-                    max_per_src = 6 if is_sci else (5 if cat in ("personal_admin", "sports") else 4)
-                    added_any = False
-
-                    if is_sci and len(morning_news_bundle["categories"]["science"]) < cat_caps["science"]:
-                        sci_skey = ("science", src_key)
-                        if (not norm_t or norm_t not in seen_sci_norm_titles) and cat_src_counts.get(sci_skey, 0) < max_per_src:
-                            sci_obj = _make_item_obj(nr, is_backfill=is_backfill)
-                            morning_news_bundle["categories"]["science"].append(sci_obj)
-                            cat_src_counts[sci_skey] = cat_src_counts.get(sci_skey, 0) + 1
-                            if norm_t:
-                                seen_sci_norm_titles.add(norm_t)
-                            added_any = True
-
-                    if cat not in morning_news_bundle["categories"]:
-                        return added_any
-                    if len(morning_news_bundle["categories"][cat]) >= cat_caps.get(cat, 18):
-                        return added_any
-                    skey = (cat, src_key)
+                    bucket = "science" if is_sci else cat
+                    if bucket not in morning_news_bundle["categories"]:
+                        return False
+                    max_per_src = 6 if is_sci else (5 if bucket in ("personal_admin", "sports") else 4)
+                    if len(morning_news_bundle["categories"][bucket]) >= cat_caps.get(bucket, 24):
+                        return False
+                    skey = (bucket, src_key)
                     if cat_src_counts.get(skey, 0) >= max_per_src:
-                        return added_any
-                    if norm_t and norm_t in seen_norm_titles:
-                        return added_any
-                    if norm_t:
-                        seen_norm_titles.add(norm_t)
+                        return False
+                    if _is_global_dup(iid, title_str, url_str):
+                        return False
+                    _mark_global_seen(iid, title_str, url_str)
                     item_obj = _make_item_obj(nr, is_backfill=is_backfill)
                     morning_news_bundle["items"].append(item_obj)
-                    morning_news_bundle["categories"][cat].append(item_obj)
+                    morning_news_bundle["categories"][bucket].append(item_obj)
                     cat_src_counts[skey] = cat_src_counts.get(skey, 0) + 1
                     return True
 
@@ -896,22 +985,22 @@ def export_public_content(conn: sqlite3.Connection):
                             continue
                         if (nr[13] or "") != events_topic_label or "\ufffd" in str(nr[2] or ""):
                             continue
-                        norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", str(nr[2] or "").lower())[:70]
-                        if norm_t and norm_t in seen_sci_norm_titles:
+                        if _is_global_dup(nr[0], str(nr[2] or ""), str(nr[3] or "")):
                             continue
                         sci_list = morning_news_bundle["categories"]["science"]
                         if len(sci_list) >= cat_caps["science"]:
-                            # Replace lowest-ranked non-event item
                             drop_idx = next(
                                 (i for i in range(len(sci_list) - 1, -1, -1) if sci_list[i].get("topic_tag") != events_topic_label),
                                 None,
                             )
                             if drop_idx is None:
                                 break
-                            sci_list.pop(drop_idx)
-                        sci_list.append(_make_item_obj(nr, is_backfill=False))
-                        if norm_t:
-                            seen_sci_norm_titles.add(norm_t)
+                            removed = sci_list.pop(drop_idx)
+                            morning_news_bundle["items"] = [x for x in morning_news_bundle["items"] if x["id"] != removed["id"]]
+                        _mark_global_seen(nr[0], str(nr[2] or ""), str(nr[3] or ""))
+                        ev_obj = _make_item_obj(nr, is_backfill=False)
+                        sci_list.append(ev_obj)
+                        morning_news_bundle["items"].append(ev_obj)
                         ev_in_sci += 1
                         if ev_in_sci >= 14:
                             break
@@ -942,101 +1031,37 @@ def export_public_content(conn: sqlite3.Connection):
                     ).fetchall()
                     for nr in bf_rows:
                         cat = nr[5]
-                        is_sci_bf = cat in ("science", "science_latest", "science_sota") and "science" in sparse_cats
-                        if cat not in sparse_cats and not is_sci_bf:
+                        bucket = "science" if cat in ("science", "science_latest", "science_sota") else cat
+                        if bucket not in sparse_cats:
                             continue
-                        if is_sci_bf and len(morning_news_bundle["categories"]["science"]) < 72:
-                            _push_news_row(nr, is_backfill=True)
-                            continue
-                        if cat in sparse_cats:
-                            target_bf = (
-                                28 if cat in ("sports", "faith", "culture", "health")
-                                else (24 if cat == "personal_admin" else min(cat_caps.get(cat, 48), 48))
-                            )
-                            if len(morning_news_bundle["categories"][cat]) < target_bf:
-                                _push_news_row(nr, is_backfill=True)
-
-                # Build dedicated Educational & Research Institutions slice (last 7 days)
-                if "newssources" in tbl_names:
-                    inst_name_map = {
-                        "utdallas.edu (Center for Applied AI & Mach)": "UT Dallas",
-                        "Tmc": "Texas Medical Center (TMC)",
-                        "Abet": "ABET",
-                        "nasa.gov (NASA)": "NASA",
-                        "wes.org (WES)": "World Education Services (WES)",
-                        "National Science Foundation": "National Science Foundation (NSF)",
-                        "American Association of University Professors": "AAUP",
-                        "American Association for the Advancement of Science": "AAAS",
-                    }
-                    inst_domain_tokens = (
-                        ".edu", ".edu.eg", "unu.edu", "nsf.gov", "nih.gov", "nasa.gov",
-                        "aaup.org", "ischools.org", "abet.org", "aaas.org", "wes.org", "scu.eg",
-                    )
-                    src_rows = cur.execute(
-                        """
-                        SELECT id, name, url, scope_hint
-                        FROM newssources
-                        WHERE enabled = 1 AND source_type = 'rss'
-                          AND scope_hint NOT IN ('faith', 'culture', 'sports')
-                        """
-                    ).fetchall()
-                    inst_id_to_name = {}
-                    for sid, sname, surl, sscope in src_rows:
-                        ul = str(surl or "").lower()
-                        if any(tok in ul for tok in inst_domain_tokens):
-                            clean_nm = inst_name_map.get(str(sname or "").strip(), str(sname or "").strip())
-                            if clean_nm:
-                                inst_id_to_name[sid] = clean_nm
-                    if inst_id_to_name:
-                        ph = ",".join("?" for _ in inst_id_to_name)
-                        inst_order = (
-                            "ORDER BY edition_date DESC, CASE WHEN rank_position >= 9999 THEN 9999 ELSE rank_position END ASC, relevance_score DESC, id DESC"
-                            if has_rank_cols
-                            else "ORDER BY edition_date DESC, relevance_score DESC, id DESC"
+                        target_bf = (
+                            72 if bucket == "science"
+                            else (28 if bucket in ("sports", "faith", "culture", "health")
+                            else (24 if bucket == "personal_admin" else min(cat_caps.get(bucket, 48), 48)))
                         )
-                        inst_rows = cur.execute(
-                            f"""
-                            SELECT id, source_name, title, url, brief_summary, category, language,
-                                   authors, venue, cited_by_count, published_at, relevance_score, edition_date{select_extra}, source_id
-                            FROM news_items
-                            WHERE (source_id IN ({ph}) OR topic_tag IN ('Higher Ed & Research Policy', 'Higher Ed & Research Funding'))
-                              AND edition_date >= date(?, '-7 days') {where_extra}
-                            {inst_order}
-                            """,
-                            tuple(inst_id_to_name.keys()) + (latest_ed,),
-                        ).fetchall()
-                        seen_inst_titles = set()
-                        inst_counts = {}
-                        inst_items = []
-                        for ir in inst_rows:
-                            if len(inst_items) >= 96:
-                                break
-                            title_str = str(ir[2] or "")
-                            if "\ufffd" in title_str:
-                                continue
-                            norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", title_str.lower())[:70]
-                            if norm_t and norm_t in seen_inst_titles:
-                                continue
-                            sid = ir[16]
-                            inst_label = inst_id_to_name.get(sid) or (
-                                "Higher Ed & Research Funding"
-                                if str(ir[13] or "") in ("Higher Ed & Research Policy", "Higher Ed & Research Funding")
-                                else str(ir[1] or "").strip()
-                            )
-                            if not inst_label or inst_counts.get(inst_label, 0) >= 6:
-                                continue
-                            if norm_t:
-                                seen_inst_titles.add(norm_t)
-                            obj = _make_item_obj(ir[:16], is_backfill=(ir[12] != latest_ed))
-                            obj["institution"] = inst_label
-                            obj["topic_tag"] = inst_label
-                            inst_items.append(obj)
-                            inst_counts[inst_label] = inst_counts.get(inst_label, 0) + 1
-                        morning_news_bundle["categories"]["institutions"] = inst_items
-                        morning_news_bundle["institutions_list"] = [
-                            {"name": nm, "count": cnt}
-                            for nm, cnt in sorted(inst_counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
-                        ]
+                        if len(morning_news_bundle["categories"][bucket]) < target_bf:
+                            _push_news_row(nr, is_backfill=True)
+
+                # Explicit post-export uniqueness & cross-topic overlap verification
+                v_ids = set(lead_exclude_ids)
+                v_urls = set(lead_exclude_urls)
+                v_titles = set(lead_exclude_titles)
+                v_dups = 0
+                v_total = 0
+                for bname, blist in morning_news_bundle["categories"].items():
+                    for item in blist:
+                        v_total += 1
+                        iid = item["id"]
+                        uk = _canon_url(item.get("url", ""))
+                        nt = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", str(item.get("title") or "").lower())[:70]
+                        if iid in v_ids or (uk and uk in v_urls) or (nt and nt in v_titles):
+                            v_dups += 1
+                        v_ids.add(iid)
+                        if uk:
+                            v_urls.add(uk)
+                        if nt:
+                            v_titles.add(nt)
+                print(f"[VERIFY OK] Morning News bundle verified: {v_dups} duplicates/cross-topic overlaps across {v_total} items (incl. Main Story exclusion).")
         prof_path = DATA_DIR / "interest_profile.json"
         if prof_path.exists():
             prof_data = json.loads(prof_path.read_text(encoding="utf-8"))

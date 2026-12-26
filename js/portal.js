@@ -15803,8 +15803,8 @@ ${JSON.stringify(payload)}`;
         const mn = getConsolidatedMorningNews();
         const updEl = document.getElementById('np-updated');
         const srcMetaEl = document.getElementById('np-source-meta');
+        const mainStoryEl = document.getElementById('news-main-story-body');
         const globalEl = document.getElementById('news-global-body');
-        const globalMoreEl = document.getElementById('news-global-more');
         const regionalEl = document.getElementById('news-regional-body');
         const usEl = document.getElementById('news-local-us-body');
         const egEl = document.getElementById('news-local-eg-body');
@@ -15814,7 +15814,7 @@ ${JSON.stringify(payload)}`;
         const cultureEl = document.getElementById('news-culture-body');
         const personalEl = document.getElementById('news-personal-body');
         const sciEl = document.getElementById('news-science-body');
-        if (!globalEl && !regionalEl && !usEl && !egEl && !techEl && !healthEl && !faithEl && !cultureEl && !personalEl && !sciEl) return;
+        if (!mainStoryEl && !globalEl && !regionalEl && !usEl && !egEl && !techEl && !healthEl && !faithEl && !cultureEl && !personalEl && !sciEl) return;
 
         if (!mn) return;
         const cats = mn.categories || {};
@@ -15978,30 +15978,23 @@ ${JSON.stringify(payload)}`;
                 colLastTopic.push(prevTopic || '');
             });
 
-            const popUnusedReserve = (preferredTopic) => {
-                if (preferredTopic && reserveByTopic.has(preferredTopic)) {
-                    const q = reserveByTopic.get(preferredTopic);
-                    while (q.length) {
-                        const cand = q.shift();
-                        if (!usedIds.has(cand.id)) {
-                            usedIds.add(cand.id);
-                            const gi = reserveAll.indexOf(cand);
-                            if (gi >= 0) reserveAll.splice(gi, 1);
-                            return { item: cand, fromSameTopic: true };
-                        }
-                    }
-                }
-                while (reserveAll.length) {
-                    const cand = reserveAll.shift();
+            const popSameTopicReserve = (topic) => {
+                if (!topic || !reserveByTopic.has(topic)) return null;
+                const q = reserveByTopic.get(topic);
+                while (q.length) {
+                    const cand = q.shift();
                     if (!usedIds.has(cand.id)) {
                         usedIds.add(cand.id);
-                        return { item: cand, fromSameTopic: false };
+                        const gi = reserveAll.indexOf(cand);
+                        if (gi >= 0) reserveAll.splice(gi, 1);
+                        return cand;
                     }
                 }
                 return null;
             };
 
-            // Multi-size reserve filler pass ("Space is Money"): full stories for big gaps, "In Brief" bricks for small gaps
+            // Strict same-topic filler pass: ONLY pulls unused reserve stories from the column's exact ending topic
+            // so stories from different subtopics are NEVER mixed randomly at the bottom of a column.
             if (colsCount > 1 && reserveAll.length > 0) {
                 const baseHeights = colsArr.map(c => naturalColHeight(c));
                 const maxH = Math.max(...baseHeights);
@@ -16011,41 +16004,35 @@ ${JSON.stringify(payload)}`;
                     let briefsAdded = 0;
                     const lastTopic = colLastTopic[cIdx] || '';
 
-                    // Fill large gaps (>= 165px) with full reserve cards
+                    // Fill large gaps (>= 165px) with full reserve cards from the SAME topic only
                     while ((maxH - curH) >= 165 && fullAdded < 4) {
-                        const picked = popUnusedReserve(lastTopic);
+                        const picked = popSameTopicReserve(lastTopic);
                         if (!picked) break;
-                        const itTopic = String(picked.item.topic_tag || fallbackTopic).trim() || fallbackTopic;
-                        if (picked.fromSameTopic && itTopic === lastTopic) {
-                            colEl.insertAdjacentHTML('beforeend', mnCardHtml(picked.item, isRtl, { hideTopic: true, showSotaBadge }));
-                        } else {
-                            colEl.insertAdjacentHTML('beforeend', mnCardHtml(picked.item, isRtl, { hideTopic: false, showSotaBadge }));
-                        }
-                        topicCounts.set(itTopic, (topicCounts.get(itTopic) || 0) + 1);
+                        colEl.insertAdjacentHTML('beforeend', mnCardHtml(picked, isRtl, { hideTopic: true, showSotaBadge }));
+                        topicCounts.set(lastTopic, (topicCounts.get(lastTopic) || 0) + 1);
                         fullAdded++;
                         curH = naturalColHeight(colEl);
                     }
 
-                    // Fill medium/small gaps (46px - 165px) with compact "In Brief" headlines (~50px each)
+                    // Fill medium/small gaps (46px - 165px) with compact "In Brief" headlines from the SAME topic only
                     while ((maxH - curH) > 46 && briefsAdded < 4) {
-                        const picked = popUnusedReserve(lastTopic);
+                        const picked = popSameTopicReserve(lastTopic);
                         if (!picked) break;
                         const beforeH = curH;
-                        appendBriefToCol(colEl, mnBriefHtml(picked.item, isRtl, showSotaBadge), isRtl);
+                        appendBriefToCol(colEl, mnBriefHtml(picked, isRtl, showSotaBadge), isRtl);
                         const afterH = naturalColHeight(colEl);
                         if (afterH > maxH + 34) {
-                            // Undo brick if it overshoots significantly
                             const box = colEl.querySelector(':scope > .np-brief-box');
                             if (box && box.lastElementChild) {
                                 box.removeChild(box.lastElementChild);
                                 if (box.querySelectorAll('.np-brief-item').length === 0) box.remove();
                             }
-                            usedIds.delete(picked.item.id);
-                            reserveAll.unshift(picked.item);
+                            usedIds.delete(picked.id);
+                            reserveByTopic.get(lastTopic).unshift(picked);
+                            reserveAll.unshift(picked);
                             break;
                         }
-                        const itTopic = String(picked.item.topic_tag || fallbackTopic).trim() || fallbackTopic;
-                        topicCounts.set(itTopic, (topicCounts.get(itTopic) || 0) + 1);
+                        topicCounts.set(lastTopic, (topicCounts.get(lastTopic) || 0) + 1);
                         briefsAdded++;
                         curH = afterH > beforeH ? afterH : beforeH + 45;
                     }
@@ -16070,37 +16057,50 @@ ${JSON.stringify(payload)}`;
             // Bottom-flush flex micro-justification for tight residual gaps
             applyBottomFlushJustification(colsArr, 140);
 
-            // Remaining unused reserve items for cross-desk equalization
-            const leftover = reserveAll.filter(x => !usedIds.has(x.id));
-            return { colsWrap, colsArr, reserveAll: leftover, isRtl, showSotaBadge, maxCols };
+            return { colsWrap, colsArr, colLastTopic, reserveByTopic, usedIds, isRtl, showSotaBadge, maxCols };
         };
 
         const equalizeLocalDeskColumns = (usMeta, egMeta) => {
             if (!usMeta.colsArr.length || !egMeta.colsArr.length || (window.innerWidth || 1280) < 1024) return;
             const getTallest = (arr) => Math.max(...arr.map(c => naturalColHeight(c)));
-            const getShortestCol = (arr) => {
-                let best = arr[0];
-                let bestH = naturalColHeight(best);
-                for (let i = 1; i < arr.length; i++) {
-                    const h = naturalColHeight(arr[i]);
-                    if (h < bestH) { bestH = h; best = arr[i]; }
+            const popSameTopicForMeta = (meta, topic) => {
+                if (!topic || !meta.reserveByTopic || !meta.reserveByTopic.has(topic)) return null;
+                const q = meta.reserveByTopic.get(topic);
+                while (q.length) {
+                    const cand = q.shift();
+                    if (!meta.usedIds.has(cand.id)) {
+                        meta.usedIds.add(cand.id);
+                        return cand;
+                    }
                 }
-                return { col: best, h: bestH };
+                return null;
             };
             let iter = 0;
-            while (iter < 28) {
+            while (iter < 24) {
                 const usH = getTallest(usMeta.colsArr);
                 const egH = getTallest(egMeta.colsArr);
                 const diff = usH - egH;
                 if (Math.abs(diff) <= 65) break;
                 const shorterMeta = diff > 0 ? egMeta : usMeta;
-                if (!shorterMeta.reserveAll.length) break;
-                const { col } = getShortestCol(shorterMeta.colsArr);
-                const item = shorterMeta.reserveAll.shift();
+                // Find the shortest column that actually has an unused SAME-TOPIC reserve item
+                let picked = null;
+                let targetCol = null;
+                const sortedCols = shorterMeta.colsArr
+                    .map((col, idx) => ({ col, idx, h: naturalColHeight(col) }))
+                    .sort((a, b) => a.h - b.h);
+                for (const cInfo of sortedCols) {
+                    const cand = popSameTopicForMeta(shorterMeta, shorterMeta.colLastTopic[cInfo.idx]);
+                    if (cand) {
+                        picked = cand;
+                        targetCol = cInfo.col;
+                        break;
+                    }
+                }
+                if (!picked || !targetCol) break;
                 if (Math.abs(diff) >= 165) {
-                    col.insertAdjacentHTML('beforeend', mnCardHtml(item, shorterMeta.isRtl, { hideTopic: false, showSotaBadge: shorterMeta.showSotaBadge }));
+                    targetCol.insertAdjacentHTML('beforeend', mnCardHtml(picked, shorterMeta.isRtl, { hideTopic: true, showSotaBadge: shorterMeta.showSotaBadge }));
                 } else {
-                    appendBriefToCol(col, mnBriefHtml(item, shorterMeta.isRtl, shorterMeta.showSotaBadge), shorterMeta.isRtl);
+                    appendBriefToCol(targetCol, mnBriefHtml(picked, shorterMeta.isRtl, shorterMeta.showSotaBadge), shorterMeta.isRtl);
                 }
                 iter++;
             }
@@ -16108,74 +16108,102 @@ ${JSON.stringify(payload)}`;
             applyBottomFlushJustification(egMeta.colsArr, 160);
         };
 
-        const renderGlobalHeroAndOverflow = () => {
-            if (!globalEl) return;
-            const gl = byDiverseRank(cats.global || []);
-            if (!gl.length) {
-                globalEl.innerHTML = '<div class="np-empty">No global edition items yet. Run <code>python scripts/build_morning_news.py</code> to fetch from <code>newssources</code>.</div>';
-                if (globalMoreEl) globalMoreEl.innerHTML = '';
+        const renderMainStory = (ms) => {
+            if (!mainStoryEl) return;
+            if (!ms || !ms.headline) {
+                mainStoryEl.innerHTML = '<div class="np-empty">No Main Story built yet. Run <code>python scripts/build_morning_news.py</code> to generate today&rsquo;s lead report.</div>';
                 return;
             }
-            const lead = gl[0];
-            const leadTopic = String(lead.topic_tag || '').trim();
-            const restPool = gl.slice(1, 72);
-            const sameTopic = leadTopic ? restPool.filter(x => String(x.topic_tag || '').trim() === leadTopic) : [];
-            const otherTopics = leadTopic ? restPool.filter(x => String(x.topic_tag || '').trim() !== leadTopic) : restPool;
-            const orderedPool = sameTopic.concat(otherTopics);
+            const href = ms.lead_url ? escapeHtml(ms.lead_url) : '#';
+            const metaBits = [
+                ms.lead_source ? escapeHtml(ms.lead_source) : '',
+                ms.primary_topic ? escapeHtml(ms.primary_topic) : '',
+                ms.published_at ? escapeHtml(String(ms.published_at).slice(0, 16)) : '',
+            ].filter(Boolean).join(' &middot; ');
+            const paras = String(ms.long_brief || '').split(/\n{2,}/).map(p => p.trim()).filter(Boolean)
+                .map(p => `<p>${escapeHtml(p)}</p>`).join('');
+            const takeaways = Array.isArray(ms.key_takeaways) ? ms.key_takeaways.filter(Boolean) : [];
+            const arc = Array.isArray(ms.story_arc) ? ms.story_arc.filter(s => s && s.phase && s.detail) : [];
+            const links = Array.isArray(ms.related_links) ? ms.related_links.filter(l => l && l.title) : [];
+            const hasImg = Boolean(ms.image_url);
 
-            const leftItems = [lead].concat(orderedPool.slice(0, 2));
-            const rightItems = orderedPool.slice(2, 5);
-            const overflow = orderedPool.slice(5);
+            mainStoryEl.innerHTML = `
+                <article class="np-main-card">
+                    <div class="np-main-photo-wrap">
+                        <div class="np-main-photo-fallback" id="np-main-photo-fb">
+                            <i class="fas fa-newspaper" style="font-size:2rem;opacity:.4"></i>
+                            <span>${escapeHtml(ms.kicker || 'Major Headline')}</span>
+                        </div>
+                        ${hasImg ? `<img id="np-main-photo-img" class="np-main-photo" src="${escapeHtml(ms.image_url)}" alt="${escapeHtml(ms.headline)}" loading="eager" />` : ''}
+                        <span class="np-main-badge">${escapeHtml(ms.kicker || 'Main Story')}</span>
+                        ${(ms.image_caption || ms.image_credit) ? `
+                            <div class="np-main-caption">
+                                <span>${escapeHtml(ms.image_caption || '')}</span>
+                                <span>${escapeHtml(ms.image_credit || '')}</span>
+                            </div>` : ''}
+                    </div>
+                    <div class="np-main-content">
+                        <div>
+                            <div class="np-main-kicker">${escapeHtml(ms.kicker || 'Main Story')}</div>
+                            <a class="np-main-hl" href="${href}" target="_blank" rel="noopener noreferrer">${escapeHtml(ms.headline)}</a>
+                            ${ms.subheadline ? `<p class="np-main-deck">${escapeHtml(ms.subheadline)}</p>` : ''}
+                        </div>
+                        ${metaBits ? `<div class="np-main-meta">${metaBits}</div>` : ''}
+                        ${paras ? `<div class="np-main-brief">${paras}</div>` : ''}
+                        ${ms.why_it_matters ? `<div class="np-main-why"><strong>Why It Matters</strong>${escapeHtml(ms.why_it_matters)}</div>` : ''}
+                        ${(takeaways.length || arc.length) ? `
+                            <div class="np-main-lower">
+                                ${takeaways.length ? `
+                                    <div class="np-main-panel">
+                                        <h4>Key Takeaways</h4>
+                                        <ul class="np-main-takeaways">${takeaways.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>
+                                    </div>` : ''}
+                                ${arc.length ? `
+                                    <div class="np-main-panel">
+                                        <h4>Story Arc &amp; Timeline</h4>
+                                        <div class="np-arc-list">
+                                            ${arc.map(st => `
+                                                <div class="np-arc-step">
+                                                    <div class="np-arc-phase">${escapeHtml(st.phase)}</div>
+                                                    <div class="np-arc-detail">${escapeHtml(st.detail)}</div>
+                                                </div>`).join('')}
+                                        </div>
+                                    </div>` : ''}
+                            </div>` : ''}
+                        ${(ms.lead_url || links.length) ? `
+                            <div class="np-main-links">
+                                <div class="np-main-links-head">Sources &amp; Related Reporting</div>
+                                ${ms.lead_url ? `<div class="np-main-link-item"><a href="${href}" target="_blank" rel="noopener noreferrer">${escapeHtml(ms.headline)}</a><span class="np-main-link-src">${escapeHtml(ms.lead_source || 'Primary Source')} · Lead Report</span></div>` : ''}
+                                ${links.map(lk => `<div class="np-main-link-item"><a href="${escapeHtml(lk.url || '#')}" target="_blank" rel="noopener noreferrer">${escapeHtml(lk.title)}</a><span class="np-main-link-src">${escapeHtml([lk.source_name, lk.published_at ? String(lk.published_at).slice(0, 16) : ''].filter(Boolean).join(' · '))}</span></div>`).join('')}
+                            </div>` : ''}
+                    </div>
+                </article>`;
 
-            globalEl.innerHTML = `<div class="np-research-top"><div class="np-lead" id="np-global-lead-col">${leftItems.map((x, idx) => idx === 0 ? mnCardHtml(x) : `<div class="mt-3 pt-1">${mnCardHtml(x)}</div>`).join('')}</div><div class="np-side" id="np-global-side-col">${rightItems.map(x => mnCardHtml(x)).join('')}</div></div>`;
-
-            // Match Global hero height cleanly to Weather + Sports sidebar using full stories then "In Brief" bricks
-            const sidebarEl = document.getElementById('news-right-sidebar');
-            const leadCol = document.getElementById('np-global-lead-col');
-            const sideCol = document.getElementById('np-global-side-col');
-            if (sidebarEl && leadCol && sideCol && (window.innerWidth || 1280) >= 1024) {
-                const targetH = Math.max(sidebarEl.offsetHeight, naturalColHeight(leadCol), naturalColHeight(sideCol));
-                [leadCol, sideCol].forEach((colEl) => {
-                    let fullAdded = 0;
-                    let briefsAdded = 0;
-                    let curH = naturalColHeight(colEl);
-                    while (overflow.length > 0 && (targetH - curH) >= 175 && fullAdded < 4) {
-                        const next = overflow.shift();
-                        colEl.insertAdjacentHTML('beforeend', colEl === leadCol ? `<div class="mt-3 pt-1">${mnCardHtml(next)}</div>` : mnCardHtml(next));
-                        fullAdded++;
-                        curH = naturalColHeight(colEl);
+            if (hasImg) {
+                const imgEl = document.getElementById('np-main-photo-img');
+                const fbEl = document.getElementById('np-main-photo-fb');
+                if (imgEl) {
+                    const markLoaded = () => {
+                        imgEl.classList.add('is-loaded');
+                        if (fbEl) fbEl.style.display = 'none';
+                    };
+                    if (imgEl.complete && imgEl.naturalWidth > 0) {
+                        markLoaded();
+                    } else {
+                        imgEl.onload = markLoaded;
                     }
-                    while (overflow.length > 0 && (targetH - curH) > 48 && briefsAdded < 4) {
-                        const next = overflow.shift();
-                        const beforeH = curH;
-                        appendBriefToCol(colEl, mnBriefHtml(next, false, false), false);
-                        const afterH = naturalColHeight(colEl);
-                        if (afterH > targetH + 40) {
-                            const box = colEl.querySelector(':scope > .np-brief-box');
-                            if (box && box.lastElementChild) {
-                                box.removeChild(box.lastElementChild);
-                                if (box.querySelectorAll('.np-brief-item').length === 0) box.remove();
-                            }
-                            overflow.unshift(next);
-                            break;
-                        }
-                        briefsAdded++;
-                        curH = afterH > beforeH ? afterH : beforeH + 46;
-                    }
-                });
-                applyBottomFlushJustification([leadCol, sideCol], 160);
-            }
-
-            if (globalMoreEl) {
-                renderContinuousBroadsheet(globalMoreEl, overflow, '', {
-                    maxCols: 4,
-                    primaryPerTopic: 7,
-                    fallbackTopic: 'Geopolitics & Diplomacy',
-                });
+                }
             }
         };
 
-        renderGlobalHeroAndOverflow();
+        renderMainStory(mn.main_story || null);
+
+        renderContinuousBroadsheet(
+            globalEl,
+            (cats.global || []).slice(0, 60),
+            'No global edition items yet. Run <code>python scripts/build_morning_news.py</code> to fetch from <code>newssources</code>.',
+            { maxCols: 4, primaryPerTopic: 8, showJumpBar: true, idPrefix: 'global-topic-', fallbackTopic: 'Geopolitics & Diplomacy' }
+        );
 
         renderContinuousBroadsheet(
             regionalEl,
@@ -16246,72 +16274,11 @@ ${JSON.stringify(payload)}`;
                     showJumpBar: true,
                     showSotaBadge: true,
                     idPrefix: 'sci-topic-',
-                    fallbackTopic: 'Natural & Behavioral Sciences',
+                    fallbackTopic: 'Natural, Climate & Behavioral Sciences',
                 }
             );
         }
-
-        _renderInstitutionsFn = () => {
-            const pillsEl = document.getElementById('news-institutions-pills');
-            const instEl = document.getElementById('news-institutions-body');
-            if (!instEl) return;
-            const allInst = Array.isArray(cats.institutions) ? cats.institutions : [];
-            const instList = Array.isArray(mn.institutions_list) && mn.institutions_list.length
-                ? mn.institutions_list
-                : (() => {
-                    const m = new Map();
-                    allInst.forEach(it => {
-                        const nm = String(it.institution || it.topic_tag || '').trim();
-                        if (nm) m.set(nm, (m.get(nm) || 0) + 1);
-                    });
-                    return Array.from(m.entries())
-                        .map(([name, count]) => ({ name, count }))
-                        .sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name));
-                })();
-
-            if (_morningInstFilter !== 'all' && !instList.some(x => x.name === _morningInstFilter)) {
-                _morningInstFilter = 'all';
-            }
-            if (pillsEl) {
-                const pills = [{ name: 'all', label: 'All Institutions', count: allInst.length }].concat(
-                    instList.map(x => ({ name: x.name, label: x.name, count: x.count }))
-                );
-                pillsEl.innerHTML = pills.map(p => {
-                    const active = _morningInstFilter === p.name;
-                    const safeVal = escapeHtml(p.name).replace(/'/g, '&#39;');
-                    return `<button type="button" class="np-inst-pill${active ? ' is-on' : ''}" data-inst="${escapeHtml(p.name)}" onclick="setMorningInstFilter('${safeVal}')">${escapeHtml(p.label)} <span>(${p.count})</span></button>`;
-                }).join('');
-            }
-            const filtered = _morningInstFilter === 'all'
-                ? allInst
-                : allInst.filter(x => (x.institution || x.topic_tag) === _morningInstFilter);
-            const cols = _morningInstFilter === 'all' ? 4 : Math.min(3, Math.max(1, filtered.length));
-            renderContinuousBroadsheet(
-                instEl,
-                filtered,
-                'No institutional news matching this filter yet.',
-                {
-                    maxCols: cols,
-                    primaryPerTopic: _morningInstFilter === 'all' ? 4 : 6,
-                    fallbackTopic: 'Educational & Research Institutions',
-                }
-            );
-        };
-        _renderInstitutionsFn();
     }
-
-    // ---- Educational & Research Institutions Filter State ------------------------
-    let _morningInstFilter = 'all';
-    let _renderInstitutionsFn = null;
-
-    window.setMorningInstFilter = function (instName) {
-        _morningInstFilter = instName || 'all';
-        if (typeof _renderInstitutionsFn === 'function') {
-            _renderInstitutionsFn();
-        } else {
-            scheduleMorningNewsLayout();
-        }
-    };
 
     // ---- Right Sidebar Live Sports & Match Results Widget ------------------------
     let _morningSportsFilter = 'all';
