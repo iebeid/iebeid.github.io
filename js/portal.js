@@ -15781,13 +15781,16 @@ ${JSON.stringify(payload)}`;
         const srcMetaEl = document.getElementById('np-source-meta');
         const globalEl = document.getElementById('news-global-body');
         const globalMoreEl = document.getElementById('news-global-more');
+        const regionalEl = document.getElementById('news-regional-body');
         const usEl = document.getElementById('news-local-us-body');
         const egEl = document.getElementById('news-local-eg-body');
+        const techEl = document.getElementById('news-tech-body');
+        const healthEl = document.getElementById('news-health-body');
         const faithEl = document.getElementById('news-faith-body');
         const cultureEl = document.getElementById('news-culture-body');
         const personalEl = document.getElementById('news-personal-body');
         const sciEl = document.getElementById('news-science-body');
-        if (!globalEl && !usEl && !egEl && !faithEl && !cultureEl && !personalEl && !sciEl) return;
+        if (!globalEl && !regionalEl && !usEl && !egEl && !techEl && !healthEl && !faithEl && !cultureEl && !personalEl && !sciEl) return;
 
         if (!mn) return;
         const cats = mn.categories || {};
@@ -16150,9 +16153,30 @@ ${JSON.stringify(payload)}`;
 
         renderGlobalHeroAndOverflow();
 
-        const usMeta = renderContinuousBroadsheet(usEl, (cats.local_us || []).slice(0, 72), 'No US local items in this edition yet.', { maxCols: 2, primaryPerTopic: 6, fallbackTopic: 'US Politics & Policy' });
-        const egMeta = renderContinuousBroadsheet(egEl, (cats.local_eg || []).slice(0, 72), 'لا توجد أخبار مصرية في هذه النسخة بعد.', { isRtl: true, maxCols: 2, primaryPerTopic: 6, fallbackTopic: 'السياسة والحكومة' });
+        renderContinuousBroadsheet(
+            regionalEl,
+            (cats.regional || []).slice(0, 60),
+            'No US or MENA regional news in this edition yet.',
+            { maxCols: 4, primaryPerTopic: 6, showJumpBar: true, idPrefix: 'reg-topic-', fallbackTopic: 'US Politics & Policy' }
+        );
+
+        const usMeta = renderContinuousBroadsheet(usEl, (cats.local_us || []).slice(0, 48), 'No local Texas items in this edition yet.', { maxCols: 2, primaryPerTopic: 6, fallbackTopic: 'Dallas, Denton, Austin & Houston' });
+        const egMeta = renderContinuousBroadsheet(egEl, (cats.local_eg || []).slice(0, 60), 'لا توجد أخبار مصرية عربية أصلية في هذه النسخة بعد.', { isRtl: true, maxCols: 2, primaryPerTopic: 6, fallbackTopic: 'السياسة والحكومة' });
         equalizeLocalDeskColumns(usMeta, egMeta);
+
+        renderContinuousBroadsheet(
+            techEl,
+            (cats.tech || []).slice(0, 48),
+            'No Tech, AI &amp; Industry items in this edition yet.',
+            { maxCols: 3, primaryPerTopic: 6, showJumpBar: true, idPrefix: 'tech-topic-', fallbackTopic: 'AI, LLMs & Platforms' }
+        );
+
+        renderContinuousBroadsheet(
+            healthEl,
+            (cats.health || []).slice(0, 40),
+            'No Health &amp; Wellness items in this edition yet.',
+            { maxCols: 3, primaryPerTopic: 6, showJumpBar: true, idPrefix: 'health-topic-', fallbackTopic: 'Medicine, Clinical Care & Public Health' }
+        );
 
         renderContinuousBroadsheet(
             faithEl,

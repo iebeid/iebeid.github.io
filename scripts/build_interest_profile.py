@@ -68,7 +68,7 @@ PROBE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 
 BOOKMARK_FEED_CATALOG = [
     ("dallasnews.com", "Dallas Morning News", "https://www.dallasnews.com/arc/outboundfeeds/rss/?outputType=xml", "local_us", "en"),
-    ("natmachintell", "Nature Machine Intelligence", "https://www.nature.com/natmachintell.rss", "science", "en"),
+    ("natmachintell", "Nature Machine Intelligence", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Nature+Machine+Intelligence%22+when:30d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
     ("natcomputsci", "Nature Computational Science", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Nature+Computational+Science%22+when:30d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
     ("nature.com/sdata", "Nature Scientific Data", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Scientific+Data%22+when:30d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
     ("nature.com/srep", "Nature Scientific Reports", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Scientific+Reports%22+when:14d&hl=en-US&gl=US&ceid=US:en", "science", "en"),
@@ -95,9 +95,18 @@ CORE_SEED_FEEDS = [
     ("اليوم السابع والمصري اليوم ومصراوي", "https://news.google.com/rss/search?q=(site:youm7.com+OR+site:almasryalyoum.com+OR+site:masrawy.com)+when:1d&hl=ar&gl=EG&ceid=EG:ar", "rss", "local_eg", "ar", "seed"),
     ("الشروق والبلد وبي بي سي عربي", "https://news.google.com/rss/search?q=(site:shorouknews.com+OR+site:elbalad.news+OR+site:bbc.com/arabic)+when:1d&hl=ar&gl=EG&ceid=EG:ar", "rss", "local_eg", "ar", "seed"),
     ("أخبار مصر (Google News EG)", "https://news.google.com/rss?hl=ar&gl=EG&ceid=EG:ar", "rss", "local_eg", "ar", "seed"),
-    # Core Science RSS
-    ("Nature", "https://www.nature.com/nature.rss", "rss", "science", "en", "seed"),
+    # Core Science RSS (Google News replacements for Fastly 503 Nature.com feeds)
+    ("Nature", "https://news.google.com/rss/search?q=site:nature.com/articles+when:7d&hl=en-US&gl=US&ceid=US:en", "rss", "science", "en", "seed"),
+    ("Nature Machine Intelligence", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Nature+Machine+Intelligence%22+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "science", "en", "seed"),
+    ("Nature Biotechnology", "https://news.google.com/rss/search?q=site:nature.com/articles+%22Nature+Biotechnology%22+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "science", "en", "seed"),
     ("ScienceDaily AI", "https://www.sciencedaily.com/rss/computers_math/artificial_intelligence.xml", "rss", "science", "en", "seed"),
+    # Health & Wellness Desk
+    ("STAT News", "https://www.statnews.com/feed/", "rss", "health", "en", "seed"),
+    ("KFF Health News", "https://kffhealthnews.org/feed/", "rss", "health", "en", "seed"),
+    ("WHO News", "https://news.google.com/rss/search?q=site:who.int/news+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "health", "en", "seed"),
+    # Local Texas News (DFW, Denton & State)
+    ("DFW & North Texas Local News", "https://news.google.com/rss/search?q=(Denton+OR+Dallas+OR+%22Fort+Worth%22+OR+Plano+OR+Texas)+when:3d&hl=en-US&gl=US&ceid=US:en", "rss", "local_us", "en", "seed"),
+    ("The Texas Tribune", "https://news.google.com/rss/search?q=site:texastribune.org+when:7d&hl=en-US&gl=US&ceid=US:en", "rss", "local_us", "en", "seed"),
     # Science Conferences, Events & Publishers News
     ("AI & Bioinformatics Conferences (CFP & News)", "https://news.google.com/rss/search?q=(NeurIPS+OR+ICML+OR+ICLR+OR+AAAI+OR+ISMB+OR+RECOMB+OR+MCBIOS+OR+AMIA)+(conference+OR+workshop+OR+%22call+for+papers%22)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "science_events", "en", "seed"),
     ("Academic Publishers & Peer Review News", "https://news.google.com/rss/search?q=(%22Springer+Nature%22+OR+Elsevier+OR+%22Nature+Portfolio%22+OR+Wiley+OR+Frontiers)+(publishing+OR+%22peer+review%22+OR+%22open+access%22+OR+journal)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "science_events", "en", "seed"),
@@ -179,6 +188,9 @@ DEAD_FEED_URLS = {
     "https://www.nature.com/natcomputsci.rss",
     "https://www.nature.com/sdata.rss",
     "https://www.nature.com/srep.rss",
+    "https://www.nature.com/nature.rss",
+    "https://www.nature.com/natmachintell.rss",
+    "https://www.nature.com/nbt.rss",
 }
 
 
@@ -968,6 +980,15 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
     for dom in culture_domains:
         cur.execute("UPDATE newssources SET scope_hint = 'culture' WHERE url LIKE ? AND scope_hint != 'culture'", (f"%{dom}%",))
 
+    # Re-scope existing tech, health, regional (US/MENA), and arXiv feeds cleanly
+    for dom in ("techcrunch.com", "microsoft.com", "intel.com", "jetbrains.com"):
+        cur.execute("UPDATE newssources SET scope_hint = 'tech' WHERE url LIKE ? AND scope_hint != 'tech'", (f"%{dom}%",))
+    for dom in ("23andme.com", "methodisthealthsystem"):
+        cur.execute("UPDATE newssources SET scope_hint = 'health' WHERE url LIKE ? AND scope_hint != 'health'", (f"%{dom}%",))
+    for dom in ("npr.org", "cnbc.com", "fbi.gov", "dhs.gov", "state.gov", "pbs.org"):
+        cur.execute("UPDATE newssources SET scope_hint = 'regional' WHERE url LIKE ? AND scope_hint != 'regional'", (f"%{dom}%",))
+    cur.execute("UPDATE newssources SET scope_hint = 'science' WHERE url LIKE '%arxiv.org%' AND scope_hint != 'science'")
+
     # Disable all known broken/duplicate feed URLs
     if DEAD_FEED_URLS:
         placeholders = ",".join("?" for _ in DEAD_FEED_URLS)
@@ -994,7 +1015,7 @@ def seed_newssources(conn: sqlite3.Connection, profile: dict, bookmarks_blob: st
         furl = str(f.get("url") or "").strip()
         fname = str(f.get("name") or "").strip()
         fscope = str(f.get("scope_hint") or "global").strip()
-        if fscope not in {"global", "local_us", "local_eg", "science"}:
+        if fscope not in {"global", "regional", "local_us", "local_eg", "tech", "health", "faith", "culture", "science"}:
             fscope = "global"
         if furl.startswith("https://") and fname:
             add_source(fname, furl, "rss", fscope, "", "ar" if fscope == "local_eg" else "en", "ai_suggested")

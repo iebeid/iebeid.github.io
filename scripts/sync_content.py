@@ -750,8 +750,11 @@ def export_public_content(conn: sqlite3.Connection):
         "items": [],
         "categories": {
             "global": [],
+            "regional": [],
             "local_us": [],
             "local_eg": [],
+            "tech": [],
+            "health": [],
             "faith": [],
             "culture": [],
             "personal_admin": [],
@@ -798,9 +801,12 @@ def export_public_content(conn: sqlite3.Connection):
                     (latest_ed,),
                 ).fetchall()
                 cat_caps = {
-                    "global": 72,
-                    "local_us": 72,
-                    "local_eg": 72,
+                    "global": 60,
+                    "regional": 60,
+                    "local_us": 48,
+                    "local_eg": 60,
+                    "tech": 48,
+                    "health": 40,
                     "faith": 40,
                     "culture": 40,
                     "personal_admin": 28,
@@ -843,6 +849,9 @@ def export_public_content(conn: sqlite3.Connection):
                     src_key = str(nr[1] or "").strip().lower() or "unknown"
                     title_str = str(nr[2] or "")
                     if "\ufffd" in title_str:
+                        return False
+                    # Belt-and-suspenders: local_eg must ONLY contain natively Arabic headlines
+                    if cat == "local_eg" and len(re.findall(r"[\u0600-\u06FF]", title_str)) < 4:
                         return False
                     norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", title_str.lower())[:70]
                     is_sci = cat in ("science", "science_latest", "science_sota")
@@ -912,8 +921,8 @@ def export_public_content(conn: sqlite3.Connection):
                     c for c, lst in morning_news_bundle["categories"].items()
                     if (c == "science" and len(lst) < 72)
                     or (c == "personal_admin" and len(lst) < 24)
-                    or (c in ("sports", "faith", "culture") and len(lst) < 28)
-                    or (c in ("global", "local_us", "local_eg") and len(lst) < 60)
+                    or (c in ("sports", "faith", "culture", "health") and len(lst) < 28)
+                    or (c in ("global", "regional", "local_us", "local_eg", "tech") and len(lst) < 40)
                 ]
                 if sparse_cats:
                     bf_order = (
@@ -941,8 +950,8 @@ def export_public_content(conn: sqlite3.Connection):
                             continue
                         if cat in sparse_cats:
                             target_bf = (
-                                28 if cat in ("sports", "faith", "culture")
-                                else (24 if cat == "personal_admin" else min(cat_caps.get(cat, 60), 60))
+                                28 if cat in ("sports", "faith", "culture", "health")
+                                else (24 if cat == "personal_admin" else min(cat_caps.get(cat, 48), 48))
                             )
                             if len(morning_news_bundle["categories"][cat]) < target_bf:
                                 _push_news_row(nr, is_backfill=True)
@@ -990,7 +999,7 @@ def export_public_content(conn: sqlite3.Connection):
                             SELECT id, source_name, title, url, brief_summary, category, language,
                                    authors, venue, cited_by_count, published_at, relevance_score, edition_date{select_extra}, source_id
                             FROM news_items
-                            WHERE source_id IN ({ph})
+                            WHERE (source_id IN ({ph}) OR topic_tag IN ('Higher Ed & Research Policy', 'Higher Ed & Research Funding'))
                               AND edition_date >= date(?, '-7 days') {where_extra}
                             {inst_order}
                             """,
@@ -1000,7 +1009,7 @@ def export_public_content(conn: sqlite3.Connection):
                         inst_counts = {}
                         inst_items = []
                         for ir in inst_rows:
-                            if len(inst_items) >= 90:
+                            if len(inst_items) >= 96:
                                 break
                             title_str = str(ir[2] or "")
                             if "\ufffd" in title_str:
@@ -1009,7 +1018,11 @@ def export_public_content(conn: sqlite3.Connection):
                             if norm_t and norm_t in seen_inst_titles:
                                 continue
                             sid = ir[16]
-                            inst_label = inst_id_to_name.get(sid, str(ir[1] or "").strip())
+                            inst_label = inst_id_to_name.get(sid) or (
+                                "Higher Ed & Research Funding"
+                                if str(ir[13] or "") in ("Higher Ed & Research Policy", "Higher Ed & Research Funding")
+                                else str(ir[1] or "").strip()
+                            )
                             if not inst_label or inst_counts.get(inst_label, 0) >= 6:
                                 continue
                             if norm_t:

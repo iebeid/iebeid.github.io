@@ -45,17 +45,47 @@ from build_interest_profile import (
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 ACAD_USER_AGENT = "MorningNewsPipeline/1.0 (https://iebeid.github.io; mailto:islam.akef@gmail.com)"
-VALID_CATEGORIES = {"global", "local_us", "local_eg", "personal_admin", "science_latest", "science_sota", "sports", "faith", "culture"}
+VALID_CATEGORIES = {"global", "regional", "local_us", "local_eg", "tech", "health", "faith", "culture", "personal_admin", "science_latest", "science_sota", "sports"}
 
 EVENTS_TOPIC = "Conferences, Events & Publishers News"
 
 SECTION_TOPICS = {
     "global": [
         "Geopolitics & Diplomacy",
-        "Middle East & Humanitarian",
         "Global Economy & Markets",
-        "Tech & AI",
-        "Science, Climate & Health",
+        "International Security & Counter-Terrorism",
+        "Humanitarian & UN Affairs",
+    ],
+    "regional": [
+        "US Politics & Policy",
+        "US Economy & Finance",
+        "Middle East & North Africa (MENA)",
+    ],
+    "local_us": [
+        "Dallas, Denton, Austin & Houston",
+        "Texas State, Economy & Civic",
+        "Texas Community & Culture",
+    ],
+    "local_eg": [
+        "الاقتصاد والأسواق",
+        "السياسة والحكومة",
+        "التعليم والجامعات",
+        "التكنولوجيا والعلوم",
+        "الصحة والمجتمع",
+        "الثقافة والفن والتراث",
+        "الشأن العربي والدولي",
+        "الشأن الديني والفكر",
+    ],
+    "tech": [
+        "AI, LLMs & Platforms",
+        "Software, Cloud & Cybersecurity",
+        "Semiconductors, Hardware & Enterprise",
+        "Startups, Industry & Digital Economy",
+    ],
+    "health": [
+        "Medicine, Clinical Care & Public Health",
+        "Mental Health, Fitness & Society",
+        "Biotech, Genetics & Nutrition",
     ],
     "faith": [
         "Quran, Hadith & Spirituality",
@@ -69,24 +99,6 @@ SECTION_TOPICS = {
         "Visual Arts, Museums & Heritage",
         "Music, Film & Cultural Criticism",
     ],
-    "local_us": [
-        "US Politics & Policy",
-        "US Economy & Finance",
-        "Tech & Industry",
-        "Texas & Local Community",
-        "Higher Ed & Research Funding",
-        "Health & Society",
-    ],
-    "local_eg": [
-        "الاقتصاد والأسواق",
-        "السياسة والحكومة",
-        "التعليم والجامعات",
-        "التكنولوجيا والعلوم",
-        "الصحة والمجتمع",
-        "الثقافة والفن والتراث",
-        "الشأن العربي والدولي",
-        "الشأن الديني والفكر",
-    ],
     "personal_admin": [
         "Action Required & Deadlines",
         "University & Teaching",
@@ -99,7 +111,7 @@ SECTION_TOPICS = {
         "Biomedical AI & Bioinformatics",
         "AI, LLMs & Machine Learning",
         "Data Engineering, Graphs & Systems",
-        "Natural & Behavioral Sciences",
+        "Natural, Climate & Behavioral Sciences",
         "Higher Ed & Research Policy",
         EVENTS_TOPIC,
     ],
@@ -189,6 +201,28 @@ def has_garbled_text(s: str) -> bool:
     return False
 
 
+def is_natively_arabic(text: str) -> bool:
+    txt = str(text or "")
+    ar_chars = len(re.findall(r"[\u0600-\u06FF]", txt))
+    lat_chars = len(re.findall(r"[A-Za-z]", txt))
+    return ar_chars >= 4 and ar_chars > lat_chars
+
+
+def is_language_mismatch(title: str, brief: str) -> bool:
+    b = str(brief or "").strip()
+    if len(b) < 12:
+        return False
+    t_ar = len(re.findall(r"[\u0600-\u06FF]", str(title or "")))
+    t_lat = len(re.findall(r"[A-Za-z]", str(title or "")))
+    b_ar = len(re.findall(r"[\u0600-\u06FF]", b))
+    b_lat = len(re.findall(r"[A-Za-z]", b))
+    if is_natively_arabic(title):
+        return b_lat > 35 and b_ar < 10
+    if t_lat >= 6 and t_ar < 4:
+        return b_ar >= 15 and b_ar > b_lat
+    return False
+
+
 def is_junk_title(title: str, source_name: str = "") -> bool:
     t = str(title or "").strip()
     if len(t) < 8:
@@ -197,6 +231,8 @@ def is_junk_title(title: str, source_name: str = "") -> bool:
     if tl.startswith("http://") or tl.startswith("https://"):
         return True
     if t.startswith("- ") or t.startswith("— "):
+        return True
+    if re.search(r"(free download and install|icalendar for google|link\.springernature\.com|microsoft store$)", tl):
         return True
     norm_t = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", tl)
     if not norm_t or len(norm_t) < 6:
@@ -861,15 +897,17 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
     lang = str(item.get("language") or "en").strip().lower()
 
     title_l = title.lower()
+    src_l = src.lower()
+    src_venue_l = f"{src} {venue}".lower()
     hay = f"{title} {raw} {src} {venue}".lower()
-    ar_chars = len(re.findall(r"[\u0600-\u06FF]", title))
+    title_is_ar = is_natively_arabic(title)
 
     cat = str(category or "global").strip()
     if cat not in VALID_CATEGORIES:
         cat = "global"
     tag = str(topic_tag or "").strip()
 
-    # Step A — Section guardrails
+    # Step A — Strict Section Guardrails
     if cat == "personal_admin" or scope_hint == "personal_admin":
         cat = "personal_admin"
     elif cat == "sports" or scope_hint == "sports":
@@ -881,14 +919,26 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
         if re.search(r"\b(nba|basketball|euroleague|fiba|dunk|lakers|celtics|warriors|mavericks|nuggets|bucks|knicks)\b", hay):
             return "sports", "Basketball"
         return "sports", "Soccer"
-    elif lang == "ar" or ar_chars >= 4:
+    elif title_is_ar:
+        # local_eg strictly contains natively Arabic items ONLY
         cat = "local_eg"
-    elif scope_hint == "science_events":
-        cat = "science_latest"
     else:
-        src_l = src.lower()
+        # Non-Arabic titles must NEVER stay in local_eg
+        if cat == "local_eg":
+            cat = "regional"
+
+        is_acad_source = bool(
+            _SCIENCE_PAPER_HOSTS_RE.search(src_venue_l)
+            or re.search(
+                r"(neurips|icml|iclr|ijcai|kdd|vldb|aaai|\bacm\b|\bieee\b|asist|ischools|\babet\b|"
+                r"springer nature|taylor & francis|scholarone|retraction watch|scholarly kitchen|"
+                r"\bjmlr\b|\btmlr\b|sciencedaily|common crawl|national science foundation|\bnasa\b|aaas|"
+                r"nature conservancy)",
+                src_venue_l,
+            )
+        )
         security_crime = bool(re.search(
-            r"\b(counterterrorism|counter-terrorism|police|crown court|plead guilty|arson|terrorist|attack|arrest|charged|sentenced|unoct|fbi|homeland security|dhs)\b",
+            r"\b(counterterrorism|counter-terrorism|police|crown court|plead guilty|arson|terrorist|attack|arrest|charged|sentenced|unoct|fbi|homeland security|dhs|\bice\b|border patrol|deport)\b",
             hay,
         ))
         faith_source = bool(re.search(
@@ -899,48 +949,103 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             r"(poetry foundation|poets\.org|thrush poetry|literary hub|lithub|\baeon\b|marginalian|arablit|paris review|bbc culture|smithsonian|pushkin|art house dallas|dallas museum of art)",
             src_l,
         ))
+        health_source = bool(re.search(
+            r"(stat news|kff health|who news|23andme|methodisthealthsystem|health\.harvard)",
+            src_l,
+        ))
+        tech_source = bool(re.search(
+            r"(techcrunch|microsoft news|intel developer|jetbrains|cloudflare|wired|theverge)",
+            src_l,
+        ))
+        tx_source = bool(re.search(
+            r"(denton record-chronicle|texas tribune|dfw & north texas|dallas makerspace|dallas morning news|kera news)",
+            src_l,
+        ))
+        us_nat_source = bool(re.search(
+            r"(^fbi\b|homeland security|\bdhs\b|u\.s\. department of state|state\.gov|\bcnbc\b|\bnpr\b|\bpbs\b|empower-retirement|empower\.com)",
+            src_l,
+        ))
         faith_text = bool(re.search(
-            r"\b(quran|hadith|bukhari|fiqh|sunnah|ramadan|rajab|shaykh|nouman ali khan|fatwa|islamic ethics|theology|interfaith|sermon|worship|al-adab al-mufrad|prophet muhammad|dua|tafsir|christian folk|world religions?)\b",
+            r"\b(quran|qur’ānic|hadith|bukhari|fiqh|sunnah|ramadan|rajab|shaykh|nouman ali khan|fatwa|islamic ethics|theology|interfaith|sermon|worship|al-adab al-mufrad|prophet muhammad|dua|tafsir|christian folk|world religions?|pope leo|islamophobia)\b",
             hay,
         ))
         culture_text = bool(re.search(
-            r"\b(poetry|poem|poet|literary|novel|book review|museum|exhibition|cinema|film review|music review|eulogy|verse|essays?|heated rivalry|memoir|playwright|novelist)\b",
+            r"\b(poetry|poem|poet|literary|novel|book review|museum|exhibition|cinema|film review|music review|eulogy|verse|heated rivalry|memoir|playwright|novelist|tv shows?)\b",
             hay,
         ))
-
-        if cat.startswith("science") and re.search(
-            r"\b(coinbase|bitcoin|crypto|ethereum|roth ira|401\(k\)|fsa funds|tax refund|coupon|mortgage|stock market)\b",
+        health_text = bool(re.search(
+            r"\b(health|medical|hospital|patient|kidney|cancer|diabetes|vaccine|mental health|anxiety|therapy|depression|clinic|doctor|wellness|fitness|nutrition|disease|epidemic|who\b|medicare|medicaid|healthcare|surgery|ecmo|mortality|alzheimer)\b",
+            title_l,
+        ))
+        tech_text = bool(re.search(
+            r"\b(ai\b|artificial intelligence|llm|openai|anthropic|chatgpt|copilot|microsoft|apple|google|meta|nvidia|intel|amd|tesla|cybercab|roblox|software|cloud|cybersecurity|ransomware|phishing|hacking|semiconductor|chip law|chips|quantum|post-quantum|startup|silicon valley|ux design|5g|vran|saas)\b",
+            title_l,
+        ))
+        climate_sci_text = bool(re.search(
+            r"\b(climate|emissions|carbon|wildfire|ocean|glacier|biodiversity|conservation|ecosystem|astronomy|telescope|spacecraft|physics|chemistry|quantum mechanics|biology|ecology|higher ed|higher education|research funding|nsf grant|nih grant|tenure|faculty position|open rank professor|peer review|call for papers|workshop|conference)\b",
             hay,
-        ) and not re.search(r"\b(arxiv|doi\.org|journal|theorem|benchmark|neural|algorithm|clinical)\b", hay):
-            cat = "local_us"
-        elif not security_crime and (scope_hint == "faith" or faith_source or cat == "faith" or (faith_text and not cat.startswith("science"))):
+        ))
+        tx_text = bool(re.search(
+            r"\b(texas|dallas|denton|fort worth|dfw|plano|sanger|frisco|arlington|richardson|austin|houston|san antonio|ut austin|forty acres|twu|unt|utd|uta|smu)\b",
+            title_l,
+        ))
+        mena_text = bool(re.search(
+            r"\b(gaza|palestin|israel|hebron|egypt|cairo|sinai|alexandria|jordan|lebanon|syria|iran|iraq|yemen|saudi|uae|qatar|kuwait|oman|bahrain|morocco|algeria|tunisia|libya|sudan|middle east|north africa|mena|arab|unrwa|baitulmaal)\b",
+            title_l,
+        ))
+        humanitarian_un = bool(
+            re.search(r"(un news|unhcr|unrwa|international rescue|rescue\.org|world central kitchen|amnesty|baitulmaal|basmah)", src_l)
+            or re.search(r"\b(united nations|\bun\b|unhcr|unrwa|unicef|humanitarian|refugees?|famine|displaced|crisis relief|relief aid)\b", title_l)
+        )
+        us_pol_econ_text = bool(re.search(
+            r"\b(congress|senate|white house|trump|biden|federal reserve|supreme court|state department|immigration|deport|roth ira|401\(k\)|fsa funds|financial advisor|tax refund|mortgage|inflation|tariff|treasury|wall street|stock market|s&p|nasdaq|bitcoin|crypto|coinbase|irs|social security|us\b|u\.s\.)\b",
+            title_l,
+        ))
+
+        if scope_hint == "science_events" or is_acad_source:
+            cat = "science_latest" if cat != "science_sota" else "science_sota"
+        elif re.search(
+            r"\b(coinbase|bitcoin|crypto|ethereum|roth ira|401\(k\)|fsa funds|tax refund|coupon|mortgage|financial advisor)\b",
+            hay,
+        ):
+            cat = "regional"
+        elif security_crime:
+            if re.search(r"\b(fbi|homeland security|dhs|\bice\b|seattle|texas|u\.s\.|united states|american)\b", hay) or us_nat_source:
+                cat = "regional"
+            elif mena_text:
+                cat = "regional"
+            else:
+                cat = "global"
+        elif (faith_source and not (re.search(r"pew research", src_l) and tech_text and not faith_text)) or (faith_text and not is_acad_source):
             cat = "faith"
-        elif not security_crime and (scope_hint == "culture" or culture_source or cat == "culture" or (culture_text and not cat.startswith("science"))):
+        elif culture_source or (culture_text and not tech_text and not tx_source and not is_acad_source):
             cat = "culture"
-        elif cat == "global":
-            if (
-                re.search(r"\b(fbi|homeland security|dhs)\b", src_l)
-                or (scope_hint == "local_us" and re.search(r"\b(fbi|homeland security|dhs|counterterrorism|trafficking)\b", hay))
-                or re.search(
-                    r"\b(roth ira|401\(k\)|fsa funds|texa\$aver|empower-retirement|u\.s\. core|us core|"
-                    r"u\.s\. economy|federal reserve|congress|senate|white house|medicare|medicaid|irs|"
-                    r"texas|dallas|denton|plano|austin|houston|american muslims|usaf aikido)\b",
-                    hay,
-                )
-            ):
-                cat = "local_us"
-            elif re.search(
-                r"\b(ieee |acm |abet |neurips|icml|iclr|ijcai|aaai|sigchi|kdd|vldb|mcbios|iscb|ismb|"
-                r"springer nature|taylor & francis|scholarone|retraction watch|scholarly kitchen|"
-                r"common crawl|web graphs|annual conference|call for papers|peer review|communications magazine)\b",
-                hay,
-            ):
+        elif scope_hint == "health" or health_source or (health_text and not cat.startswith("science")):
+            cat = "health"
+        elif (tx_source or tx_text) and not (tech_text and "roblox" in title_l):
+            # Local Texas campus/community news stays in local_us unless it's pure research funding -> science
+            if re.search(r"\b(research grant|nsf grant|nih grant|open rank professor|call for papers|tenure-track)\b", hay):
                 cat = "science_latest"
+            else:
+                cat = "local_us"
+        elif scope_hint == "tech" or tech_source or (tech_text and not re.search(r"\b(congress|trump|biden|senate|white house|brooks and capehart|chip law)\b", title_l)):
+            cat = "tech"
+        elif humanitarian_un and not security_crime:
+            cat = "global"
+        elif climate_sci_text and not mena_text and not us_pol_econ_text:
+            cat = "science_latest"
+        elif scope_hint == "regional" or us_nat_source or mena_text or us_pol_econ_text:
+            cat = "regional"
+        elif cat == "local_us":
+            # Non-Texas US items belong in Regional News
+            cat = "regional"
+        elif cat.startswith("science"):
+            cat = cat
+        else:
+            cat = "global"
 
     # Step B — Canonical topic_tag per section group
     if cat.startswith("science"):
-        src_venue_l = f"{src} {venue}".lower()
-        is_paper_host = bool(_SCIENCE_PAPER_HOSTS_RE.search(src_venue_l))
         is_strict_events_src = bool(_SCIENCE_EVENTS_SOURCES_RE.search(src_venue_l))
         title_has_event = bool(_SCIENCE_EVENTS_RE.search(title_l))
         hay_has_event = bool(_SCIENCE_EVENTS_RE.search(hay))
@@ -952,15 +1057,17 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             tag = ""
         if tag in SECTION_TOPICS["science"] and tag != EVENTS_TOPIC:
             return cat, tag
+        if tag == "Natural & Behavioral Sciences":
+            return cat, "Natural, Climate & Behavioral Sciences"
         if has_bio:
             return cat, "Biomedical AI & Bioinformatics"
         if re.search(r"\b(pedagog|student|teaching|curriculum|university|higher ed|faculty|nsf|nih|funding|grant|policy|educat|efl|classroom|library|ala|aasl)\b", hay):
             return cat, "Higher Ed & Research Policy"
-        if re.search(r"\b(llm|language model|transformer|diffusion|multimodal|reinforcement learning|deep learning|neural|hallucination|chain-of-thought|reasoning|agent|agents|nlp|natural language|computer vision|low-rank|lora|sparsity|machine learning|generative ai|genai|ai safety|coding agent|benchmark)\b", hay):
+        if re.search(r"\b(llm|language model|transformer|diffusion|multimodal|reinforcement learning|deep learning|neural|hallucination|chain-of-thought|reasoning|agent|agents|nlp|natural language|computer vision|low-rank|lora|sparsity|machine learning|generative ai|genai|ai safety|coding agent|benchmark|attention)\b", hay):
             return cat, "AI, LLMs & Machine Learning"
         if re.search(r"\b(graph|database|entity resolution|crawl|web graph|data center|microfluidic|hardware|memory|semiconductor|cooling|hci|human-computer|interface|distributed|cloud|compiler|network|software|cyber|systems|vldb|sigchi)\b", hay):
             return cat, "Data Engineering, Graphs & Systems"
-        return cat, "Natural & Behavioral Sciences"
+        return cat, "Natural, Climate & Behavioral Sciences"
 
     if cat == "local_eg":
         ar_title = title
@@ -975,11 +1082,9 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             (r"(غزة|فلسطين|إسرائيل|سوريا|لبنان|السودان|ليبيا|أوروبا|أمريكا|ترامب|إيران|روسيا|أوكرانيا|دولي|إغاثة)", "الشأن العربي والدولي"),
             (r"(مدبولي|السيسي|الحكومة|الوزراء|مجلس النواب|برلمان|وزارة|العاصمة الجديدة|قانون|مشروع قومي|محافظة|قرار جمهوري|إرهاب|مكافحة الإرهاب|أمن قومي|الاتجار بالبشر)", "السياسة والحكومة"),
         ]
-        # Priority 1: match on headline (title) first so summaries don't hijack the topic
         for pat, label in ar_rules:
             if re.search(pat, ar_title):
                 return cat, label
-        # Priority 2: match on full text
         for pat, label in ar_rules:
             if re.search(pat, ar_hay):
                 return cat, label
@@ -990,19 +1095,40 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
     if cat == "local_us":
         if tag in SECTION_TOPICS["local_us"]:
             return cat, tag
-        if re.search(r"\b(texas|dallas|denton|plano|austin|houston|twu|utd|tmc|tx\b|dfw)\b", hay):
-            return cat, "Texas & Local Community"
-        if re.search(r"\b(roth ira|401\(k\)|fsa|econom|market|invest|inflation|bank|financ|jobs|tariff|crypto|coinbase|stock|capital goods|dollar|treasury|budget|revenue)\b", hay):
+        if re.search(r"\b(denton|dallas|fort worth|dfw|plano|sanger|frisco|arlington|richardson|austin|houston|ut austin|forty acres|makerspace|north texas|twu|unt|utd|uta|smu)\b", hay):
+            return cat, "Dallas, Denton, Austin & Houston"
+        if re.search(r"\b(art|museum|festival|concert|theatre|theater|park|trail|adventure|community|library|culture|music|sports)\b", hay):
+            return cat, "Texas Community & Culture"
+        return cat, "Texas State, Economy & Civic"
+
+    if cat == "regional":
+        if tag in SECTION_TOPICS["regional"]:
+            return cat, tag
+        if re.search(r"\b(gaza|palestin|israel|hebron|egypt|cairo|sinai|jordan|lebanon|syria|iran|iraq|yemen|saudi|uae|qatar|kuwait|oman|bahrain|morocco|algeria|tunisia|libya|sudan|middle east|north africa|mena|arab)\b", hay):
+            return cat, "Middle East & North Africa (MENA)"
+        if re.search(r"\b(roth ira|401\(k\)|fsa|econom|market|invest|inflation|bank|financ|jobs|tariff|crypto|coinbase|bitcoin|stock|capital goods|dollar|treasury|budget|revenue|mortgage|advisor|tax|cnbc|empower)\b", hay):
             return cat, "US Economy & Finance"
-        if re.search(r"\b(university|college|education|educator|nsf|nih|grant|funding|school|faculty|student|ala|aasl|academic|tenure)\b", hay):
-            return cat, "Higher Ed & Research Funding"
-        if re.search(r"\b(ai\b|software|microsoft|apple|google|meta|intel|nvidia|cloudflare|cyber|chip|semiconductor|cloud|startup|tech|copilot|openai|anthropic|vran|5g)\b", hay):
-            return cat, "Tech & Industry"
-        if re.search(r"\b(health|hospital|medical|ecmo|nasa|psychology|happiness|fitness|aikido|community|disease|clinic|wellness|doctor)\b", hay):
-            return cat, "Health & Society"
-        if re.search(r"\b(congress|senate|trump|biden|white house|federal|judge|supreme court|policy|agency|regulation|statistics|voting|civic|icna|deport|refugee|law|bill|fbi|dhs|homeland security|counterterrorism|terrorism|trafficking)\b", hay):
-            return cat, "US Politics & Policy"
         return cat, "US Politics & Policy"
+
+    if cat == "tech":
+        if tag in SECTION_TOPICS["tech"]:
+            return cat, tag
+        if re.search(r"\b(semiconductor|chip|intel|nvidia|amd|hardware|gpu|data center|server|laptop|device|enterprise|tesla|cybercab|autonomous|robot)\b", hay):
+            return cat, "Semiconductors, Hardware & Enterprise"
+        if re.search(r"\b(cloud|cyber|hack|breach|security|phishing|malware|software|developer|coding|jetbrains|webstorm|devops|linux|windows|teams|ux design|crypto|post-quantum)\b", hay):
+            return cat, "Software, Cloud & Cybersecurity"
+        if re.search(r"\b(startup|funding|venture|ipo|acquisition|revenue|layoff|market|industry|business|roblox|steam|game|creator|pace-quitting)\b", hay):
+            return cat, "Startups, Industry & Digital Economy"
+        return cat, "AI, LLMs & Platforms"
+
+    if cat == "health":
+        if tag in SECTION_TOPICS["health"]:
+            return cat, tag
+        if re.search(r"\b(mental health|anxiety|depression|stress|psychology|therapy|wellness|fitness|exercise|sleep|loneliness|happiness|abuse|self-blame)\b", hay):
+            return cat, "Mental Health, Fitness & Society"
+        if re.search(r"\b(biotech|genetic|dna|23andme|genomic|pharma|drug|fda|vaccine|nutrition|diet|longevity|microbiome)\b", hay):
+            return cat, "Biotech, Genetics & Nutrition"
+        return cat, "Medicine, Clinical Care & Public Health"
 
     if cat == "personal_admin":
         if tag in SECTION_TOPICS["personal_admin"]:
@@ -1022,7 +1148,7 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
     if cat == "faith":
         if tag in SECTION_TOPICS["faith"]:
             return cat, tag
-        if re.search(r"\b(quran|hadith|bukhari|tafsir|dua|prayer|rajab|ramadan|prophet|seerah|sunnah|heart|soul|spirit|emotionally|healing|reflection)\b", hay):
+        if re.search(r"\b(quran|qur’ānic|hadith|bukhari|tafsir|dua|prayer|rajab|ramadan|prophet|seerah|sunnah|heart|soul|spirit|emotionally|healing|reflection)\b", hay):
             return cat, "Quran, Hadith & Spirituality"
         if re.search(r"\b(interfaith|christian|jewish|hindu|buddhist|catholic|church|pope|pew|world religion|religion news|theology|secular|worship music)\b", hay):
             return cat, "Interfaith, Theology & World Religions"
@@ -1041,17 +1167,15 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             return cat, "Music, Film & Cultural Criticism"
         return cat, "Literature, Books & Essays"
 
-    # global
+    # global (outside US & MENA, plus Humanitarian & UN Affairs)
     if tag in SECTION_TOPICS["global"]:
         return cat, tag
-    if re.search(r"\b(gaza|palestin|israel|hebron|lebanon|syria|iran|uae|saudi|yemen|sudan|humanitarian|aid|refugee|unrwa|baitulmaal|amp\b|relief|flooding)\b", hay):
-        return cat, "Middle East & Humanitarian"
-    if re.search(r"\b(market|econom|trade|bank|oil|energy|crypto|tariff|gdp|imf|world bank|financ|invest|currency|stocks?)\b", hay):
+    if re.search(r"\b(counterterrorism|counter-terrorism|terrorism|unoct|police|crown court|arrest|attack|extremism|cbrn|security|nato|defense)\b", hay):
+        return cat, "International Security & Counter-Terrorism"
+    if re.search(r"(un news|unhcr|unrwa|international rescue|world central kitchen|amnesty|baitulmaal|basmah)", src_l) or re.search(r"\b(united nations|\bun\b|unhcr|unrwa|unicef|humanitarian|refugees?|famine|displaced|crisis relief|relief aid)\b", hay):
+        return cat, "Humanitarian & UN Affairs"
+    if re.search(r"\b(market|econom|trade|bank|oil|energy|tariff|gdp|imf|world bank|financ|invest|currency|stocks?|sanction)\b", hay):
         return cat, "Global Economy & Markets"
-    if re.search(r"\b(ai\b|anthropic|openai|software|cyber|chip|semiconductor|cloud|data|tech|internet|webstorm|jetbrains|agent|crawl)\b", hay):
-        return cat, "Tech & AI"
-    if re.search(r"\b(climate|science|health|who\b|medical|vaccine|environment|genetic|23andme|space|dna|disease|cancer)\b", hay):
-        return cat, "Science, Climate & Health"
     return cat, "Geopolitics & Diplomacy"
 
 
@@ -1090,8 +1214,11 @@ def local_categorize_and_summarize(item: dict, keywords: list, themes: list = No
 
 PRESELECT_CAPS = {
     "global": 45,
-    "local_us": 35,
+    "regional": 48,
+    "local_us": 36,
     "local_eg": 35,
+    "tech": 36,
+    "health": 32,
     "faith": 30,
     "culture": 30,
     "personal_admin": 25,
@@ -1162,20 +1289,32 @@ def summarize_and_categorize_batch(items: list, profile: dict, api_key: str) -> 
     priority_kws = ", ".join(dict.fromkeys(
         [str(k).strip() for k in (profile.get("news_keywords") or []) + (profile.get("research_keywords") or []) if str(k).strip()]
     ))[:650]
-    batches = [(start, items[start : start + batch_size]) for start in range(0, len(items), batch_size)]
+    # Separate items by native headline language so Gemini NEVER mixes/translates AR <-> EN in one batch
+    ar_indices = [i for i, it in enumerate(items) if is_natively_arabic(it.get("title", ""))]
+    en_indices = [i for i, it in enumerate(items) if not is_natively_arabic(it.get("title", ""))]
+    batches = []
+    for lang_code, idx_list in (("en", en_indices), ("ar", ar_indices)):
+        for start in range(0, len(idx_list), batch_size):
+            batches.append((lang_code, idx_list[start : start + batch_size]))
 
-    def _process_batch(start_and_chunk):
-        start, chunk = start_and_chunk
+    def _process_batch(lang_and_indices):
+        batch_lang, batch_indices = lang_and_indices
+        is_ar_batch = batch_lang == "ar"
+        lang_rule = (
+            "CRITICAL LANGUAGE RULE: Every item below is natively ARABIC. Write every brief_summary strictly in MODERN STANDARD ARABIC. NEVER translate into English."
+            if is_ar_batch
+            else "CRITICAL LANGUAGE RULE: Every item below is natively ENGLISH. Write every brief_summary strictly in ENGLISH. NEVER translate into Arabic."
+        )
         payload = [
             {
-                "i": start + offset,
-                "title": it["title"][:180],
-                "snippet": (it.get("raw_text") or "")[:750],
-                "source": it.get("source_name", ""),
-                "hint": it.get("scope_hint", "auto"),
-                "lang": it.get("language", "en"),
+                "i": orig_idx,
+                "title": items[orig_idx]["title"][:180],
+                "snippet": (items[orig_idx].get("raw_text") or "")[:750],
+                "source": items[orig_idx].get("source_name", ""),
+                "hint": items[orig_idx].get("scope_hint", "auto"),
+                "lang": batch_lang,
             }
-            for offset, it in enumerate(chunk)
+            for orig_idx in batch_indices
         ]
         prompt = f"""You are a concise, informative executive news editor summarizing and ranking items for Dr. Islam Akef Ebeid.
 User profile: {summary_ctx}
@@ -1183,22 +1322,30 @@ Core diverse themes: {theme_names}
 Bookmark domains: {bm_domains}
 Priority keywords: {priority_kws}
 
+{lang_rule}
+
 Rules:
 - "category" MUST be one of:
-  - "global": world news outside the United States and Egypt (geopolitics, humanitarian, economy, tech/AI, science/climate/health — NO faith sermons or poetry)
+  - "global": world news OUTSIDE the United States and MENA (Europe, Asia, Latin America, Sub-Saharan Africa, UN & humanitarian affairs, international counter-terrorism)
+  - "regional": United States (national politics/policy/economy/finance) AND Middle East & North Africa (MENA) news
+  - "local_us": Local TEXAS news ONLY (Dallas, Denton, Austin, Houston, Fort Worth, DFW, Plano, Texas Legislature/community)
+  - "local_eg": Egypt & NATIVELY ARABIC news ONLY (never non-Arabic titles)
+  - "tech": Tech, AI & Industry news (AI platforms, software, cloud, cybersecurity, semiconductors, startups, digital economy)
+  - "health": Health & Wellness (medicine, clinical care, public health, mental health, fitness, biotech, genetics, nutrition)
   - "faith": Islamic scholarship, Quran/Hadith reflections, ethics, Muslim community life, interfaith & world religion news
   - "culture": poetry, verse, literature, book reviews, essays, museums, visual arts, music, film & cultural criticism
-  - "local_us": United States news (including Texas, US tech/business/finance/crypto, US universities/agencies)
-  - "local_eg": Egypt news & Arabic-language items (KEEP brief_summary in ORIGINAL ARABIC for Arabic items)
   - "personal_admin": personal/administrative email items
-  - "science_latest": recent scholarly research papers, preprints, conferences, events, and academic publisher news
+  - "science_latest": scholarly research papers, preprints, climate/natural sciences, conferences, events, and academic publisher news
   - "science_sota": highly-cited / state-of-the-art research papers
 - "topic_tag": MUST be chosen verbatim from the exact allowlist for the chosen category:
   - global: {", ".join(SECTION_TOPICS["global"])}
-  - faith: {", ".join(SECTION_TOPICS["faith"])}
-  - culture: {", ".join(SECTION_TOPICS["culture"])}
+  - regional: {", ".join(SECTION_TOPICS["regional"])}
   - local_us: {", ".join(SECTION_TOPICS["local_us"])}
   - local_eg: {", ".join(SECTION_TOPICS["local_eg"])}
+  - tech: {", ".join(SECTION_TOPICS["tech"])}
+  - health: {", ".join(SECTION_TOPICS["health"])}
+  - faith: {", ".join(SECTION_TOPICS["faith"])}
+  - culture: {", ".join(SECTION_TOPICS["culture"])}
   - personal_admin: {", ".join(SECTION_TOPICS["personal_admin"])}
   - science_latest / science_sota: {", ".join(SECTION_TOPICS["science"])}
 - Anti-misclassification rules:
@@ -1206,14 +1353,14 @@ Rules:
   - Route conferences, workshops, CFPs, annual meetings, awards, journal issues, peer-review/publisher news, retractions, faculty/postdoc postings into "Conferences, Events & Publishers News".
   - In Arabic (local_eg), put music/cinema/heritage/sports in "الثقافة والفن والتراث" (never "الشأن الديني والفكر"), and put Egyptian economy/wages/inflation/poverty in "الاقتصاد والأسواق".
   - Do NOT put crypto/finance newsletters or US retirement/tax articles in science.
-- "brief_summary": Write 3 to 4 COMPLETE, well-formed sentences (45-85 words) giving real context: what happened (or what the paper introduces/finds), the key people/methods/organizations involved, and why it matters. Do NOT repeat the headline verbatim or cut off mid-sentence. Keep Arabic if lang="ar".
-- "relevance_score": integer 10-98 using the FULL range across ALL his diverse themes (do NOT restrict 75+ scores only to proteomics/GNNs):
-  - 82-98: direct hit on ANY of his core themes, strong bookmark-domain match, direct university/funding/admin relevance, or major breaking world/US/Egypt news
-  - 60-81: solid overlap with tech, industry, finance, health, higher ed, science, civic affairs, or humanities
-  - 40-59: useful general world, US, or Egypt news
+- "brief_summary": Write 3 to 4 COMPLETE, well-formed sentences (45-85 words) giving real context in the EXACT SAME LANGUAGE as the headline ({'ARABIC' if is_ar_batch else 'ENGLISH'}). Do NOT repeat the headline verbatim or cut off mid-sentence.
+- "relevance_score": integer 10-98 using the FULL range across ALL his diverse themes:
+  - 82-98: direct hit on ANY of his core themes, strong bookmark-domain match, direct university/funding/admin relevance, or major breaking news
+  - 60-81: solid overlap with tech, health, industry, finance, higher ed, science, civic affairs, or humanities
+  - 40-59: useful general world, regional, or local news
   - 10-39: low-signal filler or off-topic noise (will be filtered out)
 
-Return ONLY JSON: {{"items":[{{"i":0,"brief_summary":"...","category":"global","topic_tag":"Tech & AI","relevance_score":72}}]}}
+Return ONLY JSON: {{"items":[{{"i":0,"brief_summary":"...","category":"global","topic_tag":"Geopolitics & Diplomacy","relevance_score":72}}]}}
 
 ITEMS:
 {json.dumps(payload, ensure_ascii=False)}"""
@@ -1232,8 +1379,9 @@ ITEMS:
                         cat = local_fb["category"]
                     tag = str(row.get("topic_tag") or "").strip()[:60] or local_fb["topic_tag"]
                     brief = str(row.get("brief_summary") or "").strip()[:900]
-                    if has_garbled_text(brief):
-                        brief = local_fb["brief_summary"]
+                    if has_garbled_text(brief) or is_language_mismatch(items[idx]["title"], brief):
+                        fb_brief = local_fb["brief_summary"]
+                        brief = "" if is_language_mismatch(items[idx]["title"], fb_brief) else fb_brief
                     cat, tag = enforce_category_and_topic({**items[idx], "brief_summary": brief}, cat, tag)
                     rows.append((idx, {
                         "brief_summary": brief,
@@ -1258,8 +1406,8 @@ ITEMS:
                     print(f"[INFO] Gemini quota exhausted — using local fallback for remaining {remaining_batches} batch(es).")
                     quota_notice_printed = True
                 break
-            start, chunk = batch
-            print(f"[WARN] Gemini batch {start}-{start+len(chunk)} fallback: {err_msg}")
+            blang, bidxs = batch
+            print(f"[WARN] Gemini batch ({blang}, {len(bidxs)} items) fallback: {err_msg}")
         else:
             for idx, val in rows:
                 out[idx] = val
@@ -1271,9 +1419,12 @@ ITEMS:
 
 
 CATEGORY_TARGETS = {
-    "global": 72,
-    "local_us": 72,
-    "local_eg": 72,
+    "global": 56,
+    "regional": 60,
+    "local_us": 48,
+    "local_eg": 60,
+    "tech": 48,
+    "health": 40,
     "faith": 40,
     "culture": 40,
     "personal_admin": 28,
@@ -1491,20 +1642,32 @@ def reclassify_and_clean_existing(conn: sqlite3.Connection) -> tuple:
         updates = []
         editions_touched = set()
         for iid, sid, sname, title, brief, cat, lang, venue, ttag, ed in recent_rows:
+            title_s = title or ""
+            brief_s = brief or ""
+            clean_lang = "ar" if is_natively_arabic(title_s) else "en"
+            clean_brief = "" if is_language_mismatch(title_s, brief_s) else brief_s
             item_dict = {
-                "title": title or "",
-                "brief_summary": brief or "",
+                "title": title_s,
+                "brief_summary": clean_brief,
                 "source_name": sname or "",
                 "venue": venue or "",
-                "language": lang or "en",
+                "language": clean_lang,
                 "scope_hint": src_scopes.get(sid, ""),
             }
             new_cat, new_tag = enforce_category_and_topic(item_dict, cat or "global", ttag or "")
-            if new_cat != (cat or "") or new_tag != (ttag or ""):
-                updates.append((new_cat, new_tag, iid))
+            if (
+                new_cat != (cat or "")
+                or new_tag != (ttag or "")
+                or clean_lang != (lang or "")
+                or clean_brief != brief_s
+            ):
+                updates.append((new_cat, new_tag, clean_lang, clean_brief, iid))
                 editions_touched.add(ed)
         if updates:
-            cur.executemany("UPDATE news_items SET category = ?, topic_tag = ? WHERE id = ?", updates)
+            cur.executemany(
+                "UPDATE news_items SET category = ?, topic_tag = ?, language = ?, brief_summary = ? WHERE id = ?",
+                updates,
+            )
             conn.commit()
             reclassified = len(updates)
         for ed in sorted(editions_touched | {latest_ed}):
@@ -1564,6 +1727,17 @@ def run_pipeline(args):
                 """
                 SELECT * FROM newssources
                 WHERE enabled = 1 AND scope_hint = 'sports'
+                ORDER BY id
+                """
+            ).fetchall()
+        elif args.fetch_new_desks_only:
+            sources = conn.execute(
+                """
+                SELECT * FROM newssources
+                WHERE enabled = 1 AND (
+                    scope_hint = 'health'
+                    OR name IN ('Nature', 'Nature Machine Intelligence', 'Nature Biotechnology', 'DFW & North Texas Local News', 'The Texas Tribune')
+                )
                 ORDER BY id
                 """
             ).fetchall()
@@ -1737,7 +1911,7 @@ def run_pipeline(args):
             f"[INFO] Fetched {len(all_candidates)} raw items -> {len(deduped)} brand-new items "
             f"(skipped {skipped_prior} prior-edition repeats, {skipped_today} already saved today). Summarizing & categorizing..."
         )
-        if not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_faith_culture_only:
+        if not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_faith_culture_only and not args.fetch_new_desks_only:
             deduped = preselect_candidates_for_gemini(deduped, profile)
         t_gem = time.time()
         enriched = summarize_and_categorize_batch(deduped, profile, api_key)
@@ -1838,6 +2012,7 @@ def main():
     parser.add_argument("--fetch-events-only", action="store_true", help="Fetch only science_events and UTF-8 IslamWeb feeds")
     parser.add_argument("--fetch-sports-only", action="store_true", help="Fetch only sports feeds (Soccer, Basketball, Ping Pong, Karate)")
     parser.add_argument("--fetch-faith-culture-only", action="store_true", help="Fetch only Faith & Religion and Culture & Poetry feeds")
+    parser.add_argument("--fetch-new-desks-only", action="store_true", help="Fetch newly added Health, Nature, and Local Texas feeds")
     parser.add_argument("--force-fetch", action="store_true", help="Continue fetching even when --reclassify-existing is set")
     parser.add_argument("--skip-email", action="store_true", help="Skip Gmail inbox bridge ingestion")
     parser.add_argument("--skip-sync", action="store_true", help="Skip running sync_content.py after updating DB")
