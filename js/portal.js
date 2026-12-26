@@ -15561,14 +15561,239 @@ ${JSON.stringify(payload)}`;
             </div>`;
     }
 
+    let _morningAgendaView = 'brief';
+
+    window.setMorningAgendaView = function (mode) {
+        _morningAgendaView = (mode === 'checklist') ? 'checklist' : 'brief';
+        try { renderNewsAgenda(getStoredTasks()); } catch (e) { }
+    };
+
+    window.completeAgendaBriefItem = function (encodedIds) {
+        const ids = new Set(String(encodedIds || '').split(',').map(s => s.trim()).filter(Boolean));
+        if (!ids.size) return;
+        const tasks = getStoredTasks().slice();
+        let changed = 0;
+        const updated = tasks.map((t) => {
+            const matchId = ids.has(String(t.id)) || (t.task_id && ids.has(String(t.task_id)));
+            if (matchId && !t.done) {
+                changed++;
+                return { ...t, done: true };
+            }
+            return t;
+        });
+        if (changed > 0) {
+            saveTasks(updated);
+            if (typeof showPortalToast === 'function') {
+                showPortalToast(`Completed ${changed} task${changed === 1 ? '' : 's'} from Today's Agenda.`);
+            }
+        }
+    };
+
+    function renderMorningAgendaBrief(tasks) {
+        const briefEl = document.getElementById('news-agenda-brief-body');
+        const listEl = document.getElementById('news-agenda-list');
+        const btnBrief = document.getElementById('agenda-view-brief');
+        const btnCheck = document.getElementById('agenda-view-checklist');
+        const btnMerge = document.getElementById('agenda-merge-toggle');
+        if (!briefEl) return;
+
+        const mn = getConsolidatedMorningNews();
+        const agendaRaw = (mn && Array.isArray(mn.agenda)) ? mn.agenda : [];
+        const hasBrief = agendaRaw.length > 0;
+        const useBrief = hasBrief && _morningAgendaView === 'brief';
+
+        if (btnBrief) btnBrief.classList.toggle('is-on', useBrief);
+        if (btnCheck) btnCheck.classList.toggle('is-on', !useBrief);
+        if (btnMerge) btnMerge.classList.toggle('hidden', useBrief);
+        briefEl.classList.toggle('hidden', !useBrief);
+        if (listEl) listEl.classList.toggle('hidden', useBrief);
+        if (!useBrief) return;
+
+        const allTasks = Array.isArray(tasks) ? tasks : [];
+        const activeById = new Map();
+        const activeByTaskId = new Map();
+        allTasks.forEach((t) => {
+            if (!t.done) {
+                activeById.set(String(t.id), t);
+                if (t.task_id) activeByTaskId.set(String(t.task_id), t);
+            }
+        });
+
+        const coveredActiveIds = new Set();
+        const liveCards = [];
+        let hiddenDoneCount = 0;
+
+        agendaRaw.forEach((card) => {
+            const srcIds = Array.isArray(card.source_task_ids) ? card.source_task_ids.map(String) : [];
+            const matchingActive = [];
+            srcIds.forEach((sid) => {
+                const hit = activeByTaskId.get(sid) || activeById.get(sid);
+                if (hit && !matchingActive.includes(hit)) {
+                    matchingActive.push(hit);
+                    coveredActiveIds.add(String(hit.id));
+                }
+            });
+            if (srcIds.length > 0 && matchingActive.length === 0) {
+                hiddenDoneCount++;
+                return;
+            }
+            liveCards.push({
+                ...card,
+                _activeIds: matchingActive.length ? matchingActive.map(t => String(t.task_id || t.id)) : srcIds,
+                _activeCount: matchingActive.length || Number(card.merged_count || 1),
+            });
+        });
+
+        // Surface any newly added active tasks created after the last brief run
+        allTasks.forEach((t) => {
+            if (t.done || coveredActiveIds.has(String(t.id))) return;
+            const rawTxt = String(t.text || t.title || '').trim();
+            if (!rawTxt) return;
+            const inboxMatch = rawTxt.match(/\[Inbox:\s*(https?:\/\/[^\s\]]+)\]/i);
+            const cleanTxt = rawTxt.replace(/\s*\[Inbox:\s*[^\]]*\]/ig, '').trim();
+            const refs = inboxMatch ? [{ label: 'Gmail Thread', url: inboxMatch[1], kind: 'inbox' }] : [];
+            liveCards.push({
+                subtitle: 'Newly Added Tasks',
+                headline: cleanTxt.slice(0, 110),
+                priority: t.priority || 'normal',
+                deadline: t.due || '',
+                comprehensive_summary: cleanTxt,
+                action_steps: ['Complete this newly added task, or re-run build_morning_news.py --build-agenda-only to expand it with web research.'],
+                web_context: '',
+                reference_links: refs,
+                source_task_ids: [String(t.task_id || t.id)],
+                merged_count: 1,
+                _activeIds: [String(t.task_id || t.id)],
+                _activeCount: 1,
+            });
+        });
+
+        if (!liveCards.length) {
+            briefEl.innerHTML = `<div class="np-empty">All agenda items are completed!${hiddenDoneCount ? ` (${hiddenDoneCount} resolved brief card${hiddenDoneCount === 1 ? '' : 's'}).` : ''}</div>`;
+            return;
+        }
+
+        // Group strictly by canonical newspaper subtitle
+        const groupMap = new Map();
+        const groups = [];
+        liveCards.forEach((c) => {
+            const sub = String(c.subtitle || 'Civic Advocacy & Personal Logistics').trim();
+            if (!groupMap.has(sub)) {
+                const grp = { subtitle: sub, items: [] };
+                groupMap.set(sub, grp);
+                groups.push(grp);
+            }
+            groupMap.get(sub).items.push(c);
+        });
+
+        let activeSub = _morningTopicFilters['news-agenda-brief-body'] || null;
+        if (activeSub && !groupMap.has(activeSub)) {
+            activeSub = null;
+            _morningTopicFilters['news-agenda-brief-body'] = null;
+        }
+        const visibleGroups = activeSub ? groups.filter(g => g.subtitle === activeSub) : groups;
+
+        const ordered = [];
+        visibleGroups.forEach((grp) => {
+            grp.items.forEach((it) => ordered.push({ item: it, subtitle: grp.subtitle }));
+        });
+
+        const w = window.innerWidth || 1280;
+        const maxCols = w < 640 ? 1 : (w < 1024 ? 2 : 3);
+        const colsCount = Math.max(1, Math.min(maxCols, ordered.length));
+        const availW = briefEl.clientWidth || (briefEl.parentElement ? briefEl.parentElement.clientWidth : 900) || 900;
+        const colWidthPx = Math.max(220, Math.floor((availW - (colsCount - 1) * 24) / colsCount));
+
+        const cardHtml = (c) => {
+            const chips = [
+                c.priority === 'high' ? '<span class="np-chip hot">High</span>' : '',
+                c.priority === 'milestone' ? '<span class="np-chip warn">Milestone</span>' : '',
+                c.deadline ? `<span class="np-chip">${escapeHtml(c.deadline)}</span>` : '',
+                Number(c.merged_count || 1) > 1 ? `<span class="np-agenda-badge">Consolidated &times;${Number(c.merged_count)}</span>` : '',
+            ].filter(Boolean).join('');
+            const steps = Array.isArray(c.action_steps) ? c.action_steps.filter(Boolean) : [];
+            const refs = Array.isArray(c.reference_links) ? c.reference_links.filter(r => r && r.url) : [];
+            const idsAttr = escapeHtml((c._activeIds || []).join(','));
+            return `
+                <article class="np-item np-agenda-card">
+                    <div class="np-agenda-card-top">
+                        <div class="np-agenda-chips">${chips}</div>
+                        <button type="button" class="np-agenda-done-btn" onclick="completeAgendaBriefItem('${idsAttr}')" title="Mark consolidated tasks completed">&#10003; Done</button>
+                    </div>
+                    <div class="np-agenda-hl">${escapeHtml(c.headline || '')}</div>
+                    ${c.comprehensive_summary ? `<p class="np-agenda-summary">${escapeHtml(c.comprehensive_summary)}</p>` : ''}
+                    ${steps.length ? `<ul class="np-agenda-steps">${steps.map(s => `<li>${escapeHtml(s)}</li>`).join('')}</ul>` : ''}
+                    ${c.web_context ? `<div class="np-agenda-web"><strong>Web Context</strong>${escapeHtml(c.web_context)}</div>` : ''}
+                    ${refs.length ? `<div class="np-agenda-refs">${refs.slice(0, 5).map(r => `<a class="np-agenda-ref${r.kind === 'inbox' ? ' is-inbox' : ''}" href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.label || (r.kind === 'inbox' ? 'Gmail Thread' : 'Web'))} &#8599;</a>`).join('')}</div>` : ''}
+                </article>`;
+        };
+
+        const htmls = ordered.map(e => cardHtml(e.item));
+        const measured = measureItemsAtWidth(colWidthPx, htmls, false);
+        const weights = measured.map((h, i) => h + ((i === 0 || ordered[i].subtitle !== ordered[i - 1].subtitle) ? 38 : 0));
+        const ranges = partitionOrderedOptimal(weights, colsCount);
+
+        briefEl.innerHTML = '';
+        if (groups.length > 1) {
+            const jb = document.createElement('div');
+            jb.className = 'np-topic-jumpbar';
+            jb.innerHTML =
+                `<button type="button" class="np-topic-jump${!activeSub ? ' is-active' : ''}" data-ag-sub="__all__">All <span>(${liveCards.length})</span></button>` +
+                groups.map(g => `<button type="button" class="np-topic-jump${activeSub === g.subtitle ? ' is-active' : ''}" data-ag-sub="${escapeHtml(g.subtitle)}">${escapeHtml(g.subtitle)} <span>(${g.items.length})</span></button>`).join('');
+            jb.querySelectorAll('button.np-topic-jump').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const picked = btn.getAttribute('data-ag-sub') || '__all__';
+                    _morningTopicFilters['news-agenda-brief-body'] = (picked === '__all__' || _morningTopicFilters['news-agenda-brief-body'] === picked) ? null : picked;
+                    renderMorningAgendaBrief(getStoredTasks());
+                });
+            });
+            briefEl.appendChild(jb);
+        }
+
+        const colsWrap = document.createElement('div');
+        colsWrap.className = `np-flow-cols f-cols-${colsCount}`;
+        briefEl.appendChild(colsWrap);
+        const colsArr = [];
+        const seenSubs = new Set();
+
+        ranges.forEach(([start, end]) => {
+            const colEl = document.createElement('div');
+            colEl.className = 'np-flow-col';
+            colsWrap.appendChild(colEl);
+            colsArr.push(colEl);
+            let prevSub = null;
+            for (let idx = start; idx < end; idx++) {
+                const { subtitle } = ordered[idx];
+                if (subtitle !== prevSub) {
+                    const isCont = seenSubs.has(subtitle);
+                    seenSubs.add(subtitle);
+                    const hd = document.createElement('div');
+                    hd.className = 'np-inline-topic-head';
+                    const subCnt = groupMap.get(subtitle).items.length;
+                    hd.innerHTML = `<span class="np-inline-topic-title"><span>${escapeHtml(subtitle)}</span>${isCont ? '<span class="np-inline-topic-cont">&middot; cont.</span>' : ''}</span>${!isCont ? `<span class="np-inline-topic-count">${subCnt}</span>` : ''}`;
+                    colEl.appendChild(hd);
+                    prevSub = subtitle;
+                }
+                colEl.insertAdjacentHTML('beforeend', htmls[idx]);
+            }
+        });
+        applyBottomFlushJustification(colsArr, 160);
+    }
+
     function renderNewsAgenda(tasks) {
         const listEl = document.getElementById('news-agenda-list');
         if (!listEl) return;
         const all = Array.isArray(tasks) ? tasks : [];
         const { active, done } = getSortedTasksByLifeImportance(all);
         const inboxActive = active.filter(t => t.source === 'inbox').length;
+        const mn = getConsolidatedMorningNews();
+        const agendaLen = (mn && Array.isArray(mn.agenda)) ? mn.agenda.length : 0;
         const countEl = document.getElementById('news-agenda-count');
-        if (countEl) countEl.innerHTML = `<b>${active.length} open</b> &middot; ${done.length} completed${inboxActive ? ` &middot; ${inboxActive} from your inbox` : ''}`;
+        if (countEl) {
+            const briefBit = agendaLen ? ` &middot; <b>${agendaLen} consolidated brief cards</b>` : '';
+            countEl.innerHTML = `<b>${active.length} open</b>${briefBit} &middot; ${done.length} completed${inboxActive ? ` &middot; ${inboxActive} from your inbox` : ''}`;
+        }
+        renderMorningAgendaBrief(all);
         if (!all.length) {
             listEl.innerHTML = '<div class="np-empty" style="column-span:all">Nothing on the agenda. Add a task above, or pull action items from your inbox.</div>';
             return;
@@ -16266,7 +16491,7 @@ ${JSON.stringify(payload)}`;
             }
             renderContinuousBroadsheet(
                 sciEl,
-                unifiedSci.slice(0, 96),
+                unifiedSci.slice(0, 112),
                 'No research papers or scholarly news cached in this edition yet.',
                 {
                     maxCols: 4,
@@ -16278,6 +16503,7 @@ ${JSON.stringify(payload)}`;
                 }
             );
         }
+        renderMorningAgendaBrief(getStoredTasks());
     }
 
     // ---- Right Sidebar Live Sports & Match Results Widget ------------------------

@@ -748,6 +748,7 @@ def export_public_content(conn: sqlite3.Connection):
         "generated_at": None,
         "source_count": 0,
         "main_story": None,
+        "agenda": [],
         "items": [],
         "categories": {
             "global": [],
@@ -864,7 +865,7 @@ def export_public_content(conn: sqlite3.Connection):
                     "faith": 40,
                     "culture": 40,
                     "personal_admin": 28,
-                    "science": 96,
+                    "science": 112,
                     "sports": 28,
                 }
                 # Global uniqueness sets across ALL categories & Main Story lead
@@ -1009,6 +1010,35 @@ def export_public_content(conn: sqlite3.Connection):
                         if ev_in_sci >= 14:
                             break
 
+                # Ensure Graph Neural Networks items from today aren't crowded out of unified science
+                gnn_topic_label = "Graph Neural Networks"
+                gnn_in_sci = sum(1 for x in morning_news_bundle["categories"]["science"] if x.get("topic_tag") == gnn_topic_label)
+                if gnn_in_sci < 10:
+                    for nr in ni_rows:
+                        if nr[5] not in ("science", "science_latest", "science_sota"):
+                            continue
+                        if (nr[13] or "") != gnn_topic_label or "\ufffd" in str(nr[2] or ""):
+                            continue
+                        if _is_global_dup(nr[0], str(nr[2] or ""), str(nr[3] or "")):
+                            continue
+                        sci_list = morning_news_bundle["categories"]["science"]
+                        if len(sci_list) >= cat_caps["science"]:
+                            drop_idx = next(
+                                (i for i in range(len(sci_list) - 1, -1, -1) if sci_list[i].get("topic_tag") not in (events_topic_label, gnn_topic_label)),
+                                None,
+                            )
+                            if drop_idx is None:
+                                break
+                            removed = sci_list.pop(drop_idx)
+                            morning_news_bundle["items"] = [x for x in morning_news_bundle["items"] if x["id"] != removed["id"]]
+                        _mark_global_seen(nr[0], str(nr[2] or ""), str(nr[3] or ""))
+                        g_obj = _make_item_obj(nr, is_backfill=False)
+                        sci_list.append(g_obj)
+                        morning_news_bundle["items"].append(g_obj)
+                        gnn_in_sci += 1
+                        if gnn_in_sci >= 14:
+                            break
+
                 # Rolling 3-day backfill so reserve pools always stay stocked for gap-filling
                 sparse_cats = [
                     c for c, lst in morning_news_bundle["categories"].items()
@@ -1066,6 +1096,48 @@ def export_public_content(conn: sqlite3.Connection):
                         if nt:
                             v_titles.add(nt)
                 print(f"[VERIFY OK] Morning News bundle verified: {v_dups} duplicates/cross-topic overlaps across {v_total} items (incl. Main Story exclusion).")
+
+        # Load Today's Agenda Executive Brief (STRICTLY PRIVATE: portal_bundle only)
+        if "news_agenda_brief" in tbl_names:
+            ag_ed = cur.execute("SELECT MAX(edition_date) FROM news_agenda_brief").fetchone()[0]
+            if ag_ed:
+                def _ag_json_list(raw_v):
+                    try:
+                        parsed = json.loads(raw_v or "[]")
+                        return parsed if isinstance(parsed, list) else []
+                    except Exception:
+                        return []
+                ag_rows = cur.execute(
+                    """
+                    SELECT id, edition_date, subtitle, headline, priority, deadline,
+                           comprehensive_summary, action_steps_json, web_context,
+                           reference_links_json, source_task_ids_json, merged_count,
+                           rank_position, created_at
+                    FROM news_agenda_brief
+                    WHERE edition_date = ?
+                    ORDER BY rank_position ASC, id ASC
+                    """,
+                    (ag_ed,),
+                ).fetchall()
+                morning_news_bundle["agenda"] = [
+                    {
+                        "id": r[0],
+                        "edition_date": r[1],
+                        "subtitle": r[2],
+                        "headline": r[3],
+                        "priority": r[4] or "normal",
+                        "deadline": r[5] or "",
+                        "comprehensive_summary": r[6] or "",
+                        "action_steps": _ag_json_list(r[7]),
+                        "web_context": r[8] or "",
+                        "reference_links": _ag_json_list(r[9]),
+                        "source_task_ids": _ag_json_list(r[10]),
+                        "merged_count": int(r[11] or 1),
+                        "rank_position": int(r[12] or 999),
+                        "created_at": r[13] or "",
+                    }
+                    for r in ag_rows
+                ]
         prof_path = DATA_DIR / "interest_profile.json"
         if prof_path.exists():
             prof_data = json.loads(prof_path.read_text(encoding="utf-8"))

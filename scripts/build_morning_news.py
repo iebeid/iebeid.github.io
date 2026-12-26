@@ -51,6 +51,7 @@ ACAD_USER_AGENT = "MorningNewsPipeline/1.0 (https://iebeid.github.io; mailto:isl
 VALID_CATEGORIES = {"global", "regional", "local_us", "local_eg", "tech", "health", "faith", "culture", "personal_admin", "science_latest", "science_sota", "sports"}
 
 EVENTS_TOPIC = "Conferences, Events & Publishers News"
+GNN_TOPIC = "Graph Neural Networks"
 
 SECTION_TOPICS = {
     "global": [
@@ -112,6 +113,7 @@ SECTION_TOPICS = {
     ],
     "science": [
         "Biomedical AI & Bioinformatics",
+        GNN_TOPIC,
         "AI, LLMs & Machine Learning",
         "Data Engineering, Graphs & Systems",
         "Natural, Climate & Behavioral Sciences",
@@ -142,6 +144,12 @@ _SCIENCE_EVENTS_RE = re.compile(
 )
 _SCIENCE_EVENTS_SOURCES_RE = re.compile(
     r"(retraction watch|scholarly kitchen|academic publishers|ai & bioinformatics conferences|scholarone|abet|ischools)",
+    re.I,
+)
+_GNN_RE = re.compile(
+    r"\b(graph neural networks?|gnns?|graph convolutional|gcn\b|graph attention|gat\b|message[- ]passing neural|"
+    r"graph transformer|graph representation learning|graph autoencoder|graph diffusion|equivariant graph|"
+    r"heterogeneous graph|dynamic graph neural|spatio[- ]temporal graph|graph foundation model|graphsage|mpnn)\b",
     re.I,
 )
 _BIO_RE = re.compile(
@@ -526,13 +534,15 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
     from_latest = (datetime.now() - timedelta(days=days_latest)).strftime("%Y-%m-%d")
     from_sota = (datetime.now() - timedelta(days=days_sota)).strftime("%Y-%m-%d")
     is_sota = "mode=sota" in url
+    is_gnn_exact = kw.lower() == "graph neural networks"
 
     acad_headers = {"User-Agent": ACAD_USER_AGENT}
     items = []
     if "export.arxiv.org/api/query" in url:
         time.sleep(1.2)
+        arxiv_q = 'all:"graph neural networks"' if is_gnn_exact else f"all:{kw}"
         q_url = (
-            f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote(kw)}"
+            f"https://export.arxiv.org/api/query?search_query={urllib.parse.quote(arxiv_q)}"
             f"&max_results={max_items}&sortBy=submittedDate&sortOrder=descending"
         )
         xml_text = None
@@ -545,9 +555,12 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
                     time.sleep(2.0)
                     continue
                 raise
-        parsed = parse_rss_or_atom(xml_text or "", "arXiv", "science_latest", "en", max_items)
+        parsed = parse_rss_or_atom(xml_text or "", "arXiv", "science_gnn" if is_gnn_exact else "science_latest", "en", max_items)
         for p in parsed:
             p["venue"] = "arXiv"
+            if is_gnn_exact:
+                p["topic_tag"] = GNN_TOPIC
+                p["_is_gnn"] = True
         return parsed
 
     if "api.openalex.org/works" in url:
@@ -557,8 +570,9 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
         sort = "cited_by_count:desc" if is_sota else "publication_date:desc"
         key_param = f"&api_key={urllib.parse.quote(oa_key)}" if oa_key else ""
         fetch_per = 25 if is_sota else max_items
+        oa_q = '"graph neural networks"' if is_gnn_exact else kw
         q_url = (
-            f"https://api.openalex.org/works?search={urllib.parse.quote(kw)}"
+            f"https://api.openalex.org/works?search={urllib.parse.quote(oa_q)}"
             f"&filter=from_publication_date:{from_d},to_publication_date:{today},type:article%7Cpreprint%7Creview"
             f"&sort={sort}&per-page={fetch_per}"
             "&select=id,doi,title,publication_date,authorships,primary_location,cited_by_count,abstract_inverted_index"
@@ -580,18 +594,22 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
                 for a in (w.get("authorships") or [])[:4]
                 if isinstance(a, dict)
             )
-            items.append({
+            it_obj = {
                 "title": title[:260],
                 "url": link,
                 "raw_text": abstract_from_inverted(w.get("abstract_inverted_index"))[:700],
                 "published_at": str(w.get("publication_date") or "")[:10],
-                "scope_hint": "science_sota" if is_sota else "science_latest",
+                "scope_hint": "science_sota" if is_sota else ("science_gnn" if is_gnn_exact else "science_latest"),
                 "language": "en",
                 "source_name": "OpenAlex SOTA" if is_sota else "OpenAlex",
                 "authors": authors,
                 "venue": src,
                 "cited_by_count": int(w.get("cited_by_count") or 0),
-            })
+            }
+            if is_gnn_exact:
+                it_obj["topic_tag"] = GNN_TOPIC
+                it_obj["_is_gnn"] = True
+            items.append(it_obj)
             if len(items) >= max_items:
                 break
         return items
@@ -630,8 +648,11 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
         return items
 
     if "europepmc.org" in url:
-        toks = [w for w in re.split(r"[^a-zA-Z0-9]+", kw.lower()) if len(w) >= 3][:4]
-        term_q = " AND ".join(f'TITLE_ABS:"{t}"' for t in toks) or kw
+        if is_gnn_exact:
+            term_q = 'TITLE_ABS:"graph neural network"'
+        else:
+            toks = [w for w in re.split(r"[^a-zA-Z0-9]+", kw.lower()) if len(w) >= 3][:4]
+            term_q = " AND ".join(f'TITLE_ABS:"{t}"' for t in toks) or kw
         query = f"({term_q}) AND (FIRST_PDATE:[{from_latest} TO {today}])"
         q_url = (
             f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={urllib.parse.quote(query)}"
@@ -644,23 +665,28 @@ def fetch_api_query(row: dict, max_items: int, skip_hashes: set = None) -> list:
                 continue
             doi = str(r.get("doi") or "").strip()
             link = f"https://doi.org/{doi}" if doi else f"https://europepmc.org/article/{r.get('source')}/{r.get('id')}"
-            items.append({
+            it_obj = {
                 "title": title[:260],
                 "url": link,
                 "raw_text": strip_tags(r.get("abstractText") or "")[:700],
                 "published_at": str(r.get("firstPublicationDate") or r.get("pubYear") or "")[:10],
-                "scope_hint": "science_latest",
+                "scope_hint": "science_gnn" if is_gnn_exact else "science_latest",
                 "language": "en",
                 "source_name": "Europe PMC",
                 "authors": str(r.get("authorString") or "")[:180],
                 "venue": str(r.get("journalTitle") or "Europe PMC"),
                 "cited_by_count": int(r.get("citedByCount") or 0),
-            })
+            }
+            if is_gnn_exact:
+                it_obj["topic_tag"] = GNN_TOPIC
+                it_obj["_is_gnn"] = True
+            items.append(it_obj)
         return items
 
     if "api.crossref.org/works" in url:
+        cr_param = f'query.bibliographic={urllib.parse.quote("\"graph neural networks\"")}' if is_gnn_exact else f"query={urllib.parse.quote(kw)}"
         q_url = (
-            f"https://api.crossref.org/works?query={urllib.parse.quote(kw)}"
+            f"https://api.crossref.org/works?{cr_param}"
             f"&filter=from-pub-date:{from_latest}&sort=published&order=desc&rows={max_items}"
             "&select=DOI,title,published,author,container-title,is-referenced-by-count,abstract"
             "&mailto=islam.akef%40gmail.com"
@@ -1206,12 +1232,18 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             cat = "global"
 
     # Step B — Canonical topic_tag per section group
+    if scope_hint == "science_gnn" or item.get("_is_gnn"):
+        cat = "science_sota" if cat == "science_sota" else "science_latest"
+        return cat, GNN_TOPIC
+
     if cat.startswith("science"):
         is_strict_events_src = bool(_SCIENCE_EVENTS_SOURCES_RE.search(src_venue_l))
         title_has_event = bool(_SCIENCE_EVENTS_RE.search(title_l))
         hay_has_event = bool(_SCIENCE_EVENTS_RE.search(hay))
         if is_strict_events_src or title_has_event or (scope_hint == "science_events" and hay_has_event):
             return cat, EVENTS_TOPIC
+        if _GNN_RE.search(f"{title} {raw}"):
+            return cat, GNN_TOPIC
 
         has_bio = bool(_BIO_RE.search(hay))
         if tag == "Biomedical AI & Bioinformatics" and not has_bio:
@@ -1693,6 +1725,7 @@ Rules:
   - science_latest / science_sota: {", ".join(SECTION_TOPICS["science"])}
 - Anti-misclassification rules:
   - Do NOT label non-biomedical AI/CS/publishing papers as "Biomedical AI & Bioinformatics".
+  - Route Graph Neural Networks / GNN / GCN / GAT / Graph Transformer papers into "Graph Neural Networks".
   - Route conferences, workshops, CFPs, annual meetings, awards, journal issues, peer-review/publisher news, retractions, faculty/postdoc postings into "Conferences, Events & Publishers News".
   - In Arabic (local_eg), put music/cinema/heritage/sports in "الثقافة والفن والتراث" (never "الشأن الديني والفكر"), and put Egyptian economy/wages/inflation/poverty in "الاقتصاد والأسواق".
   - Do NOT put crypto/finance newsletters or US retirement/tax articles in science.
@@ -1771,7 +1804,7 @@ CATEGORY_TARGETS = {
     "faith": 40,
     "culture": 40,
     "personal_admin": 28,
-    "science": 96,
+    "science": 112,
     "sports": 28,
 }
 
@@ -1909,6 +1942,25 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str, pro
                 he_cands.remove(best_he)
                 topic_counts[best_he["topic"]] = topic_counts.get(best_he["topic"], 0) + 1
                 source_counts[best_he["source"]] = source_counts.get(best_he["source"], 0) + 1
+
+            gnn_key = GNN_TOPIC.lower()
+            gnn_cands = [x for x in remaining if x["topic"] == gnn_key]
+            gnn_cap = min(14, len(gnn_cands))
+            while gnn_cands and sum(1 for s in selected if s["topic"] == gnn_key) < gnn_cap:
+                best_g = None
+                best_g_score = -1e9
+                for x in gnn_cands:
+                    sc = x["composite"] - 6.0 * source_counts.get(x["source"], 0)
+                    if sc > best_g_score:
+                        best_g_score = sc
+                        best_g = x
+                if best_g is None:
+                    break
+                selected.append(best_g)
+                remaining.remove(best_g)
+                gnn_cands.remove(best_g)
+                topic_counts[best_g["topic"]] = topic_counts.get(best_g["topic"], 0) + 1
+                source_counts[best_g["source"]] = source_counts.get(best_g["source"], 0) + 1
 
         # Pass 1: respect soft per-source cap with MMR diversity penalty
         # Softly cap Conferences, Events & Publishers News in Science Desk so research papers stay rich
@@ -2435,6 +2487,555 @@ CANDIDATES:
     return chosen
 
 
+AGENDA_SUBTITLES = [
+    "Urgent Financial & Credit Actions",
+    "Academic, Teaching & Research Collaborations",
+    "Career & Faculty / Research Opportunities",
+    "Account Security, Benefits & Legal Claims",
+    "Community, Outdoors & Local Events",
+    "Civic Advocacy & Personal Logistics",
+]
+
+_AGENDA_ENTITY_RULES = [
+    ("upstart", r"\bupstart\b"),
+    ("experian", r"\bexperian\b"),
+    ("capital_one_176", r"\bcapital one\b"),
+    ("gmail_script_sec", r"gmail website script"),
+    ("floyd_chatbot", r"\b(floyd|han-hung|hhuang3)\b"),
+    ("flex_rent", r"\bflex\b.*\brent\b|\bsplit january rent\b"),
+    ("language_tech_journal", r"language technology"),
+    ("washu_hpc", r"(washu|washington university).*(hpc|facilitator)|(hpc research facilitator)"),
+    ("fogo_dinner", r"fogo de chao|north dallas coffee.*dinner"),
+    ("pwc_ds", r"\bpwc\b.*data scientist"),
+    ("paddle_ntx", r"day after christmas paddle"),
+    ("weeknight_workshop", r"weeknight workshop"),
+    ("realpage_claim", r"\brealpage\b"),
+    ("shakiba_ed", r"\bshakiba\b"),
+    ("joshua_hale", r"\bjoshua hale\b"),
+    ("angela_cagle_orp", r"angela cagle|fidelity.*orp|twu.*orp"),
+    ("indeed_profile", r"indeed profile|employment history"),
+    ("baylor_sw_ri", r"baylor scott.*white.*research investigator"),
+    ("techcon_sw", r"techcon southwest"),
+]
+
+
+def _extract_task_inbox_urls(text: str) -> tuple:
+    urls = re.findall(r"\[Inbox:\s*(https?://[^\s\]]+)\]", str(text or ""), flags=re.I)
+    clean = re.sub(r"\s*\[Inbox:\s*[^\]]*\]", "", str(text or ""), flags=re.I).strip()
+    clean = re.sub(r"\s+", " ", clean).strip()
+    return clean, list(dict.fromkeys(urls))
+
+
+def _extract_money_and_acct(text: str) -> tuple:
+    amts = set(re.findall(r"\$\s?(\d[\d,]*(?:\.\d{2})?)", str(text or "")))
+    norm_amts = {a.replace(",", "") for a in amts}
+    accts = set(re.findall(r"(?:ending in|\.{2,}|\bcard\s*\(\.+)\s*(\d{3,4})\b", str(text or ""), flags=re.I))
+    return norm_amts, accts
+
+
+def _task_entity_sig(text: str) -> str:
+    tl = text.lower()
+    for name, pat in _AGENDA_ENTITY_RULES:
+        if re.search(pat, tl):
+            return name
+    return ""
+
+
+def _precluster_active_tasks(raw_tasks: list) -> list:
+    """
+    Deterministically deduplicates exact task titles and merges strictly similar
+    active tasks while NEVER combining distinct bank accounts or dollar amounts.
+    """
+    prio_rank = {"high": 0, "milestone": 1, "normal": 2}
+    items = []
+    for row in raw_tasks:
+        num_id, tid, prio, created_at, raw_title = row
+        clean, inbox_urls = _extract_task_inbox_urls(raw_title or "")
+        if not clean:
+            continue
+        amts, accts = _extract_money_and_acct(clean)
+        items.append({
+            "num_id": str(num_id),
+            "task_id": str(tid or num_id),
+            "priority": (prio or "normal").lower() if (prio or "").lower() in prio_rank else "normal",
+            "created_at": str(created_at or ""),
+            "clean_title": clean,
+            "norm_key": re.sub(r"[^a-z0-9\u0600-\u06FF]+", "", clean.lower()),
+            "tokens": title_tokens(clean),
+            "amounts": amts,
+            "accounts": accts,
+            "sig": _task_entity_sig(clean),
+            "inbox_urls": inbox_urls,
+        })
+
+    clusters = []
+    for it in items:
+        matched_cluster = None
+        for cl in clusters:
+            # Never merge conflicting dollar amounts or account suffixes
+            if it["amounts"] and cl["amounts"] and it["amounts"].isdisjoint(cl["amounts"]):
+                continue
+            if it["accounts"] and cl["accounts"] and it["accounts"].isdisjoint(cl["accounts"]):
+                continue
+
+            is_exact = it["norm_key"] and it["norm_key"] in cl["norm_keys"]
+            is_sig_match = bool(it["sig"] and it["sig"] == cl["sig"])
+            is_tok_match = bool(it["tokens"] and max((jaccard_sim(it["tokens"], ct) for ct in cl["token_sets"]), default=0.0) >= 0.45)
+            if is_exact or is_sig_match or is_tok_match:
+                matched_cluster = cl
+                break
+
+        if matched_cluster is None:
+            clusters.append({
+                "priority": it["priority"],
+                "latest_at": it["created_at"],
+                "titles": [it["clean_title"]],
+                "norm_keys": {it["norm_key"]} if it["norm_key"] else set(),
+                "token_sets": [it["tokens"]] if it["tokens"] else [],
+                "amounts": set(it["amounts"]),
+                "accounts": set(it["accounts"]),
+                "sig": it["sig"],
+                "source_task_ids": [it["task_id"]],
+                "source_num_ids": [it["num_id"]],
+                "inbox_urls": list(it["inbox_urls"]),
+                "merged_count": 1,
+            })
+        else:
+            if prio_rank.get(it["priority"], 2) < prio_rank.get(matched_cluster["priority"], 2):
+                matched_cluster["priority"] = it["priority"]
+            if it["created_at"] > matched_cluster["latest_at"]:
+                matched_cluster["latest_at"] = it["created_at"]
+            if it["norm_key"] and it["norm_key"] not in matched_cluster["norm_keys"]:
+                matched_cluster["titles"].append(it["clean_title"])
+                matched_cluster["norm_keys"].add(it["norm_key"])
+            if it["tokens"]:
+                matched_cluster["token_sets"].append(it["tokens"])
+            matched_cluster["amounts"].update(it["amounts"])
+            matched_cluster["accounts"].update(it["accounts"])
+            if not matched_cluster["sig"] and it["sig"]:
+                matched_cluster["sig"] = it["sig"]
+            if it["task_id"] not in matched_cluster["source_task_ids"]:
+                matched_cluster["source_task_ids"].append(it["task_id"])
+            if it["num_id"] not in matched_cluster["source_num_ids"]:
+                matched_cluster["source_num_ids"].append(it["num_id"])
+            for u in it["inbox_urls"]:
+                if u not in matched_cluster["inbox_urls"]:
+                    matched_cluster["inbox_urls"].append(u)
+            matched_cluster["merged_count"] += 1
+
+    clusters.sort(key=lambda c: (prio_rank.get(c["priority"], 2), -c["merged_count"], c["latest_at"] and "" or "z"))
+    return clusters
+
+
+def _build_web_query_for_task(clean_title: str) -> str:
+    t = str(clean_title or "").strip()
+    tl = t.lower()
+    # Skip purely private/internal tasks where public web search leaks names or adds noise
+    if re.search(r"\b(gmail website script|shakiba|joshua hale|your password|login link|verification code|otp|bank statement|savings account statement|review email from)\b", tl):
+        return ""
+    if re.search(r"\b(account reminder|transaction alert|withdrawal check|security alert)\b", tl) and not re.search(r"\b(twu|orp|fidelity|experian|upstart|realpage)\b", tl):
+        return ""
+    mapped = [
+        (r"\brealpage\b", "RealPage Antitrust Litigation settlement claim deadline"),
+        (r"\bupstart\b", "Upstart Loan Assistance Program hardship options"),
+        (r"\bexperian\b", "Experian negative credit alert dispute process"),
+        (r"\bfidelity\b.*\b(orp|twu)\b|\btw[u\s]+orp\b|angela cagle", "Texas Woman's University Fidelity ORP withdrawal rules"),
+        (r"language technology.*journal|effy xia", "Language Technology journal manuscript submission"),
+        (r"techcon southwest", "TechCon SouthWest 2027"),
+        (r"washu|hpc research facilitator", "Washington University St Louis HPC Research Facilitator III"),
+        (r"baylor scott", "Baylor Scott White Research Investigator"),
+        (r"arbor hills", "Arbor Hills Nature Preserve Plano TX"),
+        (r"fogo de chao", "Fogo de Chao North Dallas"),
+        (r"preston keller", "Preston Keller Office Center Dallas"),
+        (r"\braices\b", "RAICES Texas immigration advocacy"),
+        (r"sandy hook promise", "Sandy Hook Promise"),
+        (r"\bflex\b.*\brent\b|split january rent", "Flex rent split app fees"),
+        (r"mas dallas", "MAS Dallas Muslim American Society"),
+        (r"white rock lake", "White Rock Lake trail Dallas TX"),
+        (r"tyler state park", "Tyler State Park hiking TX"),
+        (r"pwc.*data scientist", "PwC Data Scientist Director healthcare"),
+        (r"texas a&m.*postdoctoral|postdoctoral.*texas a&m", "Texas A&M postdoctoral research associate"),
+        (r"ut austin.*postdoctoral|postdoctoral.*ut austin", "UT Austin postdoctoral fellow"),
+        (r"google play points", "Google Play Points weekly prize"),
+        (r"capital one.*payment plan|moneymanagement", "Capital One debt management plan payment"),
+        (r"bank of america.*credit card", "Bank of America credit card minimum payment grace period"),
+        (r"chase.*credit card", "Chase credit card minimum payment due date"),
+        (r"city of richardson.*storm", "City of Richardson TX storm notification"),
+    ]
+    for pat, q in mapped:
+        if re.search(pat, tl):
+            return q
+    # Generic fallback only for public-looking opportunities/events/orgs
+    if re.search(r"\b(journal|conference|fellowship|settlement|workshop|symposium|meetup|park|trail|festival|summit|position|role|hiring)\b", tl):
+        cleaned = re.sub(r"\$\d[\d,.]*|\b\d{4}-\d{2}-\d{2}\b|\bdec\s+\d+\b|\bjan\s+\d+\b", " ", t, flags=re.I)
+        words = [w for w in re.findall(r"[A-Za-z0-9&'-]+", cleaned) if w.lower() not in _STOP_TOKENS and len(w) > 2][:7]
+        return " ".join(words)
+    return ""
+
+
+def _web_research_task_query(query: str) -> dict:
+    q = str(query or "").strip()
+    if not q:
+        return {"query": "", "snippets": [], "links": []}
+    snippets = []
+    links = []
+    seen_urls = set()
+
+    # 1. DuckDuckGo HTML (free, fast, returns real URLs + factual snippets)
+    try:
+        ddg_url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(q)}"
+        body = http_get_text(ddg_url, timeout=8)
+        blocks = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</', body, flags=re.S | re.I)
+        for raw_href, raw_title, raw_snip in blocks[:3]:
+            href = html_lib.unescape(raw_href)
+            if "uddg=" in href:
+                parsed = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+                if parsed.get("uddg"):
+                    href = parsed["uddg"][0]
+            if href.startswith("//"):
+                href = "https:" + href
+            if not href.startswith(("http://", "https://")) or href in seen_urls:
+                continue
+            title = strip_tags(raw_title)[:95]
+            snip = strip_tags(raw_snip)[:220]
+            if snip:
+                snippets.append(f"{title}: {snip}")
+                links.append({"label": title or urllib.parse.urlparse(href).netloc, "url": href})
+                seen_urls.add(href)
+    except Exception:
+        pass
+
+    # 2. Fallback: Google News RSS
+    if not snippets:
+        try:
+            g_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl=en-US&gl=US&ceid=US:en"
+            xml_txt = http_get_text(g_url, timeout=8)
+            for it in parse_rss_or_atom(xml_txt, "Web Search", "global", "en", 2):
+                u = str(it.get("url") or "").strip()
+                t = str(it.get("title") or "").strip()[:95]
+                s = strip_tags(it.get("raw_text") or "")[:180]
+                if u.startswith(("http://", "https://")) and u not in seen_urls and t:
+                    snippets.append(f"{t}" + (f": {s}" if s else ""))
+                    links.append({"label": t, "url": u})
+                    seen_urls.add(u)
+        except Exception:
+            pass
+
+    return {"query": q, "snippets": snippets[:3], "links": links[:2]}
+
+
+def build_agenda_brief(conn: sqlite3.Connection, edition_date: str, profile: dict, api_key: str) -> list:
+    """
+    Reads active portal_tasks, deduplicates exact matches, consolidates strictly similar
+    items under newspaper subtitles, enriches with live web research & Dr. Ebeid's
+    interest profile, and writes structured executive brief cards to `news_agenda_brief`.
+    """
+    cur = conn.cursor()
+    raw_tasks = cur.execute(
+        """
+        SELECT id, task_id, priority, created_at, title
+        FROM portal_tasks
+        WHERE status = 'active'
+        ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'milestone' THEN 1 ELSE 2 END, created_at DESC, id DESC
+        """
+    ).fetchall()
+    if not raw_tasks:
+        cur.execute("DELETE FROM news_agenda_brief WHERE edition_date = ?", (edition_date,))
+        conn.commit()
+        return []
+
+    clusters = _precluster_active_tasks(raw_tasks)
+    print(f"[INFO] Agenda Brief: {len(raw_tasks)} active tasks -> {len(clusters)} pre-clustered groups.")
+
+    # Concurrent free web research on up to 28 distinct public queries
+    q_by_idx = {}
+    unique_queries = []
+    seen_q = set()
+    for idx, cl in enumerate(clusters):
+        q = _build_web_query_for_task(cl["titles"][0])
+        if q:
+            q_by_idx[idx] = q
+            if q.lower() not in seen_q and len(unique_queries) < 28:
+                seen_q.add(q.lower())
+                unique_queries.append(q)
+
+    web_cache = {}
+    if unique_queries:
+        t_web = time.time()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+            fmap = {ex.submit(_web_research_task_query, q): q for q in unique_queries}
+            for fut in concurrent.futures.as_completed(fmap):
+                q = fmap[fut]
+                try:
+                    web_cache[q.lower()] = fut.result()
+                except Exception:
+                    web_cache[q.lower()] = {"query": q, "snippets": [], "links": []}
+        hits = sum(1 for v in web_cache.values() if v.get("snippets"))
+        print(f"[TIME] Agenda web research ({hits}/{len(unique_queries)} queries with results): {time.time() - t_web:.1f}s")
+
+    matcher = build_profile_matcher(profile or {}, conn)
+    profile_ctx = format_profile_context(profile or {}, matcher)
+
+    sub_order = {s: i for i, s in enumerate(AGENDA_SUBTITLES)}
+    prio_order = {"high": 0, "milestone": 1, "normal": 2}
+    brief_items = []
+
+    def _fallback_entry(cl_list):
+        primary = cl_list[0]
+        q = _build_web_query_for_task(primary["titles"][0])
+        w = web_cache.get(q.lower(), {}) if q else {}
+        tl = primary["titles"][0].lower()
+        if re.search(r"\b(upstart|capital one|chase|bank of america|experian|credit|loan|payment|debt|rent|flex|tax|fidelity|withdrawal|irs)\b", tl):
+            sub = "Urgent Financial & Credit Actions" if primary["priority"] == "high" else "Account Security, Benefits & Legal Claims"
+        elif re.search(r"\b(twu|student|shakiba|joshua|floyd|chatbot|journal|manuscript|grant|nsf|nih|research|teaching|course|msds|workshop)\b", tl):
+            sub = "Academic, Teaching & Research Collaborations"
+        elif re.search(r"\b(hiring|job|role|position|postdoc|director|facilitator|investigator|indeed|pwc|baylor|washu|optimhire)\b", tl):
+            sub = "Career & Faculty / Research Opportunities"
+        elif re.search(r"\b(security|password|permission|gmail website script|realpage|settlement|claim|orp|google play)\b", tl):
+            sub = "Account Security, Benefits & Legal Claims"
+        elif re.search(r"\b(hike|walk|paddle|volleyball|soccer|meetup|dinner|fogo|mas dallas|camp|festival|techcon)\b", tl):
+            sub = "Community, Outdoors & Local Events"
+        else:
+            sub = "Civic Advocacy & Personal Logistics"
+        src_ids = []
+        inbox_refs = []
+        merged_n = 0
+        for c in cl_list:
+            merged_n += c["merged_count"]
+            for x in c["source_task_ids"]:
+                if x not in src_ids:
+                    src_ids.append(x)
+            for u in c["inbox_urls"]:
+                if u not in inbox_refs:
+                    inbox_refs.append(u)
+        refs = [{"label": "Gmail Thread", "url": u, "kind": "inbox"} for u in inbox_refs[:3]]
+        for lk in (w.get("links") or [])[:2]:
+            refs.append({"label": lk.get("label") or "Web Reference", "url": lk.get("url"), "kind": "web"})
+        return {
+            "subtitle": sub,
+            "headline": primary["titles"][0][:110],
+            "priority": primary["priority"],
+            "deadline": "",
+            "comprehensive_summary": primary["titles"][0] + (f" Additional context: {w['snippets'][0]}" if w.get("snippets") else ""),
+            "action_steps": ["Open the linked email thread to verify exact details and deadlines.", "Complete or schedule this action item."],
+            "web_context": (w["snippets"][0][:260] if w.get("snippets") else ""),
+            "reference_links": refs,
+            "source_task_ids": src_ids,
+            "merged_count": merged_n,
+            "sig": primary.get("sig") or _task_entity_sig(primary["titles"][0]),
+        }
+
+    if api_key:
+        chunk_size = 16
+        quota_stopped = False
+        for start in range(0, len(clusters), chunk_size):
+            chunk = clusters[start : start + chunk_size]
+            if quota_stopped:
+                for cl in chunk:
+                    brief_items.append(_fallback_entry([cl]))
+                continue
+            if start > 0:
+                time.sleep(1.0)
+            payload = []
+            allowed_links_by_idx = {}
+            for local_i, cl in enumerate(chunk):
+                global_i = start + local_i
+                q = q_by_idx.get(global_i, "")
+                w = web_cache.get(q.lower(), {}) if q else {}
+                allowed_links_by_idx[local_i] = {lk["url"]: lk["label"] for lk in (w.get("links") or []) if lk.get("url")}
+                payload.append({
+                    "idx": local_i,
+                    "priority": cl["priority"],
+                    "merged_count": cl["merged_count"],
+                    "titles": cl["titles"][:4],
+                    "inbox_count": len(cl["inbox_urls"]),
+                    "web_research": (w.get("snippets") or [])[:3],
+                    "web_urls": [{"label": lk["label"], "url": lk["url"]} for lk in (w.get("links") or [])[:2]],
+                })
+            prompt = f"""You are the Chief of Staff & Executive Editor compiling "Today's Agenda" for Dr. Islam Akef Ebeid's Morning News broadsheet.
+
+READER PROFILE:
+{profile_ctx}
+
+INSTRUCTIONS:
+1. Review each pre-clustered to-do item below (each may already represent multiple duplicate emails).
+2. If two items in this batch are STRICTLY the same underlying task (same organization, same action, same bill/account/event), merge them into ONE entry and include all their indices in `source_indices`. NEVER merge distinct credit cards, distinct dollar amounts, or unrelated events!
+3. Assign every entry a `subtitle` chosen VERBATIM from:
+   {", ".join(f'"{s}"' for s in AGENDA_SUBTITLES)}
+4. Reflect on Dr. Ebeid's profile (TWU CS Assistant Professor, NSF PI, biomedical AI/GNN researcher, Denton/Dallas resident, finances, civic life) and use the provided `web_research` snippets to expand EVERY item into a well-formed, newspaper-quality executive brief:
+   - `headline`: Crisp imperative broadsheet headline (<= 105 chars)
+   - `priority`: "high", "milestone", or "normal"
+   - `deadline`: Concrete deadline string if mentioned (e.g. "Jan 3, 2027"), else ""
+   - `comprehensive_summary`: 3 to 4 COMPLETE, specific sentences explaining what needs to be done, relevant background/policies/rules, why it matters to Dr. Ebeid specifically, and any deadline/risk/trade-off. Never fabricate facts.
+   - `action_steps`: 2 to 4 concrete, actionable next steps.
+   - `web_context`: 1 concise sentence summarizing helpful public context from `web_research` (empty string "" if no web snippets provided).
+   - `web_urls`: array of 0 to 2 URLs copied VERBATIM from that item's provided `web_urls` (NEVER invent URLs).
+
+Return ONLY JSON:
+{{
+  "items": [
+    {{
+      "source_indices": [0],
+      "subtitle": "Urgent Financial & Credit Actions",
+      "headline": "...",
+      "priority": "high",
+      "deadline": "Jan 3, 2027",
+      "comprehensive_summary": "...",
+      "action_steps": ["...", "..."],
+      "web_context": "...",
+      "web_urls": ["https://..."]
+    }}
+  ]
+}}
+
+TASK CLUSTERS:
+{json.dumps(payload, ensure_ascii=False)}"""
+            try:
+                res = call_gemini_json(api_key, prompt, timeout=55, tier="strong")
+                raw_out = res.get("items") if isinstance(res, dict) else (res if isinstance(res, list) else [])
+                covered = set()
+                for entry in raw_out or []:
+                    if not isinstance(entry, dict):
+                        continue
+                    s_idxs = [int(x) for x in (entry.get("source_indices") or []) if isinstance(x, (int, float, str)) and str(x).isdigit() and 0 <= int(x) < len(chunk)]
+                    if not s_idxs:
+                        continue
+                    cl_group = [chunk[i] for i in s_idxs if i not in covered]
+                    if not cl_group:
+                        continue
+                    for i in s_idxs:
+                        covered.add(i)
+                    sub = str(entry.get("subtitle") or "").strip()
+                    if sub not in sub_order:
+                        sub = _fallback_entry(cl_group)["subtitle"]
+                    hl = str(entry.get("headline") or cl_group[0]["titles"][0]).strip()[:140]
+                    prio = str(entry.get("priority") or cl_group[0]["priority"]).lower()
+                    if prio not in prio_order:
+                        prio = cl_group[0]["priority"]
+                    best_cl_prio = min((c["priority"] for c in cl_group), key=lambda p: prio_order.get(p, 2))
+                    if prio_order.get(best_cl_prio, 2) < prio_order.get(prio, 2):
+                        prio = best_cl_prio
+                    src_ids = []
+                    inbox_refs = []
+                    merged_n = 0
+                    allowed_web = {}
+                    for i in s_idxs:
+                        allowed_web.update(allowed_links_by_idx.get(i, {}))
+                    for c in cl_group:
+                        merged_n += c["merged_count"]
+                        for x in c["source_task_ids"]:
+                            if x not in src_ids:
+                                src_ids.append(x)
+                        for u in c["inbox_urls"]:
+                            if u not in inbox_refs:
+                                inbox_refs.append(u)
+                    refs = [{"label": f"Email Thread {k+1}" if len(inbox_refs) > 1 else "Gmail Thread", "url": u, "kind": "inbox"} for k, u in enumerate(inbox_refs[:4])]
+                    for wu in (entry.get("web_urls") or [])[:2]:
+                        wus = str(wu or "").strip()
+                        if wus in allowed_web:
+                            refs.append({"label": allowed_web[wus][:65], "url": wus, "kind": "web"})
+                    steps = [str(s).strip() for s in (entry.get("action_steps") or []) if str(s).strip()][:5]
+                    brief_items.append({
+                        "subtitle": sub,
+                        "headline": hl,
+                        "priority": prio,
+                        "deadline": str(entry.get("deadline") or "").strip()[:60],
+                        "comprehensive_summary": str(entry.get("comprehensive_summary") or "").strip(),
+                        "action_steps": steps or ["Open the linked email thread and complete the required action."],
+                        "web_context": str(entry.get("web_context") or "").strip()[:450],
+                        "reference_links": refs,
+                        "source_task_ids": src_ids,
+                        "merged_count": merged_n,
+                        "sig": cl_group[0].get("sig") or _task_entity_sig(hl),
+                    })
+                for local_i, cl in enumerate(chunk):
+                    if local_i not in covered:
+                        brief_items.append(_fallback_entry([cl]))
+            except Exception as e:
+                emsg = str(e)
+                if "circuit breaker active" in emsg.lower() or "quota exhausted" in emsg.lower():
+                    print(f"[INFO] Agenda Gemini quota exhausted — using local fallback from cluster {start} onward.")
+                    quota_stopped = True
+                else:
+                    print(f"[WARN] Agenda Gemini batch {start}-{start + len(chunk)} fallback: {emsg}")
+                for cl in chunk:
+                    brief_items.append(_fallback_entry([cl]))
+    else:
+        for cl in clusters:
+            brief_items.append(_fallback_entry([cl]))
+
+    # Cross-batch strict dedupe pass (merge overlapping task IDs or near-identical headlines w/ compatible amounts)
+    deduped_brief = []
+    for item in brief_items:
+        itoks = title_tokens(item["headline"])
+        iamts, iaccts = _extract_money_and_acct(item["headline"] + " " + item["comprehensive_summary"])
+        it_ids = set(item["source_task_ids"])
+        merged_into = None
+        for prev in deduped_brief:
+            pamts, paccts = _extract_money_and_acct(prev["headline"] + " " + prev["comprehensive_summary"])
+            if iamts and pamts and iamts.isdisjoint(pamts):
+                continue
+            if iaccts and paccts and iaccts.isdisjoint(paccts):
+                continue
+            ptoks = title_tokens(prev["headline"])
+            same_sig = bool(item.get("sig") and item.get("sig") == prev.get("sig"))
+            if (it_ids and it_ids & set(prev["source_task_ids"])) or same_sig or (itoks and ptoks and jaccard_sim(itoks, ptoks) >= 0.62):
+                merged_into = prev
+                break
+        if merged_into is None:
+            deduped_brief.append(item)
+        else:
+            if prio_order.get(item["priority"], 2) < prio_order.get(merged_into["priority"], 2):
+                merged_into["priority"] = item["priority"]
+            if not merged_into["deadline"] and item["deadline"]:
+                merged_into["deadline"] = item["deadline"]
+            if len(item["comprehensive_summary"]) > len(merged_into["comprehensive_summary"]):
+                merged_into["comprehensive_summary"] = item["comprehensive_summary"]
+            if not merged_into["web_context"] and item["web_context"]:
+                merged_into["web_context"] = item["web_context"]
+            seen_ids = set(merged_into["source_task_ids"])
+            for x in item["source_task_ids"]:
+                if x not in seen_ids:
+                    merged_into["source_task_ids"].append(x)
+                    seen_ids.add(x)
+            seen_ref_urls = {r["url"] for r in merged_into["reference_links"]}
+            for r in item["reference_links"]:
+                if r["url"] not in seen_ref_urls and len(merged_into["reference_links"]) < 6:
+                    merged_into["reference_links"].append(r)
+                    seen_ref_urls.add(r["url"])
+            merged_into["merged_count"] += item["merged_count"]
+
+    deduped_brief.sort(key=lambda x: (sub_order.get(x["subtitle"], 99), prio_order.get(x["priority"], 2), -x["merged_count"], x["headline"].lower()))
+
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    cur.execute("DELETE FROM news_agenda_brief WHERE edition_date = ?", (edition_date,))
+    for rpos, it in enumerate(deduped_brief, start=1):
+        cur.execute(
+            """
+            INSERT INTO news_agenda_brief (
+                edition_date, subtitle, headline, priority, deadline,
+                comprehensive_summary, action_steps_json, web_context,
+                reference_links_json, source_task_ids_json, merged_count,
+                rank_position, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                edition_date, it["subtitle"], it["headline"], it["priority"], it["deadline"],
+                it["comprehensive_summary"],
+                json.dumps(it["action_steps"], ensure_ascii=False),
+                it["web_context"],
+                json.dumps(it["reference_links"], ensure_ascii=False),
+                json.dumps(it["source_task_ids"], ensure_ascii=False),
+                int(it["merged_count"]),
+                rpos,
+                now_iso,
+            ),
+        )
+    conn.commit()
+    print(f"[OK] Built Agenda Brief for {edition_date}: {len(raw_tasks)} active tasks -> {len(deduped_brief)} consolidated cards across {len({x['subtitle'] for x in deduped_brief})} subtitles.")
+    return deduped_brief
+
+
 def run_pipeline(args):
     if not DB_PATH.exists():
         print(f"[ERROR] Database not found at {DB_PATH}", file=sys.stderr)
@@ -2471,7 +3072,16 @@ def run_pipeline(args):
                 subprocess.run(sync_cmd, cwd=str(REPO_ROOT), check=True)
             return
 
-        if args.reclassify_existing and not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_email_only:
+        if args.build_agenda_only:
+            build_agenda_brief(conn, edition_date, profile, api_key)
+            conn.close()
+            if not args.skip_sync:
+                sync_cmd = [sys.executable, str(SCRIPT_DIR / "sync_content.py"), "--skip-reconcile", "--export-only"]
+                print("[INFO] Exporting private portal bundle via sync_content.py (--export-only)...")
+                subprocess.run(sync_cmd, cwd=str(REPO_ROOT), check=True)
+            return
+
+        if args.reclassify_existing and not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_email_only and not args.fetch_gnn_only:
             deleted, changed = reclassify_and_clean_existing(conn)
             print(f"[OK] Cleaned {deleted} garbled/junk row(s) and reclassified {changed} recent row(s) into canonical topics.")
             # Skip full fetch when only reclassifying existing items
@@ -2525,6 +3135,15 @@ def run_pipeline(args):
                 """
                 SELECT * FROM newssources
                 WHERE enabled = 1 AND source_type = 'email_inbox'
+                ORDER BY id
+                """
+            ).fetchall()
+        elif args.fetch_gnn_only:
+            sources = conn.execute(
+                """
+                SELECT * FROM newssources
+                WHERE enabled = 1 AND source_type = 'api_query'
+                  AND lower(trim(query_keywords)) = 'graph neural networks'
                 ORDER BY id
                 """
             ).fetchall()
@@ -2690,7 +3309,7 @@ def run_pipeline(args):
             f"[INFO] Fetched {len(all_candidates)} raw items -> {len(deduped)} brand-new items "
             f"(skipped {skipped_prior} prior-edition repeats, {skipped_today} already saved today). Summarizing & categorizing..."
         )
-        if not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_faith_culture_only and not args.fetch_new_desks_only and not args.fetch_email_only:
+        if not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_faith_culture_only and not args.fetch_new_desks_only and not args.fetch_email_only and not args.fetch_gnn_only:
             deduped = preselect_candidates_for_gemini(deduped, profile, conn)
         t_gem = time.time()
         enriched = summarize_and_categorize_batch(deduped, profile, api_key, conn)
@@ -2740,6 +3359,8 @@ def run_pipeline(args):
         rank_edition_with_diversity(conn, edition_date, profile)
         deduped_cnt = deduplicate_edition_globally(conn, edition_date)
         build_main_story(conn, edition_date, profile, api_key)
+        if not args.fetch_gnn_only:
+            build_agenda_brief(conn, edition_date, profile, api_key)
         verify_no_duplicates_in_db(conn, edition_date)
         print(f"[OK] Saved {saved} brand-new items into news_items (filtered out {filtered_out} below relevance {min_rel}; suppressed {deduped_cnt} cross-topic dupes; +{email_tasks_added} email action items in portal_tasks) and applied diversity ranking.")
     finally:
@@ -2792,11 +3413,13 @@ def main():
     parser.add_argument("--rescan-bookmarks", action="store_true", help="Re-probe all bookmark domains for news/RSS feeds")
     parser.add_argument("--reclassify-existing", action="store_true", help="Clean garbled/junk items and reclassify recent editions into canonical topics")
     parser.add_argument("--fetch-email-only", action="store_true", help="Fetch and process only the Gmail inbox source")
+    parser.add_argument("--fetch-gnn-only", action="store_true", help="Fetch only exact-keyword Graph Neural Networks research sources")
     parser.add_argument("--fetch-events-only", action="store_true", help="Fetch only science_events and UTF-8 IslamWeb feeds")
     parser.add_argument("--fetch-sports-only", action="store_true", help="Fetch only sports feeds (Soccer, Basketball, Ping Pong, Karate)")
     parser.add_argument("--fetch-faith-culture-only", action="store_true", help="Fetch only Faith & Religion and Culture & Poetry feeds")
     parser.add_argument("--fetch-new-desks-only", action="store_true", help="Fetch newly added Health, Nature, and Local Texas feeds")
     parser.add_argument("--build-main-story-only", action="store_true", help="Synthesize today's Main Story and run global uniqueness verification without re-fetching feeds")
+    parser.add_argument("--build-agenda-only", action="store_true", help="Deduplicate, consolidate, web-research, and build Today's Agenda Brief from active portal_tasks")
     parser.add_argument("--force-fetch", action="store_true", help="Continue fetching even when --reclassify-existing is set")
     parser.add_argument("--skip-email", action="store_true", help="Skip Gmail inbox bridge ingestion")
     parser.add_argument("--skip-sync", action="store_true", help="Skip running sync_content.py after updating DB")

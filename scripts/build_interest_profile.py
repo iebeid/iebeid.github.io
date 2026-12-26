@@ -368,7 +368,7 @@ def call_gemini_json(api_key: str, prompt: str, models=None, timeout: int = 25, 
         models = ([sticky] + [m for m in candidates if m != sticky]) if (sticky and sticky not in _FAILED_GEMINI_MODELS) else candidates
     req_timeout = min(timeout, 55) if norm_tier == "strong" else min(timeout, 35)
     last_err = None
-    for mdl in models[:8]:
+    for mdl in models[:14]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={urllib.parse.quote(api_key)}"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -523,8 +523,27 @@ def ensure_news_tables(conn: sqlite3.Connection):
             created_at TEXT NOT NULL
         )
     """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS news_agenda_brief (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            edition_date TEXT NOT NULL,
+            subtitle TEXT NOT NULL,
+            headline TEXT NOT NULL,
+            priority TEXT NOT NULL DEFAULT 'normal',
+            deadline TEXT NOT NULL DEFAULT '',
+            comprehensive_summary TEXT NOT NULL DEFAULT '',
+            action_steps_json TEXT NOT NULL DEFAULT '[]',
+            web_context TEXT NOT NULL DEFAULT '',
+            reference_links_json TEXT NOT NULL DEFAULT '[]',
+            source_task_ids_json TEXT NOT NULL DEFAULT '[]',
+            merged_count INTEGER NOT NULL DEFAULT 1,
+            rank_position INTEGER NOT NULL DEFAULT 999,
+            created_at TEXT NOT NULL
+        )
+    """)
     cur.execute("CREATE INDEX IF NOT EXISTS idx_news_items_edition_cat ON news_items(edition_date, category)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_news_items_edition_rank ON news_items(edition_date, category, rank_position)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_news_agenda_edition ON news_agenda_brief(edition_date, rank_position)")
     conn.commit()
 
 
