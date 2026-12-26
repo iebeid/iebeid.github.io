@@ -5797,6 +5797,30 @@ ${manifest}`;
         URL.revokeObjectURL(url);
     };
 
+    window.exportPortalTasksJSON = function () {
+        const tasks = typeof getStoredTasks === 'function' ? getStoredTasks() : [];
+        if (!tasks.length) {
+            alert('Your live to-do list is currently empty. No records to export.');
+            return;
+        }
+        const activeCount = tasks.filter(t => !t.done).length;
+        const completedCount = tasks.length - activeCount;
+        const exportData = {
+            exported_at: new Date().toISOString(),
+            total_tasks: tasks.length,
+            active_count: activeCount,
+            completed_count: completedCount,
+            tasks: tasks
+        };
+        const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `islam_ebeid_todos_${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
+
     window.addPersistentScratchNote = function (color = 'yellow') {
         const chosen = BULLETIN_COLORS.includes(color) ? color : 'yellow';
         const searchInput = document.getElementById('scratch-db-search');
