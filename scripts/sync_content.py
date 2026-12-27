@@ -776,6 +776,48 @@ def export_public_content(conn: sqlite3.Connection):
             morning_news_bundle["source_count"] = cur.execute(
                 "SELECT COUNT(*) FROM newssources WHERE enabled = 1"
             ).fetchone()[0]
+        def _parse_pub_ts(published_at, edition_date=""):
+            s = str(published_at or "").strip()
+            if s:
+                if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d*$", s):
+                    s = re.sub(r"\.\d*$", "Z", s)
+                elif re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$", s):
+                    s = s + ":00Z"
+                elif re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+                    s = s + "T12:00:00Z"
+                elif re.match(r"^\d{4}$", s):
+                    s = s + "-01-01T00:00:00Z"
+                try:
+                    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    return dt.astimezone(timezone.utc).timestamp()
+                except Exception:
+                    pass
+                try:
+                    dt = parsedate_to_datetime(s)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    return dt.astimezone(timezone.utc).timestamp()
+                except Exception:
+                    pass
+            ed = str(edition_date or "").strip()
+            if re.match(r"^\d{4}-\d{2}-\d{2}$", ed):
+                try:
+                    return datetime.strptime(ed, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+                except Exception:
+                    pass
+            return 0.0
+
+        def _pub_date_match_key(item):
+            ts = _parse_pub_ts(item.get("published_at"), item.get("edition_date"))
+            return (
+                -int(ts // 86400),
+                -int(item.get("relevance_score") or 0),
+                str(item.get("title") or "").strip().lower(),
+                -int(item.get("id") or 0),
+            )
+
         if "news_items" in tbl_names:
             latest_ed = cur.execute("SELECT MAX(edition_date) FROM news_items").fetchone()[0]
             if latest_ed:
@@ -1069,43 +1111,18 @@ def export_public_content(conn: sqlite3.Connection):
                         """,
                         (latest_ed, latest_ed),
                     ).fetchall()
-                    # Prefer the newest published_at timestamps when filling backfill slots
-                    def _parse_pub_ts(published_at, edition_date=""):
-                        s = str(published_at or "").strip()
-                        if s:
-                            if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d*$", s):
-                                s = re.sub(r"\.\d*$", "Z", s)
-                            elif re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$", s):
-                                s = s + ":00Z"
-                            elif re.match(r"^\d{4}-\d{2}-\d{2}$", s):
-                                s = s + "T12:00:00Z"
-                            elif re.match(r"^\d{4}$", s):
-                                s = s + "-01-01T00:00:00Z"
-                            try:
-                                dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-                                if dt.tzinfo is None:
-                                    dt = dt.replace(tzinfo=timezone.utc)
-                                return dt.astimezone(timezone.utc).timestamp()
-                            except Exception:
-                                pass
-                            try:
-                                dt = parsedate_to_datetime(s)
-                                if dt.tzinfo is None:
-                                    dt = dt.replace(tzinfo=timezone.utc)
-                                return dt.astimezone(timezone.utc).timestamp()
-                            except Exception:
-                                pass
-                        ed = str(edition_date or "").strip()
-                        if re.match(r"^\d{4}-\d{2}-\d{2}$", ed):
-                            try:
-                                return datetime.strptime(ed, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
-                            except Exception:
-                                pass
-                        return 0.0
-
+                    # Prefer newest calendar day, then highest matching percentage, then title A-Z
                     bf_rows.sort(
-                        key=lambda nr: (_parse_pub_ts(nr[10], nr[12]), int(nr[11] or 0), int(nr[0] or 0)),
-                        reverse=True,
+                        key=lambda nr: (
+                            (lambda ts: (
+                                -int(ts // 86400),
+                                -int(nr[11] or 0),
+                                str(nr[2] or "").strip().lower(),
+                                -int(nr[0] or 0),
+                            ))(
+                                _parse_pub_ts(nr[10], nr[12])
+                            )
+                        ),
                     )
                     for nr in bf_rows:
                         cat = nr[5]
@@ -1120,43 +1137,7 @@ def export_public_content(conn: sqlite3.Connection):
                         if len(morning_news_bundle["categories"][bucket]) < target_bf:
                             _push_news_row(nr, is_backfill=True)
 
-                # Sort every (category, topic_tag) subtopic strictly descending by published_at
-                def _pub_ts_key(item):
-                    s = str(item.get("published_at") or "").strip()
-                    if s:
-                        if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d*$", s):
-                            s = re.sub(r"\.\d*$", "Z", s)
-                        elif re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$", s):
-                            s = s + ":00Z"
-                        elif re.match(r"^\d{4}-\d{2}-\d{2}$", s):
-                            s = s + "T12:00:00Z"
-                        elif re.match(r"^\d{4}$", s):
-                            s = s + "-01-01T00:00:00Z"
-                        try:
-                            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-                            if dt.tzinfo is None:
-                                dt = dt.replace(tzinfo=timezone.utc)
-                            return (dt.astimezone(timezone.utc).timestamp(), int(item.get("id") or 0))
-                        except Exception:
-                            pass
-                        try:
-                            dt = parsedate_to_datetime(s)
-                            if dt.tzinfo is None:
-                                dt = dt.replace(tzinfo=timezone.utc)
-                            return (dt.astimezone(timezone.utc).timestamp(), int(item.get("id") or 0))
-                        except Exception:
-                            pass
-                    ed = str(item.get("edition_date") or "").strip()
-                    if re.match(r"^\d{4}-\d{2}-\d{2}$", ed):
-                        try:
-                            return (
-                                datetime.strptime(ed, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp(),
-                                int(item.get("id") or 0),
-                            )
-                        except Exception:
-                            pass
-                    return (0.0, int(item.get("id") or 0))
-
+                # Sort every (category, topic_tag) subtopic strictly by date (day DESC), matching % (DESC), then title (A-Z)
                 rebuilt_items = []
                 for bname, blist in list(morning_news_bundle["categories"].items()):
                     grp_order = []
@@ -1170,7 +1151,7 @@ def export_public_content(conn: sqlite3.Connection):
                     flattened = []
                     for tk in grp_order:
                         grp_items = grp_map[tk]
-                        grp_items.sort(key=_pub_ts_key, reverse=True)
+                        grp_items.sort(key=_pub_date_match_key)
                         flattened.extend(grp_items)
                     morning_news_bundle["categories"][bname] = flattened
                     rebuilt_items.extend(flattened)
@@ -1242,20 +1223,7 @@ def export_public_content(conn: sqlite3.Connection):
             if hk_history:
                 morning_news_bundle["hiking_feature"] = hk_history[0]
         hk_news = list(morning_news_bundle["categories"].get("hiking") or [])
-        hk_news.sort(
-            key=lambda item: (
-                (lambda s: (
-                    datetime.fromisoformat(re.sub(r"\.\d*$", "Z", s).replace("Z", "+00:00")).astimezone(timezone.utc).timestamp()
-                    if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", s)
-                    else 0.0
-                ))(str(item.get("published_at") or "").strip()) or (
-                    parsedate_to_datetime(str(item.get("published_at") or "").strip()).timestamp()
-                    if str(item.get("published_at") or "").strip() else 0.0
-                ),
-                int(item.get("id") or 0),
-            ),
-            reverse=True,
-        ) if hk_news else []
+        hk_news.sort(key=_pub_date_match_key)
         morning_news_bundle["hiking_news"] = hk_news
 
         # Load Today's Agenda Executive Brief (STRICTLY PRIVATE: portal_bundle only)

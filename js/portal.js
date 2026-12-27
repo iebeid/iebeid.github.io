@@ -15857,6 +15857,20 @@ ${JSON.stringify(payload)}`;
         return 0;
     }
 
+    function compareNewsByDateThenMatch(a, b) {
+        const ta = parseNewsItemTimestamp(a);
+        const tb = parseNewsItemTimestamp(b);
+        const dayDiff = Math.floor(tb / 86400000) - Math.floor(ta / 86400000);
+        if (dayDiff !== 0) return dayDiff;
+        const relDiff = Number((b && b.relevance_score) || 0) - Number((a && a.relevance_score) || 0);
+        if (relDiff !== 0) return relDiff;
+        const titleA = String((a && a.title) || '').trim().toLowerCase();
+        const titleB = String((b && b.title) || '').trim().toLowerCase();
+        if (titleA < titleB) return -1;
+        if (titleA > titleB) return 1;
+        return Number((b && b.id) || 0) - Number((a && a.id) || 0);
+    }
+
     function mnCardHtml(it, isRtl = false, opts = {}) {
         const rel = Number(it.relevance_score || 0);
         const cites = Number(it.cited_by_count || 0);
@@ -15903,6 +15917,7 @@ ${JSON.stringify(payload)}`;
     }
 
     function mnBriefHtml(it, isRtl = false, showSotaBadge = false) {
+        const rel = Number(it.relevance_score || 0);
         const cites = Number(it.cited_by_count || 0);
         const showSota = Boolean(showSotaBadge && (it.is_sota || it.category === 'science_sota' || cites >= 25));
         const sotaHtml = showSota ? '<span class="np-sota-tag">SOTA</span>' : '';
@@ -15910,6 +15925,7 @@ ${JSON.stringify(payload)}`;
             it.source_name ? escapeHtml(it.source_name) : '',
             it.published_at ? escapeHtml(String(it.published_at).slice(0, 16)) : '',
             cites > 0 ? `${cites.toLocaleString()} cites` : '',
+            rel > 0 ? `${rel}% match` : '',
         ].filter(Boolean).join(' &middot; ');
         const href = it.url ? escapeHtml(it.url) : '#';
         const itemRtl = Boolean(isRtl || it.language === 'ar' || /[\u0600-\u06FF]/.test(String(it.title || '')));
@@ -16436,6 +16452,25 @@ Return ONLY JSON:
         return box;
     }
 
+    function appendBriefAfterNode(colEl, anchorNode, briefHtmlStr, isRtl) {
+        if (!anchorNode || anchorNode.parentElement !== colEl) {
+            return appendBriefToCol(colEl, briefHtmlStr, isRtl);
+        }
+        let box = anchorNode.nextElementSibling;
+        if (!box || !box.classList || !box.classList.contains('np-brief-box')) {
+            box = document.createElement('div');
+            box.className = 'np-brief-box';
+            if (isRtl) {
+                box.setAttribute('dir', 'rtl');
+                box.setAttribute('lang', 'ar');
+            }
+            box.innerHTML = `<div class="np-brief-kicker">${isRtl ? 'مختارات سريعة' : 'In Brief'}</div>`;
+            anchorNode.insertAdjacentElement('afterend', box);
+        }
+        box.insertAdjacentHTML('beforeend', briefHtmlStr);
+        return box;
+    }
+
     function applyBottomFlushJustification(colsArr, maxGapPx = 140) {
         if (!Array.isArray(colsArr) || colsArr.length <= 1) return;
         colsArr.forEach(c => c.classList.remove('is-justified'));
@@ -16569,14 +16604,9 @@ Return ONLY JSON:
                 groupMap.get(topic).items.push(it);
             });
 
-            // Within each subtopic, rank strictly by date only (newest first)
+            // Within each subtopic, rank by date (calendar day DESC), then matching % (relevance_score DESC)
             groups.forEach((grp) => {
-                grp.items.sort((a, b) => {
-                    const ta = parseNewsItemTimestamp(a);
-                    const tb = parseNewsItemTimestamp(b);
-                    if (tb !== ta) return tb - ta;
-                    return Number(b.id || 0) - Number(a.id || 0);
-                });
+                grp.items.sort(compareNewsByDateThenMatch);
             });
 
             // Resolve active subcategory filter for this desk
@@ -16643,6 +16673,7 @@ Return ONLY JSON:
             const firstTopicIdSeen = new Set();
             const colFirstTopic = [];
             const colLastTopic = [];
+            const colTopicEndNodes = [];
 
             ranges.forEach(([start, end]) => {
                 const colEl = document.createElement('div');
@@ -16651,7 +16682,9 @@ Return ONLY JSON:
                 colsArr.push(colEl);
 
                 colFirstTopic.push(start < end ? orderedPrimary[start].topic : '');
+                const endNodes = [];
                 let prevTopic = null;
+                let curEntry = null;
                 for (let idx = start; idx < end; idx++) {
                     const { item, topic } = orderedPrimary[idx];
                     if (topic !== prevTopic) {
@@ -16660,11 +16693,15 @@ Return ONLY JSON:
                         firstTopicIdSeen.add(topic);
                         colEl.appendChild(makeInlineTopicHeader(topic, 0, isRtl, isCont, idAttr));
                         prevTopic = topic;
+                        curEntry = { topic, lastNode: colEl.lastElementChild };
+                        endNodes.push(curEntry);
                     }
                     colEl.insertAdjacentHTML('beforeend', cardHtmls[idx]);
+                    if (curEntry) curEntry.lastNode = colEl.lastElementChild;
                     topicCounts.set(topic, (topicCounts.get(topic) || 0) + 1);
                 }
                 colLastTopic.push(prevTopic || '');
+                colTopicEndNodes.push(endNodes);
             });
 
             const popSameTopicReserve = (topic) => {
@@ -16682,48 +16719,48 @@ Return ONLY JSON:
                 return null;
             };
 
-            // Strict same-topic filler pass: ONLY pulls unused reserve stories from the column's exact ending topic
-            // so stories from different subtopics are NEVER mixed randomly at the bottom of a column.
-            if (colsCount > 1 && reserveAll.length > 0) {
+            // All-view brief-title-only filler pass: fills empty vertical space after completed
+            // subtopics in each column using compact headline-only "In Brief" rows (never full cards).
+            if (!activeTopic && colsCount > 1 && reserveAll.length > 0) {
                 const baseHeights = colsArr.map(c => naturalColHeight(c));
                 const maxH = Math.max(...baseHeights);
                 colsArr.forEach((colEl, cIdx) => {
                     let curH = baseHeights[cIdx];
-                    let fullAdded = 0;
+                    if ((maxH - curH) <= 46) return;
+                    const nextFirst = (cIdx + 1 < colsArr.length) ? colFirstTopic[cIdx + 1] : '';
+                    const completedTopics = (colTopicEndNodes[cIdx] || [])
+                        .slice()
+                        .reverse()
+                        .filter(entry => entry.topic && entry.topic !== nextFirst);
+                    if (!completedTopics.length) return;
+
                     let briefsAdded = 0;
-                    const lastTopic = colLastTopic[cIdx] || '';
-                    const continuesNextCol = (cIdx + 1 < colsArr.length) && (colFirstTopic[cIdx + 1] === lastTopic);
-                    if (!lastTopic || continuesNextCol) return;
-
-                    // Fill large gaps (>= 165px) with full reserve cards from the SAME topic only
-                    while ((maxH - curH) >= 165 && fullAdded < 4) {
-                        const picked = popSameTopicReserve(lastTopic);
-                        if (!picked) break;
-                        colEl.insertAdjacentHTML('beforeend', mnCardHtml(picked, isRtl, { hideTopic: true, showSotaBadge }));
-                        topicCounts.set(lastTopic, (topicCounts.get(lastTopic) || 0) + 1);
-                        fullAdded++;
-                        curH = naturalColHeight(colEl);
-                    }
-
-                    // Fill medium/small gaps (46px - 165px) with compact "In Brief" headlines from the SAME topic only
-                    while ((maxH - curH) > 46 && briefsAdded < 4) {
-                        const picked = popSameTopicReserve(lastTopic);
-                        if (!picked) break;
+                    while ((maxH - curH) > 46 && briefsAdded < 12) {
+                        let pickedEntry = null;
+                        let picked = null;
+                        for (const entry of completedTopics) {
+                            const cand = popSameTopicReserve(entry.topic);
+                            if (cand) {
+                                pickedEntry = entry;
+                                picked = cand;
+                                break;
+                            }
+                        }
+                        if (!picked || !pickedEntry) break;
                         const beforeH = curH;
-                        appendBriefToCol(colEl, mnBriefHtml(picked, isRtl, showSotaBadge), isRtl);
+                        const box = appendBriefAfterNode(colEl, pickedEntry.lastNode, mnBriefHtml(picked, isRtl, showSotaBadge), isRtl);
                         const afterH = naturalColHeight(colEl);
                         if (afterH > maxH + 34) {
-                            const box = colEl.querySelector(':scope > .np-brief-box');
                             if (box && box.lastElementChild) {
                                 box.removeChild(box.lastElementChild);
                                 if (box.querySelectorAll('.np-brief-item').length === 0) box.remove();
                             }
                             usedIds.delete(picked.id);
-                            reserveByTopic.get(lastTopic).unshift(picked);
+                            reserveByTopic.get(pickedEntry.topic).unshift(picked);
                             reserveAll.unshift(picked);
                             break;
                         }
-                        topicCounts.set(lastTopic, (topicCounts.get(lastTopic) || 0) + 1);
+                        topicCounts.set(pickedEntry.topic, (topicCounts.get(pickedEntry.topic) || 0) + 1);
                         briefsAdded++;
                         curH = afterH > beforeH ? afterH : beforeH + 45;
                     }
@@ -17187,7 +17224,7 @@ Return ONLY JSON:
             ? mn.categories.hiking
             : ((mn && Array.isArray(mn.hiking_news)) ? mn.hiking_news : []))
             .slice()
-            .sort((a, b) => (parseNewsItemTimestamp(b) - parseNewsItemTimestamp(a)) || (Number(b.id || 0) - Number(a.id || 0)));
+            .sort(compareNewsByDateThenMatch);
         catItems.forEach(it => pushUnique({
             kind: 'dispatch',
             id: it.id,
