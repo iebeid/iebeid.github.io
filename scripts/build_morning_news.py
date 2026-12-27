@@ -399,7 +399,12 @@ def parse_rss_or_atom(xml_text: str, source_name: str, scope_hint: str, lang: st
     except ET.ParseError:
         return items
 
-    effective_max_age = 365 if source_name == "arXiv" else max_age_days
+    if source_name == "arXiv":
+        effective_max_age = 365
+    elif str(scope_hint or "").lower() in ("science", "science_latest", "science_sota", "science_events", "science_gnn", "faith", "culture"):
+        effective_max_age = min(max_age_days, 45)
+    else:
+        effective_max_age = min(max_age_days, 14)
 
     # RSS 2.0 <item>
     rss_items = root.findall(".//item")
@@ -1625,7 +1630,7 @@ def preselect_candidates_for_gemini(items: list, profile: dict, conn: sqlite3.Co
         est = local_categorize_and_summarize(it, keywords, themes, matcher=matcher)
         cat = est["category"]
         bucket = "science" if cat.startswith("science") else cat
-        fresh = _freshness_bonus(it.get("published_at", ""), today_ed)
+        fresh = _freshness_bonus(it.get("published_at", ""), today_ed, is_science=(bucket == "science"))
         cites = min(12.0, math.log10(max(0, int(it.get("cited_by_count") or 0)) + 1) * 4.0)
         score = float(est["relevance_score"]) + fresh + cites
         buckets.setdefault(bucket, []).append((score, it.get("source_name") or "unknown", it))
@@ -1809,23 +1814,87 @@ CATEGORY_TARGETS = {
 }
 
 
-def _freshness_bonus(published_at: str, edition_date: str) -> float:
-    s = str(published_at or "").strip()[:10]
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", s):
-        return 0.0
+def _parse_published_age_days(published_at: str, edition_date: str):
+    """Returns age in days relative to edition_date, supporting ISO 8601, RFC 2822, and month-name dates."""
+    s = str(published_at or "").strip()
+    if not s:
+        return None
     try:
-        pub = datetime.strptime(s, "%Y-%m-%d")
-        ed = datetime.strptime(edition_date, "%Y-%m-%d")
-        age = max(0, (ed - pub).days)
-        if age <= 1:
-            return 10.0
-        if age <= 3:
-            return 6.0
-        if age <= 7:
-            return 3.0
-        return 0.0
+        ed = datetime.strptime(str(edition_date or "")[:10], "%Y-%m-%d").date()
     except Exception:
+        return None
+    pub = None
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})", s)
+    if m:
+        try:
+            pub = datetime.strptime(m.group(1), "%Y-%m-%d").date()
+        except Exception:
+            pub = None
+    if pub is None:
+        try:
+            dt = parsedate_to_datetime(s)
+            if dt is not None:
+                pub = dt.date()
+        except Exception:
+            pub = None
+    if pub is None:
+        for fmt in ("%b %d, %Y", "%B %d, %Y", "%d %b %Y"):
+            try:
+                pub = datetime.strptime(s[:20].strip(), fmt).date()
+                break
+            except Exception:
+                continue
+    if pub is None:
+        return None
+    return max(0, (ed - pub).days)
+
+
+def _freshness_bonus(published_at: str, edition_date: str, is_science: bool = False, is_sota: bool = False) -> float:
+    """
+    Date-first scoring tiers strictly larger than the relevance/profile spread so
+    today's date ALWAYS precedes the interest profile, while profile & relevance
+    rank stories within each freshness tier.
+    """
+    age = _parse_published_age_days(published_at, edition_date)
+    if age is None:
         return 0.0
+    if is_science and is_sota:
+        if age <= 7:
+            return 140.0
+        if age <= 30:
+            return 90.0
+        if age <= 90:
+            return 50.0
+        if age <= 365:
+            return 20.0
+        return -40.0
+    if is_science:
+        if age == 0:
+            return 260.0
+        if age == 1:
+            return 200.0
+        if age <= 3:
+            return 140.0
+        if age <= 7:
+            return 90.0
+        if age <= 14:
+            return 40.0
+        if age <= 30:
+            return 0.0
+        return -60.0
+    if age == 0:
+        return 400.0
+    if age == 1:
+        return 280.0
+    if age <= 3:
+        return 160.0
+    if age <= 7:
+        return 60.0
+    if age <= 14:
+        return -40.0
+    if age <= 30:
+        return -120.0
+    return -220.0
 
 
 def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str, profile: dict = None):
@@ -1874,7 +1943,7 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str, pro
             iid, sid, sname, title, raw_cat, cites, pub, rel, ttag, url, brief = r
             origin = src_origins.get(sid, "")
             bm_bonus = 6.0 if origin in ("bookmark", "bookmark_discovered") else 0.0
-            fresh_bonus = _freshness_bonus(pub, edition_date)
+            fresh_bonus = _freshness_bonus(pub, edition_date, is_science=is_acad, is_sota=(raw_cat == "science_sota"))
             cite_bonus = min(15.0, math.log10(max(0, int(cites or 0)) + 1) * 5.0) if (raw_cat == "science_sota" or int(cites or 0) > 0) else 0.0
             sota_bonus = 4.0 if raw_cat == "science_sota" else 0.0
             event_bonus = 3.0 if (ttag or "").strip() == EVENTS_TOPIC else 0.0
@@ -2334,7 +2403,7 @@ def build_main_story(conn: sqlite3.Connection, edition_date: str, profile: dict,
         cat = r[5] or "global"
         cat_bonus = {"global": 10.0, "regional": 8.0, "tech": 6.0, "health": 6.0, "science_latest": 5.0, "science_sota": 6.0, "local_us": 3.0}.get(cat, 0.0)
         cluster_sz = sum(1 for j, t in enumerate(tok_list) if j != idx and tok_list[idx] and jaccard_sim(tok_list[idx], t) >= 0.28)
-        fresh = _freshness_bonus(r[7] or "", edition_date)
+        fresh = _freshness_bonus(r[7] or "", edition_date, is_science=cat.startswith("science"), is_sota=(cat == "science_sota"))
         aff = score_profile_affinity(r[2] or "", r[4] or "", r[3] or "", r[1] or "", matcher)
         scored.append(((rel * 1.25) + aff["rank_boost"] + cat_bonus + fresh + min(12.0, cluster_sz * 4.0), idx, r))
     scored.sort(key=lambda x: -x[0])
@@ -2360,6 +2429,7 @@ READER INTEREST PROFILE:
 {profile_ctx}
 
 Pick the SINGLE most important, high-impact story of the day from the candidates below to lead the entire front page as the "Main Story".
+DATE PRIORITY: Strongly prioritize stories published TODAY ({edition_date}) or yesterday over older stories; only pick an older story if no major breaking story exists from the last 48 hours.
 Balance major global, geopolitical, security, economic, AI/technology, health, or landmark scientific significance WITH relevance to Dr. Ebeid's core themes, tracked organizations, and research/civic focus above. Avoid minor local items or job postings.
 Include any genuinely related candidates as `related_indices` (0 to 4 indices).
 Tailor `why_it_matters` specifically to how this story affects Dr. Ebeid's research, academic, industry, or civic perspective.
