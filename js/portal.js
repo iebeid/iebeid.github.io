@@ -16488,6 +16488,73 @@ Return ONLY JSON:
         return box;
     }
 
+    function equalizeColumnsWithSummaryClamp(colsArr) {
+        if (!Array.isArray(colsArr) || colsArr.length <= 1) return;
+        const clampClasses = ['np-clamp-3', 'np-clamp-5', 'np-clamp-6', 'np-clamp-7', 'np-clamp-none'];
+        colsArr.forEach(c => {
+            c.querySelectorAll('.np-item p').forEach(p => p.classList.remove(...clampClasses));
+        });
+
+        let heights = colsArr.map(c => naturalColHeight(c));
+        let maxH = Math.max(...heights);
+        let minH = Math.min(...heights);
+        if ((maxH - minH) <= 30) return;
+
+        // 1. Expand shorter columns progressively by revealing hidden clamped summary lines
+        const expandSteps = ['np-clamp-5', 'np-clamp-6', 'np-clamp-7', 'np-clamp-none'];
+        for (let ci = 0; ci < colsArr.length; ci++) {
+            const colEl = colsArr[ci];
+            let curH = heights[ci];
+            if ((maxH - curH) <= 28) continue;
+            const paras = Array.from(colEl.querySelectorAll('.np-item p'));
+            for (const stepCls of expandSteps) {
+                if ((maxH - curH) <= 24) break;
+                for (let pi = 0; pi < paras.length; pi++) {
+                    if ((maxH - curH) <= 24) break;
+                    const p = paras[pi];
+                    if (p.scrollHeight <= p.clientHeight + 2) continue;
+                    const prevCls = expandSteps.filter(cls => p.classList.contains(cls));
+                    p.classList.remove(...expandSteps);
+                    p.classList.add(stepCls);
+                    const nextH = naturalColHeight(colEl);
+                    if (nextH > maxH + 14) {
+                        p.classList.remove(stepCls);
+                        prevCls.forEach(cls => p.classList.add(cls));
+                    } else if (nextH > curH) {
+                        curH = nextH;
+                    }
+                }
+            }
+            heights[ci] = curH;
+        }
+
+        // 2. If one outlier column is still > 55px taller than the shortest, trim default/expanded cards to 3 lines
+        for (let guard = 0; guard < 12; guard++) {
+            heights = colsArr.map(c => naturalColHeight(c));
+            maxH = Math.max(...heights);
+            minH = Math.min(...heights);
+            if ((maxH - minH) <= 55) break;
+            const tallIdx = heights.indexOf(maxH);
+            const tallCol = colsArr[tallIdx];
+            const paras = Array.from(tallCol.querySelectorAll('.np-item p')).reverse();
+            let shrank = false;
+            for (const p of paras) {
+                if (p.classList.contains('np-clamp-3')) continue;
+                const prevCls = clampClasses.filter(cls => p.classList.contains(cls));
+                p.classList.remove(...clampClasses);
+                p.classList.add('np-clamp-3');
+                const nextH = naturalColHeight(tallCol);
+                if (nextH < maxH - 2) {
+                    shrank = true;
+                    break;
+                }
+                p.classList.remove('np-clamp-3');
+                prevCls.forEach(cls => p.classList.add(cls));
+            }
+            if (!shrank) break;
+        }
+    }
+
     function applyBottomFlushJustification(colsArr, maxGapPx = 140) {
         if (!Array.isArray(colsArr) || colsArr.length <= 1) return;
         colsArr.forEach(c => c.classList.remove('is-justified'));
@@ -16634,20 +16701,68 @@ Return ONLY JSON:
             }
             const visibleGroups = activeTopic ? groups.filter(g => g.topic === activeTopic) : groups;
 
-            // Build contiguous stream: in All view, each subtopic emits its top full cards
-            // followed immediately by its remaining stories as compact brief-title bricks,
-            // so Painter's Partition balances all columns at ~44px granularity with zero gaps
-            // and preserves exact Date DESC -> Match % DESC -> Title A-Z order everywhere.
+            // Build contiguous stream:
+            // - In ALL view, each subtopic emits its top full cards followed immediately by
+            //   its remaining stories as compact brief-title bricks for fine-grained balancing.
+            // - In single-subtopic view, adaptively pick (colsCount, tailBriefCount) so tricky
+            //   counts (e.g., 5, 6, 9, 10, 13, 15) don't leave a full-card gap in shorter columns.
+            const availW = el.clientWidth || (el.parentElement ? el.parentElement.clientWidth : 900) || 900;
+            const calcColW = (c) => Math.max(180, Math.floor((availW - (c - 1) * 26) / c));
             const orderedStream = [];
             const reserveByTopic = new Map();
             const usedIds = new Set();
-            visibleGroups.forEach((grp) => {
-                if (activeTopic) {
-                    grp.items.forEach((it) => {
-                        orderedStream.push({ item: it, topic: grp.topic, isBrief: false });
-                        usedIds.add(it.id);
-                    });
-                } else {
+            let colsCount = 1;
+            let streamHtmls = [];
+            let measured = [];
+            let weights = [];
+            let ranges = [[0, 0]];
+
+            if (activeTopic && visibleGroups.length === 1) {
+                const grp = visibleGroups[0];
+                const items = grp.items;
+                const n = items.length;
+                const effMax = Math.max(1, Math.min(getEffectiveCols(maxCols), n));
+                const candCols = (effMax > 2 && n < effMax * 5) ? [effMax - 1, effMax] : [effMax];
+                let bestChoice = null;
+
+                candCols.forEach((c) => {
+                    const cw = calcColW(c);
+                    const fullHtmls = items.map(it => mnCardHtml(it, isRtl, { hideTopic: true, showSotaBadge }));
+                    const briefHtmls = items.map(it => mnBriefHtml(it, isRtl, showSotaBadge));
+                    const fullH = measureItemsAtWidth(cw, fullHtmls, isRtl);
+                    const briefH = measureItemsAtWidth(cw, briefHtmls, isRtl);
+                    const maxTail = n > c + 2 ? Math.min(6, n - c) : 0;
+
+                    for (let b = 0; b <= maxTail; b++) {
+                        const splitIdx = n - b;
+                        const w = items.map((_, i) => {
+                            const isBr = i >= splitIdx;
+                            const head = (i === 0 ? 38 : 0) + (isBr && i === splitIdx ? 26 : 0);
+                            return (isBr ? briefH[i] : fullH[i]) + head;
+                        });
+                        const r = partitionOrderedOptimal(w, c);
+                        const sums = r.map(([s, e]) => w.slice(s, e).reduce((a, x) => a + x, 0));
+                        const spread = Math.max(...sums) - Math.min(...sums);
+                        // Prefer b=0 (all full cards) and c=effMax when spread is already tight (<= 70px)
+                        const score = spread + b * 14 + (c < effMax ? 28 : 0);
+                        if (!bestChoice || score < bestChoice.score) {
+                            bestChoice = { c, b, splitIdx, fullHtmls, briefHtmls, fullH, briefH, w, r, spread, score };
+                        }
+                    }
+                });
+
+                colsCount = bestChoice.c;
+                items.forEach((it, i) => {
+                    orderedStream.push({ item: it, topic: grp.topic, isBrief: i >= bestChoice.splitIdx });
+                    usedIds.add(it.id);
+                });
+                reserveByTopic.set(grp.topic, []);
+                streamHtmls = items.map((_, i) => i >= bestChoice.splitIdx ? bestChoice.briefHtmls[i] : bestChoice.fullHtmls[i]);
+                measured = items.map((_, i) => i >= bestChoice.splitIdx ? bestChoice.briefH[i] : bestChoice.fullH[i]);
+                weights = bestChoice.w;
+                ranges = bestChoice.r;
+            } else {
+                visibleGroups.forEach((grp) => {
                     const pItems = grp.items.slice(0, primaryPerTopic);
                     const bItems = grp.items.slice(primaryPerTopic);
                     pItems.forEach((it) => {
@@ -16658,31 +16773,28 @@ Return ONLY JSON:
                         orderedStream.push({ item: it, topic: grp.topic, isBrief: true });
                         usedIds.add(it.id);
                     });
-                }
-                reserveByTopic.set(grp.topic, []);
-            });
+                    reserveByTopic.set(grp.topic, []);
+                });
 
-            const colsCount = Math.max(1, Math.min(getEffectiveCols(maxCols), orderedStream.length));
-            const availW = el.clientWidth || (el.parentElement ? el.parentElement.clientWidth : 900) || 900;
-            // Account for 24px grid gap plus 22px padding + 1px border on columns 2..colsCount
-            const colWidthPx = Math.max(180, Math.floor((availW - (colsCount - 1) * 47) / colsCount));
+                colsCount = Math.max(1, Math.min(getEffectiveCols(maxCols), orderedStream.length));
+                const colWidthPx = calcColW(colsCount);
 
-            // Measure exact rendered heights at the real column width
-            const streamHtmls = orderedStream.map(e => (
-                e.isBrief
-                    ? mnBriefHtml(e.item, isRtl, showSotaBadge)
-                    : mnCardHtml(e.item, isRtl, { hideTopic: true, showSotaBadge })
-            ));
-            const measured = measureItemsAtWidth(colWidthPx, streamHtmls, isRtl);
-            const weights = measured.map((h, i) => {
-                const cur = orderedStream[i];
-                const prev = i > 0 ? orderedStream[i - 1] : null;
-                const startsNewTopic = !prev || cur.topic !== prev.topic;
-                const startsBriefBox = cur.isBrief && (!prev || !prev.isBrief || cur.topic !== prev.topic);
-                return h + (startsNewTopic ? 38 : 0) + (startsBriefBox ? 26 : 0);
-            });
-
-            let ranges = partitionOrderedOptimal(weights, colsCount);
+                // Measure exact rendered heights at the symmetric column width
+                streamHtmls = orderedStream.map(e => (
+                    e.isBrief
+                        ? mnBriefHtml(e.item, isRtl, showSotaBadge)
+                        : mnCardHtml(e.item, isRtl, { hideTopic: true, showSotaBadge })
+                ));
+                measured = measureItemsAtWidth(colWidthPx, streamHtmls, isRtl);
+                weights = measured.map((h, i) => {
+                    const cur = orderedStream[i];
+                    const prev = i > 0 ? orderedStream[i - 1] : null;
+                    const startsNewTopic = !prev || cur.topic !== prev.topic;
+                    const startsBriefBox = cur.isBrief && (!prev || !prev.isBrief || cur.topic !== prev.topic);
+                    return h + (startsNewTopic ? 38 : 0) + (startsBriefBox ? 26 : 0);
+                });
+                ranges = partitionOrderedOptimal(weights, colsCount);
+            }
 
             el.innerHTML = '';
             let jumpBarEl = null;
@@ -16741,9 +16853,11 @@ Return ONLY JSON:
                                 colEl.appendChild(curBriefBox);
                             }
                             curBriefBox.insertAdjacentHTML('beforeend', streamHtmls[idx]);
+                            if (curBriefBox.lastElementChild) curBriefBox.lastElementChild.setAttribute('data-stream-idx', String(idx));
                         } else {
                             curBriefBox = null;
                             colEl.insertAdjacentHTML('beforeend', streamHtmls[idx]);
+                            if (colEl.lastElementChild) colEl.lastElementChild.setAttribute('data-stream-idx', String(idx));
                         }
                         builtCounts.set(topic, (builtCounts.get(topic) || 0) + 1);
                     }
@@ -16754,8 +16868,7 @@ Return ONLY JSON:
 
             let renderRes = renderColsFromRanges(ranges);
 
-            // Live post-render DOM boundary rebalance pass: corrects asymmetric column widths
-            // (border/padding on cols 2..N), real font wrapping, and cont./brief headers.
+            // Two-stage live DOM rebalance pass (both ALL and single-subtopic views)
             if (colsCount > 1) {
                 const measureScore = (arr) => {
                     const heights = arr.map(c => naturalColHeight(c));
@@ -16768,16 +16881,38 @@ Return ONLY JSON:
                 let bestRanges = ranges.map(r => [r[0], r[1]]);
                 let bestScore = measureScore(renderRes.colsArr);
 
+                // Stage A: Live-DOM Re-DP using exact rendered heights read back from [data-stream-idx]
+                const liveWeights = weights.slice();
+                colsWrap.querySelectorAll('[data-stream-idx]').forEach((node) => {
+                    const idx = Number(node.getAttribute('data-stream-idx'));
+                    if (Number.isNaN(idx) || idx < 0 || idx >= liveWeights.length) return;
+                    const cs = window.getComputedStyle(node);
+                    const nodeH = (node.offsetHeight || 0) + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+                    const cur = orderedStream[idx];
+                    const prev = idx > 0 ? orderedStream[idx - 1] : null;
+                    const startsNewTopic = !prev || cur.topic !== prev.topic;
+                    const startsBriefBox = cur.isBrief && (!prev || !prev.isBrief || cur.topic !== prev.topic);
+                    liveWeights[idx] = Math.max(24, nodeH) + (startsNewTopic ? 38 : 0) + (startsBriefBox ? 26 : 0);
+                });
+                const redpRanges = partitionOrderedOptimal(liveWeights, colsCount);
+                const redpRes = renderColsFromRanges(redpRanges);
+                const redpScore = measureScore(redpRes.colsArr);
+                if (redpScore.variance + 100 < bestScore.variance) {
+                    bestRanges = redpRanges.map(r => [r[0], r[1]]);
+                    bestScore = redpScore;
+                }
+
+                // Stage B: Adjacent-boundary polish minimizing real-DOM variance
                 for (let pass = 0; pass < 16; pass++) {
-                    if (bestScore.spread <= 40) break;
+                    if (bestScore.spread <= 32) break;
                     let moveRanges = null;
                     let moveScore = bestScore;
 
                     for (let c = 0; c < colsCount - 1; c++) {
                         let delta = 0;
-                        if (bestScore.heights[c] < bestScore.heights[c + 1] - 25 && (bestRanges[c + 1][1] - bestRanges[c + 1][0]) > 1) {
+                        if (bestScore.heights[c] < bestScore.heights[c + 1] - 20 && (bestRanges[c + 1][1] - bestRanges[c + 1][0]) > 1) {
                             delta = 1;
-                        } else if (bestScore.heights[c] > bestScore.heights[c + 1] + 25 && (bestRanges[c][1] - bestRanges[c][0]) > 1) {
+                        } else if (bestScore.heights[c] > bestScore.heights[c + 1] + 20 && (bestRanges[c][1] - bestRanges[c][0]) > 1) {
                             delta = -1;
                         }
                         if (!delta) continue;
@@ -16802,6 +16937,9 @@ Return ONLY JSON:
             }
 
             const { colsArr, topicCounts, colLastTopic } = renderRes;
+
+            // Stage C: Elastic summary-clamp equalization absorbs remaining card-granularity gaps
+            equalizeColumnsWithSummaryClamp(colsArr);
 
             // Update header counts & jumpbar after filler pass
             el.querySelectorAll('[data-topic-count]').forEach(node => {
@@ -16838,8 +16976,8 @@ Return ONLY JSON:
                 });
             }
 
-            // Bottom-flush flex micro-justification for tight residual gaps
-            applyBottomFlushJustification(colsArr, 100);
+            // Stage D: Bottom-flush flex micro-justification for tight residual gaps
+            applyBottomFlushJustification(colsArr, 60);
 
             return { colsWrap, colsArr, colLastTopic, reserveByTopic, usedIds, isRtl, showSotaBadge, maxCols };
         };
