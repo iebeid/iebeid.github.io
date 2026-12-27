@@ -16361,7 +16361,8 @@ Return ONLY JSON:
         const prefix = new Array(n + 1).fill(0);
         for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + Math.max(1, Number(weights[i] || 0));
 
-        const INF = 1e15;
+        const target = prefix[n] / cols;
+        const INF = 1e30;
         const dp = Array.from({ length: cols + 1 }, () => new Array(n + 1).fill(INF));
         const split = Array.from({ length: cols + 1 }, () => new Array(n + 1).fill(0));
         dp[0][0] = 0;
@@ -16369,7 +16370,8 @@ Return ONLY JSON:
             for (let i = c; i <= n; i++) {
                 for (let p = c - 1; p < i; p++) {
                     const seg = prefix[i] - prefix[p];
-                    const cost = Math.max(dp[c - 1][p], seg);
+                    const diff = seg - target;
+                    const cost = dp[c - 1][p] + diff * diff;
                     if (cost < dp[c][i]) {
                         dp[c][i] = cost;
                         split[c][i] = p;
@@ -16434,8 +16436,9 @@ Return ONLY JSON:
         box.className = isRtl ? 'np-flow-cols np-ar' : 'np-flow-cols';
         box.style.display = 'block';
         box.style.width = `${Math.max(180, Math.floor(colWidthPx))}px`;
-        box.innerHTML = htmlList.map(h => `<div class="np-measure-item" style="display:flow-root;">${h}</div>`).join('');
-        const heights = Array.from(box.children).map(ch => Math.max(24, ch.offsetHeight || 0));
+        box.innerHTML = `<div class="np-flow-col" style="padding:0;border:0;">${htmlList.map(h => `<div class="np-measure-item" style="display:flow-root;">${h}</div>`).join('')}</div>`;
+        const inner = box.firstElementChild;
+        const heights = Array.from(inner ? inner.children : []).map(ch => Math.max(24, ch.offsetHeight || 0));
         box.innerHTML = '';
         return heights;
     }
@@ -16661,7 +16664,8 @@ Return ONLY JSON:
 
             const colsCount = Math.max(1, Math.min(getEffectiveCols(maxCols), orderedStream.length));
             const availW = el.clientWidth || (el.parentElement ? el.parentElement.clientWidth : 900) || 900;
-            const colWidthPx = Math.max(190, Math.floor((availW - (colsCount - 1) * 24) / colsCount));
+            // Account for 24px grid gap plus 22px padding + 1px border on columns 2..colsCount
+            const colWidthPx = Math.max(180, Math.floor((availW - (colsCount - 1) * 47) / colsCount));
 
             // Measure exact rendered heights at the real column width
             const streamHtmls = orderedStream.map(e => (
@@ -16678,7 +16682,7 @@ Return ONLY JSON:
                 return h + (startsNewTopic ? 38 : 0) + (startsBriefBox ? 26 : 0);
             });
 
-            const ranges = partitionOrderedOptimal(weights, colsCount);
+            let ranges = partitionOrderedOptimal(weights, colsCount);
 
             el.innerHTML = '';
             let jumpBarEl = null;
@@ -16700,49 +16704,104 @@ Return ONLY JSON:
             }
             el.appendChild(colsWrap);
 
-            const colsArr = [];
-            const topicCounts = new Map();
-            const firstTopicIdSeen = new Set();
-            const colLastTopic = [];
+            const renderColsFromRanges = (activeRanges) => {
+                colsWrap.innerHTML = '';
+                const builtCols = [];
+                const builtCounts = new Map();
+                const seenTopic = new Set();
+                const builtLast = [];
 
-            ranges.forEach(([start, end]) => {
-                const colEl = document.createElement('div');
-                colEl.className = 'np-flow-col';
-                colsWrap.appendChild(colEl);
-                colsArr.push(colEl);
+                activeRanges.forEach(([start, end]) => {
+                    const colEl = document.createElement('div');
+                    colEl.className = 'np-flow-col';
+                    colsWrap.appendChild(colEl);
+                    builtCols.push(colEl);
 
-                let prevTopic = null;
-                let curBriefBox = null;
-                for (let idx = start; idx < end; idx++) {
-                    const { item, topic, isBrief } = orderedStream[idx];
-                    if (topic !== prevTopic) {
-                        const isCont = firstTopicIdSeen.has(topic);
-                        const idAttr = (!isCont && idPrefix) ? slugifyTopicId(idPrefix, topic) : '';
-                        firstTopicIdSeen.add(topic);
-                        colEl.appendChild(makeInlineTopicHeader(topic, 0, isRtl, isCont, idAttr));
-                        prevTopic = topic;
-                        curBriefBox = null;
-                    }
-                    if (isBrief) {
-                        if (!curBriefBox) {
-                            curBriefBox = document.createElement('div');
-                            curBriefBox.className = 'np-brief-box';
-                            if (isRtl) {
-                                curBriefBox.setAttribute('dir', 'rtl');
-                                curBriefBox.setAttribute('lang', 'ar');
-                            }
-                            curBriefBox.innerHTML = `<div class="np-brief-kicker">${isRtl ? 'مختارات سريعة' : 'In Brief'}</div>`;
-                            colEl.appendChild(curBriefBox);
+                    let prevTopic = null;
+                    let curBriefBox = null;
+                    for (let idx = start; idx < end; idx++) {
+                        const { topic, isBrief } = orderedStream[idx];
+                        if (topic !== prevTopic) {
+                            const isCont = seenTopic.has(topic);
+                            const idAttr = (!isCont && idPrefix) ? slugifyTopicId(idPrefix, topic) : '';
+                            seenTopic.add(topic);
+                            colEl.appendChild(makeInlineTopicHeader(topic, 0, isRtl, isCont, idAttr));
+                            prevTopic = topic;
+                            curBriefBox = null;
                         }
-                        curBriefBox.insertAdjacentHTML('beforeend', streamHtmls[idx]);
-                    } else {
-                        curBriefBox = null;
-                        colEl.insertAdjacentHTML('beforeend', streamHtmls[idx]);
+                        if (isBrief) {
+                            if (!curBriefBox) {
+                                curBriefBox = document.createElement('div');
+                                curBriefBox.className = 'np-brief-box';
+                                if (isRtl) {
+                                    curBriefBox.setAttribute('dir', 'rtl');
+                                    curBriefBox.setAttribute('lang', 'ar');
+                                }
+                                curBriefBox.innerHTML = `<div class="np-brief-kicker">${isRtl ? 'مختارات سريعة' : 'In Brief'}</div>`;
+                                colEl.appendChild(curBriefBox);
+                            }
+                            curBriefBox.insertAdjacentHTML('beforeend', streamHtmls[idx]);
+                        } else {
+                            curBriefBox = null;
+                            colEl.insertAdjacentHTML('beforeend', streamHtmls[idx]);
+                        }
+                        builtCounts.set(topic, (builtCounts.get(topic) || 0) + 1);
                     }
-                    topicCounts.set(topic, (topicCounts.get(topic) || 0) + 1);
+                    builtLast.push(prevTopic || '');
+                });
+                return { colsArr: builtCols, topicCounts: builtCounts, colLastTopic: builtLast };
+            };
+
+            let renderRes = renderColsFromRanges(ranges);
+
+            // Live post-render DOM boundary rebalance pass: corrects asymmetric column widths
+            // (border/padding on cols 2..N), real font wrapping, and cont./brief headers.
+            if (colsCount > 1) {
+                const measureScore = (arr) => {
+                    const heights = arr.map(c => naturalColHeight(c));
+                    const mean = heights.reduce((a, b) => a + b, 0) / heights.length;
+                    const variance = heights.reduce((a, h) => a + (h - mean) * (h - mean), 0);
+                    const spread = Math.max(...heights) - Math.min(...heights);
+                    return { heights, variance, spread };
+                };
+
+                let bestRanges = ranges.map(r => [r[0], r[1]]);
+                let bestScore = measureScore(renderRes.colsArr);
+
+                for (let pass = 0; pass < 16; pass++) {
+                    if (bestScore.spread <= 40) break;
+                    let moveRanges = null;
+                    let moveScore = bestScore;
+
+                    for (let c = 0; c < colsCount - 1; c++) {
+                        let delta = 0;
+                        if (bestScore.heights[c] < bestScore.heights[c + 1] - 25 && (bestRanges[c + 1][1] - bestRanges[c + 1][0]) > 1) {
+                            delta = 1;
+                        } else if (bestScore.heights[c] > bestScore.heights[c + 1] + 25 && (bestRanges[c][1] - bestRanges[c][0]) > 1) {
+                            delta = -1;
+                        }
+                        if (!delta) continue;
+                        const trial = bestRanges.map(r => [r[0], r[1]]);
+                        trial[c][1] += delta;
+                        trial[c + 1][0] += delta;
+                        const trialRes = renderColsFromRanges(trial);
+                        const trialScore = measureScore(trialRes.colsArr);
+                        if (trialScore.variance + 100 < moveScore.variance) {
+                            moveRanges = trial;
+                            moveScore = trialScore;
+                        }
+                    }
+
+                    if (!moveRanges) break;
+                    bestRanges = moveRanges;
+                    bestScore = moveScore;
                 }
-                colLastTopic.push(prevTopic || '');
-            });
+
+                ranges = bestRanges;
+                renderRes = renderColsFromRanges(ranges);
+            }
+
+            const { colsArr, topicCounts, colLastTopic } = renderRes;
 
             // Update header counts & jumpbar after filler pass
             el.querySelectorAll('[data-topic-count]').forEach(node => {
@@ -16780,7 +16839,7 @@ Return ONLY JSON:
             }
 
             // Bottom-flush flex micro-justification for tight residual gaps
-            applyBottomFlushJustification(colsArr, 140);
+            applyBottomFlushJustification(colsArr, 100);
 
             return { colsWrap, colsArr, colLastTopic, reserveByTopic, usedIds, isRtl, showSotaBadge, maxCols };
         };
