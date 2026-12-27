@@ -154,6 +154,16 @@ CORE_SEED_FEEDS = [
     # Tech, AI & Industry Desk
     ("DeepLearning.AI — The Batch", "https://news.google.com/rss/search?q=site:deeplearning.ai/the-batch+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "tech", "en", "seed"),
     ("Google Blog", "https://blog.google/rss/", "rss", "tech", "en", "seed"),
+    # Hiking, Trails & Outdoor Photography Desk (live Daily Hiking & Photography Feature)
+    ("AllTrails (Trails & Guides)", "https://news.google.com/rss/search?q=site:alltrails.com+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "hiking", "en", "seed"),
+    ("AllTrails Hiking News", "https://news.google.com/rss/search?q=%22AllTrails%22+(hike+OR+trail+OR+%22national+park%22)+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "hiking", "en", "seed"),
+    ("Backpacker Magazine", "https://www.backpacker.com/feed/", "rss", "hiking", "en", "seed"),
+    ("Outside Online — Hiking", "https://www.outsideonline.com/outdoor-adventure/hiking-and-backpacking/feed/", "rss", "hiking", "en", "seed"),
+    ("The Trek (Hiking Trails)", "https://thetrek.co/feed/", "rss", "hiking", "en", "seed"),
+    ("National Park Service Trails & Parks", "https://news.google.com/rss/search?q=site:nps.gov+(trail+OR+hike+OR+scenic+OR+overlook)+when:30d&hl=en-US&gl=US&ceid=US:en", "rss", "hiking", "en", "seed"),
+    ("Scenic Hiking Trails & National Parks News", "https://news.google.com/rss/search?q=(%22best+hikes%22+OR+%22scenic+trail%22+OR+%22hiking+trail%22+OR+%22national+park+trail%22)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "hiking", "en", "seed"),
+    ("PetaPixel — Nature & Landscape Photography", "https://petapixel.com/feed/", "rss", "hiking", "en", "seed"),
+    ("Wikimedia Commons — Picture of the Day", "https://commons.wikimedia.org/w/api.php?action=featuredfeed&feed=potd&feedformat=atom&language=en", "rss", "hiking", "en", "seed"),
 ]
 
 PINNED_RESEARCH_KEYWORDS = [
@@ -538,6 +548,27 @@ def ensure_news_tables(conn: sqlite3.Connection):
             source_task_ids_json TEXT NOT NULL DEFAULT '[]',
             merged_count INTEGER NOT NULL DEFAULT 1,
             rank_position INTEGER NOT NULL DEFAULT 999,
+            created_at TEXT NOT NULL
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS news_hiking_feature (
+            edition_date TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            location TEXT NOT NULL DEFAULT '',
+            region TEXT NOT NULL DEFAULT '',
+            trail_name TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            photo_tip TEXT NOT NULL DEFAULT '',
+            source_name TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            published_at TEXT NOT NULL DEFAULT '',
+            image_url TEXT NOT NULL DEFAULT '',
+            image_caption TEXT NOT NULL DEFAULT '',
+            image_credit TEXT NOT NULL DEFAULT '',
+            maps_query TEXT NOT NULL DEFAULT '',
+            wiki_url TEXT NOT NULL DEFAULT '',
+            related_hiking_json TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL
         )
     """)

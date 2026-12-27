@@ -13,7 +13,8 @@ import sqlite3
 import subprocess
 import argparse
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -748,6 +749,9 @@ def export_public_content(conn: sqlite3.Connection):
         "generated_at": None,
         "source_count": 0,
         "main_story": None,
+        "hiking_feature": None,
+        "hiking_history": [],
+        "hiking_news": [],
         "agenda": [],
         "items": [],
         "categories": {
@@ -762,6 +766,7 @@ def export_public_content(conn: sqlite3.Connection):
             "personal_admin": [],
             "science": [],
             "sports": [],
+            "hiking": [],
         },
         "profile_summary": "",
     }
@@ -867,6 +872,7 @@ def export_public_content(conn: sqlite3.Connection):
                     "personal_admin": 28,
                     "science": 112,
                     "sports": 28,
+                    "hiking": 24,
                 }
                 # Global uniqueness sets across ALL categories & Main Story lead
                 seen_ids = set(lead_exclude_ids)
@@ -964,7 +970,7 @@ def export_public_content(conn: sqlite3.Connection):
                     bucket = "science" if is_sci else cat
                     if bucket not in morning_news_bundle["categories"]:
                         return False
-                    max_per_src = 6 if is_sci else (5 if bucket in ("personal_admin", "sports") else 4)
+                    max_per_src = 6 if is_sci else (5 if bucket in ("personal_admin", "sports", "hiking") else 4)
                     if len(morning_news_bundle["categories"][bucket]) >= cat_caps.get(bucket, 24):
                         return False
                     skey = (bucket, src_key)
@@ -1044,7 +1050,7 @@ def export_public_content(conn: sqlite3.Connection):
                     c for c, lst in morning_news_bundle["categories"].items()
                     if (c == "science" and len(lst) < 72)
                     or (c == "personal_admin" and len(lst) < 24)
-                    or (c in ("sports", "faith", "culture", "health") and len(lst) < 28)
+                    or (c in ("sports", "faith", "culture", "health", "hiking") and len(lst) < 28)
                     or (c in ("global", "regional", "local_us", "local_eg", "tech") and len(lst) < 40)
                 ]
                 if sparse_cats:
@@ -1063,6 +1069,44 @@ def export_public_content(conn: sqlite3.Connection):
                         """,
                         (latest_ed, latest_ed),
                     ).fetchall()
+                    # Prefer the newest published_at timestamps when filling backfill slots
+                    def _parse_pub_ts(published_at, edition_date=""):
+                        s = str(published_at or "").strip()
+                        if s:
+                            if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d*$", s):
+                                s = re.sub(r"\.\d*$", "Z", s)
+                            elif re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$", s):
+                                s = s + ":00Z"
+                            elif re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+                                s = s + "T12:00:00Z"
+                            elif re.match(r"^\d{4}$", s):
+                                s = s + "-01-01T00:00:00Z"
+                            try:
+                                dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                                if dt.tzinfo is None:
+                                    dt = dt.replace(tzinfo=timezone.utc)
+                                return dt.astimezone(timezone.utc).timestamp()
+                            except Exception:
+                                pass
+                            try:
+                                dt = parsedate_to_datetime(s)
+                                if dt.tzinfo is None:
+                                    dt = dt.replace(tzinfo=timezone.utc)
+                                return dt.astimezone(timezone.utc).timestamp()
+                            except Exception:
+                                pass
+                        ed = str(edition_date or "").strip()
+                        if re.match(r"^\d{4}-\d{2}-\d{2}$", ed):
+                            try:
+                                return datetime.strptime(ed, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+                            except Exception:
+                                pass
+                        return 0.0
+
+                    bf_rows.sort(
+                        key=lambda nr: (_parse_pub_ts(nr[10], nr[12]), int(nr[11] or 0), int(nr[0] or 0)),
+                        reverse=True,
+                    )
                     for nr in bf_rows:
                         cat = nr[5]
                         bucket = "science" if cat in ("science", "science_latest", "science_sota") else cat
@@ -1070,11 +1114,67 @@ def export_public_content(conn: sqlite3.Connection):
                             continue
                         target_bf = (
                             72 if bucket == "science"
-                            else (28 if bucket in ("sports", "faith", "culture", "health")
+                            else (28 if bucket in ("sports", "faith", "culture", "health", "hiking")
                             else (24 if bucket == "personal_admin" else min(cat_caps.get(bucket, 48), 48)))
                         )
                         if len(morning_news_bundle["categories"][bucket]) < target_bf:
                             _push_news_row(nr, is_backfill=True)
+
+                # Sort every (category, topic_tag) subtopic strictly descending by published_at
+                def _pub_ts_key(item):
+                    s = str(item.get("published_at") or "").strip()
+                    if s:
+                        if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d*$", s):
+                            s = re.sub(r"\.\d*$", "Z", s)
+                        elif re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$", s):
+                            s = s + ":00Z"
+                        elif re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+                            s = s + "T12:00:00Z"
+                        elif re.match(r"^\d{4}$", s):
+                            s = s + "-01-01T00:00:00Z"
+                        try:
+                            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=timezone.utc)
+                            return (dt.astimezone(timezone.utc).timestamp(), int(item.get("id") or 0))
+                        except Exception:
+                            pass
+                        try:
+                            dt = parsedate_to_datetime(s)
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=timezone.utc)
+                            return (dt.astimezone(timezone.utc).timestamp(), int(item.get("id") or 0))
+                        except Exception:
+                            pass
+                    ed = str(item.get("edition_date") or "").strip()
+                    if re.match(r"^\d{4}-\d{2}-\d{2}$", ed):
+                        try:
+                            return (
+                                datetime.strptime(ed, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp(),
+                                int(item.get("id") or 0),
+                            )
+                        except Exception:
+                            pass
+                    return (0.0, int(item.get("id") or 0))
+
+                rebuilt_items = []
+                for bname, blist in list(morning_news_bundle["categories"].items()):
+                    grp_order = []
+                    grp_map = {}
+                    for it in blist:
+                        tk = str(it.get("topic_tag") or "").strip()
+                        if tk not in grp_map:
+                            grp_map[tk] = []
+                            grp_order.append(tk)
+                        grp_map[tk].append(it)
+                    flattened = []
+                    for tk in grp_order:
+                        grp_items = grp_map[tk]
+                        grp_items.sort(key=_pub_ts_key, reverse=True)
+                        flattened.extend(grp_items)
+                    morning_news_bundle["categories"][bname] = flattened
+                    rebuilt_items.extend(flattened)
+                morning_news_bundle["items"] = rebuilt_items
 
                 # Explicit post-export uniqueness & cross-topic overlap verification
                 v_ids = set(lead_exclude_ids)
@@ -1096,6 +1196,67 @@ def export_public_content(conn: sqlite3.Connection):
                         if nt:
                             v_titles.add(nt)
                 print(f"[VERIFY OK] Morning News bundle verified: {v_dups} duplicates/cross-topic overlaps across {v_total} items (incl. Main Story exclusion).")
+
+        # Load live Daily Hiking & Photography Feature + history from news_hiking_feature
+        if "news_hiking_feature" in tbl_names:
+            def _hk_json_list(raw_v):
+                try:
+                    parsed = json.loads(raw_v or "[]")
+                    return parsed if isinstance(parsed, list) else []
+                except Exception:
+                    return []
+            hk_rows = cur.execute(
+                """
+                SELECT edition_date, title, location, region, trail_name, summary,
+                       photo_tip, source_name, source_url, published_at, image_url,
+                       image_caption, image_credit, maps_query, wiki_url,
+                       related_hiking_json, created_at
+                FROM news_hiking_feature
+                ORDER BY edition_date DESC
+                LIMIT 14
+                """
+            ).fetchall()
+            hk_history = [
+                {
+                    "edition_date": r[0],
+                    "title": r[1] or "",
+                    "location": r[2] or "",
+                    "region": r[3] or "",
+                    "trail_name": r[4] or "",
+                    "summary": r[5] or "",
+                    "photo_tip": r[6] or "",
+                    "source_name": r[7] or "",
+                    "source_url": r[8] or "",
+                    "published_at": r[9] or "",
+                    "image_url": r[10] or "",
+                    "image_caption": r[11] or "",
+                    "image_credit": r[12] or "",
+                    "maps_query": r[13] or "",
+                    "wiki_url": r[14] or "",
+                    "related_hiking": _hk_json_list(r[15]),
+                    "created_at": r[16] or "",
+                }
+                for r in hk_rows
+            ]
+            morning_news_bundle["hiking_history"] = hk_history
+            if hk_history:
+                morning_news_bundle["hiking_feature"] = hk_history[0]
+        hk_news = list(morning_news_bundle["categories"].get("hiking") or [])
+        hk_news.sort(
+            key=lambda item: (
+                (lambda s: (
+                    datetime.fromisoformat(re.sub(r"\.\d*$", "Z", s).replace("Z", "+00:00")).astimezone(timezone.utc).timestamp()
+                    if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", s)
+                    else 0.0
+                ))(str(item.get("published_at") or "").strip()) or (
+                    parsedate_to_datetime(str(item.get("published_at") or "").strip()).timestamp()
+                    if str(item.get("published_at") or "").strip() else 0.0
+                ),
+                int(item.get("id") or 0),
+            ),
+            reverse=True,
+        ) if hk_news else []
+        morning_news_bundle["hiking_news"] = hk_news
 
         # Load Today's Agenda Executive Brief (STRICTLY PRIVATE: portal_bundle only)
         if "news_agenda_brief" in tbl_names:

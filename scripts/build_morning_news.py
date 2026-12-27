@@ -48,7 +48,7 @@ from build_interest_profile import (
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 ACAD_USER_AGENT = "MorningNewsPipeline/1.0 (https://iebeid.github.io; mailto:islam.akef@gmail.com)"
-VALID_CATEGORIES = {"global", "regional", "local_us", "local_eg", "tech", "health", "faith", "culture", "personal_admin", "science_latest", "science_sota", "sports"}
+VALID_CATEGORIES = {"global", "regional", "local_us", "local_eg", "tech", "health", "faith", "culture", "personal_admin", "science_latest", "science_sota", "sports", "hiking"}
 
 EVENTS_TOPIC = "Conferences, Events & Publishers News"
 GNN_TOPIC = "Graph Neural Networks"
@@ -125,6 +125,11 @@ SECTION_TOPICS = {
         "Basketball",
         "Ping Pong",
         "Karate",
+    ],
+    "hiking": [
+        "Trails & Routes",
+        "National Parks & Destinations",
+        "Outdoor Photography & Gear",
     ],
 }
 
@@ -401,7 +406,7 @@ def parse_rss_or_atom(xml_text: str, source_name: str, scope_hint: str, lang: st
 
     if source_name == "arXiv":
         effective_max_age = 365
-    elif str(scope_hint or "").lower() in ("science", "science_latest", "science_sota", "science_events", "science_gnn", "faith", "culture"):
+    elif str(scope_hint or "").lower() in ("science", "science_latest", "science_sota", "science_events", "science_gnn", "faith", "culture", "hiking"):
         effective_max_age = min(max_age_days, 45)
     else:
         effective_max_age = min(max_age_days, 14)
@@ -1101,6 +1106,13 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
         if re.search(r"\b(nba|basketball|euroleague|fiba|dunk|lakers|celtics|warriors|mavericks|nuggets|bucks|knicks)\b", hay):
             return "sports", "Basketball"
         return "sports", "Soccer"
+    elif cat == "hiking" or scope_hint == "hiking":
+        cat = "hiking"
+        if re.search(r"(petapixel|wikimedia|picture of the day|\bcamera\b|\blens\b|photograph|photography|landscape photo|raw photo|shutter|tripod)", hay):
+            return "hiking", "Outdoor Photography & Gear"
+        if re.search(r"(national park|nps\.gov|state park|scenic overlook|glacier|canyon|yosemite|zion|acadia|banff|patagonia|alps|dolomites|wilderness)", hay):
+            return "hiking", "National Parks & Destinations"
+        return "hiking", "Trails & Routes"
     elif title_is_ar:
         # local_eg strictly contains natively Arabic items ONLY
         cat = "local_eg"
@@ -1610,6 +1622,7 @@ PRESELECT_CAPS = {
     "personal_admin": 25,
     "science": 60,
     "sports": 28,
+    "hiking": 24,
 }
 
 
@@ -1811,6 +1824,7 @@ CATEGORY_TARGETS = {
     "personal_admin": 28,
     "science": 112,
     "sports": 28,
+    "hiking": 24,
 }
 
 
@@ -1934,8 +1948,8 @@ def rank_edition_with_diversity(conn: sqlite3.Connection, edition_date: str, pro
     updates = []
     for cat, items in by_cat.items():
         is_acad = cat == "science"
-        per_src_cap = 6 if is_acad else (4 if cat == "sports" else 3)
-        max_src_hard = 8 if is_acad else (5 if cat in ("personal_admin", "sports") else 4)
+        per_src_cap = 6 if is_acad else (4 if cat in ("sports", "hiking") else 3)
+        max_src_hard = 8 if is_acad else (5 if cat in ("personal_admin", "sports", "hiking") else 4)
         target = CATEGORY_TARGETS.get(cat, 28)
 
         scored = []
@@ -2557,6 +2571,255 @@ CANDIDATES:
     return chosen
 
 
+def _extract_wikimedia_potd_image(url: str, fallback_date: str = "") -> tuple:
+    """Attempts to resolve an image URL and credit from a Wikimedia Commons POTD feed/page URL."""
+    u = str(url or "").strip()
+    if not u:
+        return "", "", ""
+    headers = {"User-Agent": ACAD_USER_AGENT}
+    try:
+        if "commons.wikimedia.org" in u.lower() or "wikipedia.org" in u.lower():
+            m = re.search(r"(\d{4})[-/](\d{2})[-/](\d{2})", u) or re.search(r"(\d{4})[-/](\d{2})[-/](\d{2})", fallback_date or "")
+            if m:
+                yr, mo, dy = m.group(1), m.group(2), m.group(3)
+                feat_url = f"https://en.wikipedia.org/api/rest_v1/feed/featured/{yr}/{mo}/{dy}"
+                fdata = http_get_json(feat_url, timeout=10, headers=headers)
+                img_obj = (fdata or {}).get("image") or {}
+                src = (img_obj.get("image") or {}).get("source") or (img_obj.get("thumbnail") or {}).get("source") or ""
+                if src and _is_valid_hero_image(src):
+                    cap = strip_tags(((img_obj.get("description") or {}).get("text")) or img_obj.get("title") or "")[:240]
+                    cred = strip_tags(((img_obj.get("artist") or {}).get("text")) or "Wikimedia Commons POTD")[:120]
+                    return src, cap, cred
+            page_html = http_get_text(u, timeout=10, headers=headers)
+            for pat in (
+                r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+                r'<img[^>]+src=["\'](https://upload\.wikimedia\.org/wikipedia/commons/thumb/[^"\']+)["\']',
+                r'<img[^>]+src=["\'](//upload\.wikimedia\.org/wikipedia/commons/[^"\']+)["\']',
+            ):
+                m_img = re.search(pat, page_html[:120000], re.I)
+                if m_img:
+                    cand = html_lib.unescape(m_img.group(1).strip())
+                    if cand.startswith("//"):
+                        cand = "https:" + cand
+                    if _is_valid_hero_image(cand):
+                        return cand, "", "Wikimedia Commons"
+    except Exception:
+        pass
+    return "", "", ""
+
+
+def build_hiking_feature(conn: sqlite3.Connection, edition_date: str, api_key: str) -> dict:
+    """
+    Selects ONE fresh Daily Hiking & Photography Feature live from active
+    `category = 'hiking'` rows in `news_items` (AllTrails, Backpacker, Outside,
+    The Trek, NPS, PetaPixel, Wikimedia Commons POTD, etc.) and stores it in
+    `news_hiking_feature`. Replaces the old static 36-spot pool.
+    """
+    cur = conn.cursor()
+    prior_urls = set()
+    try:
+        for pr in cur.execute(
+            "SELECT source_url FROM news_hiking_feature WHERE edition_date <> ? AND source_url <> ''",
+            (edition_date,),
+        ).fetchall():
+            if pr[0]:
+                prior_urls.add(str(pr[0]).strip())
+    except Exception:
+        pass
+
+    rows = cur.execute(
+        """
+        SELECT id, source_name, title, url, brief_summary, topic_tag, published_at, relevance_score, edition_date
+        FROM news_items
+        WHERE category = 'hiking'
+          AND edition_date >= date(?, '-14 days')
+          AND rank_position < 9999
+        ORDER BY edition_date DESC, relevance_score DESC, id DESC
+        LIMIT 80
+        """,
+        (edition_date,),
+    ).fetchall()
+    if not rows:
+        print(f"[INFO] No active hiking items found for {edition_date}; skipping hiking feature.")
+        return {}
+
+    def _age_sort(r):
+        age = _parse_published_age_days(r[6] or "", edition_date)
+        return (age if age is not None else 999, -(float(r[7] or 50)), -int(r[0] or 0))
+
+    fresh_unseen = [r for r in rows if str(r[3] or "").strip() not in prior_urls]
+    pool = fresh_unseen if len(fresh_unseen) >= 3 else list(rows)
+    pool.sort(key=_age_sort)
+    top_cands = pool[:15]
+
+    chosen = None
+    if api_key:
+        cand_payload = [
+            {
+                "i": k,
+                "source": c[1],
+                "topic": c[5],
+                "title": c[2],
+                "summary": (c[4] or "")[:400],
+                "url": c[3],
+                "published_at": c[6] or "",
+            }
+            for k, c in enumerate(top_cands)
+        ]
+        prompt = f"""You are the Field Dispatch editor selecting ONE daily hiking & outdoor photography feature for Dr. Islam Akef Ebeid's Morning News edition ({edition_date}).
+
+Pick the single MOST visually compelling, scenic, and inspiring hiking trail, national park, wilderness destination, or landscape photography story from the candidates below.
+Prefer trails/parks/destinations (e.g., AllTrails, NPS, Backpacker, Outside, The Trek, Wikimedia POTD) over pure camera-gear rumors or sales deals.
+Include up to 5 related candidate indices as `related_indices`.
+
+Return ONLY valid JSON with this exact shape:
+{{
+  "lead_index": 0,
+  "related_indices": [1, 2, 3],
+  "title": "Concise, vivid feature title (destination or trail name)",
+  "location": "Park, state, or country",
+  "region": "Short geographic region (e.g. Utah, USA or Patagonia, Argentina or Worldwide)",
+  "trail_name": "Specific trail, overlook, or subject name if mentioned (else '')",
+  "summary": "2-3 engaging sentences (45-80 words) grounded strictly in the chosen story/destination.",
+  "photo_tip": "1-2 practical landscape/hiking photography tips matched to this terrain/subject (lighting, focal length, timing).",
+  "image_search_query": "2-4 word real-world Wikipedia subject for hero photo fallback (e.g. 'Zion Canyon', 'Mount Rainier', 'Grand Canyon South Rim')",
+  "maps_query": "Best Google Maps search query for this trail/park (empty string if purely conceptual/photo story)"
+}}
+
+CANDIDATES:
+{json.dumps(cand_payload, ensure_ascii=False)}"""
+        try:
+            res = call_gemini_json(api_key, prompt, timeout=45, tier="strong")
+            if isinstance(res, dict) and res.get("title"):
+                lead_i = int(res.get("lead_index") or 0)
+                if not (0 <= lead_i < len(top_cands)):
+                    lead_i = 0
+                lead = top_cands[lead_i]
+                rel_idxs = [
+                    int(x) for x in (res.get("related_indices") or [])
+                    if isinstance(x, (int, float, str)) and str(x).isdigit() and 0 <= int(x) < len(top_cands) and int(x) != lead_i
+                ][:5]
+                related_hiking = [
+                    {
+                        "id": top_cands[ri][0],
+                        "title": top_cands[ri][2],
+                        "source_name": top_cands[ri][1],
+                        "url": top_cands[ri][3],
+                        "topic_tag": top_cands[ri][5] or "",
+                        "published_at": top_cands[ri][6] or "",
+                    }
+                    for ri in rel_idxs
+                ]
+                img_q = str(res.get("image_search_query") or "").strip()
+                img_url, img_cap, img_cred = "", "", ""
+                if "wikimedia.org" in str(lead[3] or "").lower() or "wikipedia.org" in str(lead[3] or "").lower():
+                    img_url, img_cap, img_cred = _extract_wikimedia_potd_image(lead[3], lead[6] or edition_date)
+                if not img_url:
+                    img_url, img_cap, img_cred = fetch_main_story_image(
+                        lead[3],
+                        img_q,
+                        str(res.get("location") or "National Park landscape"),
+                    )
+                if not img_url:
+                    for fq in ("National Park landscape", "Mountain hiking trail"):
+                        img_url, img_cap, img_cred = _wiki_search_hero_image(fq)
+                        if img_url:
+                            break
+                wiki_url = f"https://en.wikipedia.org/wiki/{urllib.parse.quote(img_q.replace(' ', '_'))}" if img_q else ""
+                if "wikipedia.org" in str(lead[3] or "").lower() or "wikimedia.org" in str(lead[3] or "").lower():
+                    wiki_url = str(lead[3])
+                chosen = {
+                    "edition_date": edition_date,
+                    "title": str(res.get("title") or lead[2]).strip()[:200],
+                    "location": str(res.get("location") or "").strip()[:140],
+                    "region": str(res.get("region") or "").strip()[:100],
+                    "trail_name": str(res.get("trail_name") or "").strip()[:140],
+                    "summary": str(res.get("summary") or lead[4] or "").strip(),
+                    "photo_tip": str(res.get("photo_tip") or "").strip(),
+                    "source_name": str(lead[1] or "").strip(),
+                    "source_url": str(lead[3] or "").strip(),
+                    "published_at": str(lead[6] or "").strip(),
+                    "image_url": img_url,
+                    "image_caption": img_cap,
+                    "image_credit": img_cred or str(lead[1] or ""),
+                    "maps_query": str(res.get("maps_query") or "").strip()[:140],
+                    "wiki_url": wiki_url,
+                    "related_hiking": related_hiking,
+                }
+        except Exception as e:
+            print(f"[WARN] Hiking feature Gemini fallback: {e}")
+
+    if not chosen:
+        lead = next(
+            (r for r in top_cands if re.search(r"(alltrails|nps\.gov|national park|trail|hike|wikimedia|backpacker|the trek|outside)", f"{r[1]} {r[2]}", re.I)),
+            top_cands[0],
+        )
+        img_url, img_cap, img_cred = "", "", ""
+        if "wikimedia.org" in str(lead[3] or "").lower() or "wikipedia.org" in str(lead[3] or "").lower():
+            img_url, img_cap, img_cred = _extract_wikimedia_potd_image(lead[3], lead[6] or edition_date)
+        if not img_url:
+            img_url, img_cap, img_cred = fetch_main_story_image(
+                lead[3],
+                " ".join(re.findall(r"[A-Za-z]+", lead[2] or "")[:4]),
+                "Mountain hiking trail",
+            )
+        if not img_url:
+            img_url, img_cap, img_cred = _wiki_search_hero_image("National Park landscape")
+        related_hiking = [
+            {
+                "id": r[0],
+                "title": r[2],
+                "source_name": r[1],
+                "url": r[3],
+                "topic_tag": r[5] or "",
+                "published_at": r[6] or "",
+            }
+            for r in top_cands if r[0] != lead[0]
+        ][:5]
+        chosen = {
+            "edition_date": edition_date,
+            "title": str(lead[2] or "").strip()[:200],
+            "location": str(lead[5] or "Outdoor Dispatch"),
+            "region": "Field Dispatch",
+            "trail_name": "",
+            "summary": str(lead[4] or "").strip(),
+            "photo_tip": "Arrive 30–45 minutes before sunrise or sunset for warm directional light across terrain features; shoot at f/8–f/11 for deep front-to-back sharpness.",
+            "source_name": str(lead[1] or "").strip(),
+            "source_url": str(lead[3] or "").strip(),
+            "published_at": str(lead[6] or "").strip(),
+            "image_url": img_url,
+            "image_caption": img_cap,
+            "image_credit": img_cred or str(lead[1] or ""),
+            "maps_query": "",
+            "wiki_url": str(lead[3]) if "wikipedia" in str(lead[3] or "").lower() else "",
+            "related_hiking": related_hiking,
+        }
+
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    cur.execute(
+        """
+        INSERT OR REPLACE INTO news_hiking_feature (
+            edition_date, title, location, region, trail_name, summary,
+            photo_tip, source_name, source_url, published_at, image_url,
+            image_caption, image_credit, maps_query, wiki_url,
+            related_hiking_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            chosen["edition_date"], chosen["title"], chosen["location"], chosen["region"],
+            chosen["trail_name"], chosen["summary"], chosen["photo_tip"],
+            chosen["source_name"], chosen["source_url"], chosen["published_at"],
+            chosen["image_url"], chosen["image_caption"], chosen["image_credit"],
+            chosen["maps_query"], chosen["wiki_url"],
+            json.dumps(chosen["related_hiking"], ensure_ascii=False),
+            now_iso,
+        ),
+    )
+    conn.commit()
+    print(f"[OK] Built Hiking Feature for {edition_date}: {chosen['title'][:80]!r} (source={chosen['source_name']}, image={'OK' if chosen['image_url'] else 'NONE'})")
+    return chosen
+
+
 AGENDA_SUBTITLES = [
     "Urgent Financial & Credit Actions",
     "Academic, Teaching & Research Collaborations",
@@ -3134,6 +3397,9 @@ def run_pipeline(args):
             rank_edition_with_diversity(conn, edition_date, profile)
             deduplicate_edition_globally(conn, edition_date)
             build_main_story(conn, edition_date, profile, api_key)
+            has_hk = conn.execute("SELECT 1 FROM news_hiking_feature WHERE edition_date = ?", (edition_date,)).fetchone()
+            if not has_hk:
+                build_hiking_feature(conn, edition_date, api_key)
             verify_no_duplicates_in_db(conn, edition_date)
             conn.close()
             if not args.skip_sync:
@@ -3151,7 +3417,7 @@ def run_pipeline(args):
                 subprocess.run(sync_cmd, cwd=str(REPO_ROOT), check=True)
             return
 
-        if args.reclassify_existing and not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_email_only and not args.fetch_gnn_only:
+        if args.reclassify_existing and not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_email_only and not args.fetch_gnn_only and not args.fetch_hiking_only:
             deleted, changed = reclassify_and_clean_existing(conn)
             print(f"[OK] Cleaned {deleted} garbled/junk row(s) and reclassified {changed} recent row(s) into canonical topics.")
             # Skip full fetch when only reclassifying existing items
@@ -3173,7 +3439,15 @@ def run_pipeline(args):
                     prior_norm_titles.add(nt)
         all_known_hashes = prior_hashes | today_hashes
 
-        if args.fetch_sports_only:
+        if args.fetch_hiking_only:
+            sources = conn.execute(
+                """
+                SELECT * FROM newssources
+                WHERE enabled = 1 AND scope_hint = 'hiking'
+                ORDER BY id
+                """
+            ).fetchall()
+        elif args.fetch_sports_only:
             sources = conn.execute(
                 """
                 SELECT * FROM newssources
@@ -3240,10 +3514,12 @@ def run_pipeline(args):
         t_rss = time.time()
         def _run_rss(r):
             lang = r["language"] or "en"
+            url_l = str(r["url"] or "").lower()
+            hdrs = {"User-Agent": ACAD_USER_AGENT} if ("wikimedia.org" in url_l or "wikipedia.org" in url_l) else None
             xml_text = ""
             for attempt in range(2):
                 try:
-                    xml_text = http_get_text(r["url"], timeout=10, lang=lang)
+                    xml_text = http_get_text(r["url"], timeout=10, lang=lang, headers=hdrs)
                     break
                 except urllib.error.HTTPError as e:
                     if e.code in (502, 503, 504) and attempt == 0:
@@ -3379,7 +3655,7 @@ def run_pipeline(args):
             f"[INFO] Fetched {len(all_candidates)} raw items -> {len(deduped)} brand-new items "
             f"(skipped {skipped_prior} prior-edition repeats, {skipped_today} already saved today). Summarizing & categorizing..."
         )
-        if not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_faith_culture_only and not args.fetch_new_desks_only and not args.fetch_email_only and not args.fetch_gnn_only:
+        if not args.fetch_events_only and not args.fetch_sports_only and not args.fetch_faith_culture_only and not args.fetch_new_desks_only and not args.fetch_email_only and not args.fetch_gnn_only and not args.fetch_hiking_only:
             deduped = preselect_candidates_for_gemini(deduped, profile, conn)
         t_gem = time.time()
         enriched = summarize_and_categorize_batch(deduped, profile, api_key, conn)
@@ -3390,7 +3666,7 @@ def run_pipeline(args):
         min_rel = args.min_relevance
         for it, meta in zip(deduped, enriched):
             # Interest profile acts as a personalization filter (always keep personal/admin & explicitly requested sports)
-            if meta["category"] not in ("personal_admin", "sports") and int(meta["relevance_score"]) < min_rel:
+            if meta["category"] not in ("personal_admin", "sports", "hiking") and int(meta["relevance_score"]) < min_rel:
                 filtered_out += 1
                 continue
             cur = conn.execute(
@@ -3428,9 +3704,13 @@ def run_pipeline(args):
             print(f"[OK] Cleaned {deleted} garbled/junk row(s) and reclassified {changed} recent row(s) into canonical topics.")
         rank_edition_with_diversity(conn, edition_date, profile)
         deduped_cnt = deduplicate_edition_globally(conn, edition_date)
-        build_main_story(conn, edition_date, profile, api_key)
-        if not args.fetch_gnn_only:
-            build_agenda_brief(conn, edition_date, profile, api_key)
+        if args.fetch_hiking_only:
+            build_hiking_feature(conn, edition_date, api_key)
+        else:
+            build_main_story(conn, edition_date, profile, api_key)
+            build_hiking_feature(conn, edition_date, api_key)
+            if not args.fetch_gnn_only:
+                build_agenda_brief(conn, edition_date, profile, api_key)
         verify_no_duplicates_in_db(conn, edition_date)
         print(f"[OK] Saved {saved} brand-new items into news_items (filtered out {filtered_out} below relevance {min_rel}; suppressed {deduped_cnt} cross-topic dupes; +{email_tasks_added} email action items in portal_tasks) and applied diversity ranking.")
     finally:
@@ -3486,6 +3766,7 @@ def main():
     parser.add_argument("--fetch-gnn-only", action="store_true", help="Fetch only exact-keyword Graph Neural Networks research sources")
     parser.add_argument("--fetch-events-only", action="store_true", help="Fetch only science_events and UTF-8 IslamWeb feeds")
     parser.add_argument("--fetch-sports-only", action="store_true", help="Fetch only sports feeds (Soccer, Basketball, Ping Pong, Karate)")
+    parser.add_argument("--fetch-hiking-only", action="store_true", help="Fetch only hiking/trail/outdoor photography feeds and rebuild today's Hiking Feature")
     parser.add_argument("--fetch-faith-culture-only", action="store_true", help="Fetch only Faith & Religion and Culture & Poetry feeds")
     parser.add_argument("--fetch-new-desks-only", action="store_true", help="Fetch newly added Health, Nature, and Local Texas feeds")
     parser.add_argument("--build-main-story-only", action="store_true", help="Synthesize today's Main Story and run global uniqueness verification without re-fetching feeds")
