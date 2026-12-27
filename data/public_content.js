@@ -1,5 +1,5 @@
 window.__SITE_DATABASE = {
-  "_generated_at": "2026-12-27T08:31:00.693524",
+  "_generated_at": "2026-12-27T08:39:11.986109",
   "_source": "data/content.db (SQLite Normalized Project Backbone Engine)",
   "meta": {
     "author_name": {

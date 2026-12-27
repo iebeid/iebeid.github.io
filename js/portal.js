@@ -15857,6 +15857,18 @@ ${JSON.stringify(payload)}`;
         return 0;
     }
 
+    const _NP_SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    function formatNewsDisplayDate(it) {
+        const ts = parseNewsItemTimestamp(it);
+        if (ts > 0) {
+            const d = new Date(ts);
+            const dd = String(d.getUTCDate()).padStart(2, '0');
+            return `${dd} ${_NP_SHORT_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+        }
+        return String((it && (it.published_at || it.edition_date)) || '').slice(0, 16);
+    }
+
     function compareNewsByDateThenMatch(a, b) {
         const ta = parseNewsItemTimestamp(a);
         const tb = parseNewsItemTimestamp(b);
@@ -15875,9 +15887,10 @@ ${JSON.stringify(payload)}`;
         const rel = Number(it.relevance_score || 0);
         const cites = Number(it.cited_by_count || 0);
         const showSota = Boolean(opts.showSotaBadge && (it.is_sota || it.category === 'science_sota' || cites >= 25));
+        const pubLabel = formatNewsDisplayDate(it);
         const metaBits = [
             it.source_name ? escapeHtml(it.source_name) : '',
-            it.published_at ? escapeHtml(String(it.published_at).slice(0, 16)) : '',
+            pubLabel ? escapeHtml(pubLabel) : '',
             cites > 0 ? `${cites.toLocaleString()} citations` : '',
             rel > 0 ? `${rel}% match` : '',
         ].filter(Boolean).join(' &middot; ');
@@ -15921,9 +15934,10 @@ ${JSON.stringify(payload)}`;
         const cites = Number(it.cited_by_count || 0);
         const showSota = Boolean(showSotaBadge && (it.is_sota || it.category === 'science_sota' || cites >= 25));
         const sotaHtml = showSota ? '<span class="np-sota-tag">SOTA</span>' : '';
+        const pubLabel = formatNewsDisplayDate(it);
         const metaBits = [
             it.source_name ? escapeHtml(it.source_name) : '',
-            it.published_at ? escapeHtml(String(it.published_at).slice(0, 16)) : '',
+            pubLabel ? escapeHtml(pubLabel) : '',
             cites > 0 ? `${cites.toLocaleString()} cites` : '',
             rel > 0 ? `${rel}% match` : '',
         ].filter(Boolean).join(' &middot; ');
@@ -16617,33 +16631,51 @@ Return ONLY JSON:
             }
             const visibleGroups = activeTopic ? groups.filter(g => g.topic === activeTopic) : groups;
 
-            // Build contiguous primary stream and reserve queues (per-topic + global)
-            const orderedPrimary = [];
+            // Build contiguous stream: in All view, each subtopic emits its top full cards
+            // followed immediately by its remaining stories as compact brief-title bricks,
+            // so Painter's Partition balances all columns at ~44px granularity with zero gaps
+            // and preserves exact Date DESC -> Match % DESC -> Title A-Z order everywhere.
+            const orderedStream = [];
             const reserveByTopic = new Map();
-            const reserveAll = [];
             const usedIds = new Set();
             visibleGroups.forEach((grp) => {
-                const effectivePrimaryPerTopic = activeTopic ? grp.items.length : primaryPerTopic;
-                const pItems = grp.items.slice(0, effectivePrimaryPerTopic);
-                const rItems = grp.items.slice(effectivePrimaryPerTopic);
-                pItems.forEach((it) => {
-                    orderedPrimary.push({ item: it, topic: grp.topic });
-                    usedIds.add(it.id);
-                });
-                reserveByTopic.set(grp.topic, rItems.slice());
-                rItems.forEach(it => reserveAll.push(it));
+                if (activeTopic) {
+                    grp.items.forEach((it) => {
+                        orderedStream.push({ item: it, topic: grp.topic, isBrief: false });
+                        usedIds.add(it.id);
+                    });
+                } else {
+                    const pItems = grp.items.slice(0, primaryPerTopic);
+                    const bItems = grp.items.slice(primaryPerTopic);
+                    pItems.forEach((it) => {
+                        orderedStream.push({ item: it, topic: grp.topic, isBrief: false });
+                        usedIds.add(it.id);
+                    });
+                    bItems.forEach((it) => {
+                        orderedStream.push({ item: it, topic: grp.topic, isBrief: true });
+                        usedIds.add(it.id);
+                    });
+                }
+                reserveByTopic.set(grp.topic, []);
             });
 
-            const colsCount = Math.max(1, Math.min(getEffectiveCols(maxCols), orderedPrimary.length));
+            const colsCount = Math.max(1, Math.min(getEffectiveCols(maxCols), orderedStream.length));
             const availW = el.clientWidth || (el.parentElement ? el.parentElement.clientWidth : 900) || 900;
             const colWidthPx = Math.max(190, Math.floor((availW - (colsCount - 1) * 24) / colsCount));
 
             // Measure exact rendered heights at the real column width
-            const cardHtmls = orderedPrimary.map(e => mnCardHtml(e.item, isRtl, { hideTopic: true, showSotaBadge }));
-            const measured = measureItemsAtWidth(colWidthPx, cardHtmls, isRtl);
+            const streamHtmls = orderedStream.map(e => (
+                e.isBrief
+                    ? mnBriefHtml(e.item, isRtl, showSotaBadge)
+                    : mnCardHtml(e.item, isRtl, { hideTopic: true, showSotaBadge })
+            ));
+            const measured = measureItemsAtWidth(colWidthPx, streamHtmls, isRtl);
             const weights = measured.map((h, i) => {
-                const startsNewTopic = i === 0 || orderedPrimary[i].topic !== orderedPrimary[i - 1].topic;
-                return h + (startsNewTopic ? 38 : 0);
+                const cur = orderedStream[i];
+                const prev = i > 0 ? orderedStream[i - 1] : null;
+                const startsNewTopic = !prev || cur.topic !== prev.topic;
+                const startsBriefBox = cur.isBrief && (!prev || !prev.isBrief || cur.topic !== prev.topic);
+                return h + (startsNewTopic ? 38 : 0) + (startsBriefBox ? 26 : 0);
             });
 
             const ranges = partitionOrderedOptimal(weights, colsCount);
@@ -16671,9 +16703,7 @@ Return ONLY JSON:
             const colsArr = [];
             const topicCounts = new Map();
             const firstTopicIdSeen = new Set();
-            const colFirstTopic = [];
             const colLastTopic = [];
-            const colTopicEndNodes = [];
 
             ranges.forEach(([start, end]) => {
                 const colEl = document.createElement('div');
@@ -16681,91 +16711,38 @@ Return ONLY JSON:
                 colsWrap.appendChild(colEl);
                 colsArr.push(colEl);
 
-                colFirstTopic.push(start < end ? orderedPrimary[start].topic : '');
-                const endNodes = [];
                 let prevTopic = null;
-                let curEntry = null;
+                let curBriefBox = null;
                 for (let idx = start; idx < end; idx++) {
-                    const { item, topic } = orderedPrimary[idx];
+                    const { item, topic, isBrief } = orderedStream[idx];
                     if (topic !== prevTopic) {
                         const isCont = firstTopicIdSeen.has(topic);
                         const idAttr = (!isCont && idPrefix) ? slugifyTopicId(idPrefix, topic) : '';
                         firstTopicIdSeen.add(topic);
                         colEl.appendChild(makeInlineTopicHeader(topic, 0, isRtl, isCont, idAttr));
                         prevTopic = topic;
-                        curEntry = { topic, lastNode: colEl.lastElementChild };
-                        endNodes.push(curEntry);
+                        curBriefBox = null;
                     }
-                    colEl.insertAdjacentHTML('beforeend', cardHtmls[idx]);
-                    if (curEntry) curEntry.lastNode = colEl.lastElementChild;
+                    if (isBrief) {
+                        if (!curBriefBox) {
+                            curBriefBox = document.createElement('div');
+                            curBriefBox.className = 'np-brief-box';
+                            if (isRtl) {
+                                curBriefBox.setAttribute('dir', 'rtl');
+                                curBriefBox.setAttribute('lang', 'ar');
+                            }
+                            curBriefBox.innerHTML = `<div class="np-brief-kicker">${isRtl ? 'مختارات سريعة' : 'In Brief'}</div>`;
+                            colEl.appendChild(curBriefBox);
+                        }
+                        curBriefBox.insertAdjacentHTML('beforeend', streamHtmls[idx]);
+                    } else {
+                        curBriefBox = null;
+                        colEl.insertAdjacentHTML('beforeend', streamHtmls[idx]);
+                    }
                     topicCounts.set(topic, (topicCounts.get(topic) || 0) + 1);
                 }
                 colLastTopic.push(prevTopic || '');
-                colTopicEndNodes.push(endNodes);
             });
-
-            const popSameTopicReserve = (topic) => {
-                if (!topic || !reserveByTopic.has(topic)) return null;
-                const q = reserveByTopic.get(topic);
-                while (q.length) {
-                    const cand = q.shift();
-                    if (!usedIds.has(cand.id)) {
-                        usedIds.add(cand.id);
-                        const gi = reserveAll.indexOf(cand);
-                        if (gi >= 0) reserveAll.splice(gi, 1);
-                        return cand;
-                    }
-                }
-                return null;
-            };
-
-            // All-view brief-title-only filler pass: fills empty vertical space after completed
-            // subtopics in each column using compact headline-only "In Brief" rows (never full cards).
-            if (!activeTopic && colsCount > 1 && reserveAll.length > 0) {
-                const baseHeights = colsArr.map(c => naturalColHeight(c));
-                const maxH = Math.max(...baseHeights);
-                colsArr.forEach((colEl, cIdx) => {
-                    let curH = baseHeights[cIdx];
-                    if ((maxH - curH) <= 46) return;
-                    const nextFirst = (cIdx + 1 < colsArr.length) ? colFirstTopic[cIdx + 1] : '';
-                    const completedTopics = (colTopicEndNodes[cIdx] || [])
-                        .slice()
-                        .reverse()
-                        .filter(entry => entry.topic && entry.topic !== nextFirst);
-                    if (!completedTopics.length) return;
-
-                    let briefsAdded = 0;
-                    while ((maxH - curH) > 46 && briefsAdded < 12) {
-                        let pickedEntry = null;
-                        let picked = null;
-                        for (const entry of completedTopics) {
-                            const cand = popSameTopicReserve(entry.topic);
-                            if (cand) {
-                                pickedEntry = entry;
-                                picked = cand;
-                                break;
-                            }
-                        }
-                        if (!picked || !pickedEntry) break;
-                        const beforeH = curH;
-                        const box = appendBriefAfterNode(colEl, pickedEntry.lastNode, mnBriefHtml(picked, isRtl, showSotaBadge), isRtl);
-                        const afterH = naturalColHeight(colEl);
-                        if (afterH > maxH + 34) {
-                            if (box && box.lastElementChild) {
-                                box.removeChild(box.lastElementChild);
-                                if (box.querySelectorAll('.np-brief-item').length === 0) box.remove();
-                            }
-                            usedIds.delete(picked.id);
-                            reserveByTopic.get(pickedEntry.topic).unshift(picked);
-                            reserveAll.unshift(picked);
-                            break;
-                        }
-                        topicCounts.set(pickedEntry.topic, (topicCounts.get(pickedEntry.topic) || 0) + 1);
-                        briefsAdded++;
-                        curH = afterH > beforeH ? afterH : beforeH + 45;
-                    }
-                });
-            }
 
             // Update header counts & jumpbar after filler pass
             el.querySelectorAll('[data-topic-count]').forEach(node => {
