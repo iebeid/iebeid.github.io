@@ -16472,6 +16472,30 @@ Return ONLY JSON:
         renderDailyTrailWidget();
         if (!isMorningNewsVisible()) return;
 
+        const parseNewsItemTimestamp = (it) => {
+            let raw = String((it && it.published_at) || '').trim();
+            if (raw) {
+                // Handle truncated ISO timestamps like "2026-12-27T01:21:58."
+                if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d*$/.test(raw)) {
+                    raw = raw.replace(/\.\d*$/, 'Z');
+                } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw)) {
+                    raw = raw + ':00Z';
+                } else if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+                    raw = raw + 'T12:00:00Z';
+                } else if (/^\d{4}$/.test(raw)) {
+                    raw = raw + '-01-01T00:00:00Z';
+                }
+                const ts = Date.parse(raw);
+                if (!Number.isNaN(ts)) return ts;
+            }
+            const ed = String((it && it.edition_date) || '').trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(ed)) {
+                const ts = Date.parse(ed + 'T00:00:00Z');
+                if (!Number.isNaN(ts)) return ts;
+            }
+            return 0;
+        };
+
         // Preserve backend diverse MMR ranking (rank_position ASC), backfill always after fresh items
         const byDiverseRank = (arr) => (Array.isArray(arr) ? arr.slice().sort((a, b) => {
             const bfDiff = (a.backfill ? 1 : 0) - (b.backfill ? 1 : 0);
@@ -16542,6 +16566,16 @@ Return ONLY JSON:
                     groups.push(grp);
                 }
                 groupMap.get(topic).items.push(it);
+            });
+
+            // Within each subtopic, rank strictly by date only (newest first)
+            groups.forEach((grp) => {
+                grp.items.sort((a, b) => {
+                    const ta = parseNewsItemTimestamp(a);
+                    const tb = parseNewsItemTimestamp(b);
+                    if (tb !== ta) return tb - ta;
+                    return Number(b.id || 0) - Number(a.id || 0);
+                });
             });
 
             // Resolve active subcategory filter for this desk
