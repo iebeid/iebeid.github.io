@@ -15860,8 +15860,11 @@ ${JSON.stringify(payload)}`;
         const itemRtl = Boolean(isRtl || it.language === 'ar' || /[\u0600-\u06FF]/.test(String(it.title || '')));
         const dirAttr = itemRtl ? ' dir="rtl" lang="ar"' : '';
         const arCls = itemRtl ? ' np-ar' : '';
+        const newsIdAttr = (it && it.id !== undefined && it.id !== null && it.id !== '')
+            ? ` data-news-id="${escapeHtml(String(it.id))}"`
+            : '';
         return `
-            <article class="np-item${arCls}"${dirAttr}>
+            <article class="np-item${arCls}"${dirAttr}${newsIdAttr}>
                 ${topicHtml}
                 <a class="np-hl" href="${href}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title || '')}</a>
                 ${authors}
@@ -15888,11 +15891,407 @@ ${JSON.stringify(payload)}`;
         const itemRtl = Boolean(isRtl || it.language === 'ar' || /[\u0600-\u06FF]/.test(String(it.title || '')));
         const dirAttr = itemRtl ? ' dir="rtl" lang="ar"' : '';
         const arCls = itemRtl ? ' np-ar' : '';
+        const newsIdAttr = (it && it.id !== undefined && it.id !== null && it.id !== '')
+            ? ` data-news-id="${escapeHtml(String(it.id))}"`
+            : '';
         return `
-            <div class="np-brief-item${arCls}"${dirAttr}>
+            <div class="np-brief-item${arCls}"${dirAttr}${newsIdAttr}>
                 <a href="${href}" target="_blank" rel="noopener noreferrer">${sotaHtml}${escapeHtml(it.title || '')}</a>
                 ${metaBits ? `<div class="np-brief-meta">${metaBits}</div>` : ''}
             </div>`;
+    }
+
+    // ---- Floating Story Inspector Popover (Hover Preview) -----------------------
+    const _morningNewsItemMap = new Map();
+    const _storyPopAiCache = new Map();
+    let _storyPopOpenTimer = null;
+    let _storyPopCloseTimer = null;
+    let _storyPopPinned = false;
+    let _storyPopCurrentId = null;
+    let _storyPopDragging = false;
+    let _storyHoverWired = false;
+
+    const _NP_CATEGORY_LABELS = {
+        global: 'Global News',
+        regional: 'Regional (US & MENA)',
+        local_us: 'Local Texas',
+        local_eg: 'مصر · Local Egypt',
+        tech: 'Tech, AI & Industry',
+        health: 'Health & Wellness',
+        faith: 'Faith & Religion',
+        culture: 'Culture & Poetry',
+        science_latest: 'The Science Desk',
+        science_sota: 'The Science Desk',
+        science: 'The Science Desk',
+        personal_admin: 'Personal & Admin',
+        sports: 'Sports Desk',
+    };
+
+    const _NP_POP_STOPWORDS = new Set([
+        'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was', 'were',
+        'has', 'have', 'had', 'not', 'but', 'into', 'over', 'after', 'about', 'your',
+        'our', 'new', 'via', 'more', 'than', 'also', 'its', 'their', 'his', 'her',
+        'will', 'how', 'why', 'what', 'when', 'where', 'who', 'can', 'says', 'just',
+    ]);
+
+    function _popTokenize(text) {
+        const toks = String(text || '').toLowerCase().match(/[a-z0-9\u0600-\u06FF]{3,}/g) || [];
+        return new Set(toks.filter(t => !_NP_POP_STOPWORDS.has(t)));
+    }
+
+    function findRelatedStoriesForItem(item, maxCount = 3) {
+        if (!item) return [];
+        const baseId = String(item.id || '');
+        const baseTokens = _popTokenize(`${item.title || ''} ${item.brief_summary || ''}`);
+        const baseTopic = String(item.topic_tag || '').trim().toLowerCase();
+        const baseCat = String(item.category || '').trim().toLowerCase();
+        const scored = [];
+        _morningNewsItemMap.forEach((cand, cid) => {
+            if (cid === baseId || !cand || !cand.title) return;
+            const cTokens = _popTokenize(`${cand.title || ''} ${cand.brief_summary || ''}`);
+            let overlap = 0;
+            baseTokens.forEach((t) => { if (cTokens.has(t)) overlap++; });
+            const union = baseTokens.size + cTokens.size - overlap;
+            let score = union > 0 ? (overlap / union) : 0;
+            const sameTopic = baseTopic && String(cand.topic_tag || '').trim().toLowerCase() === baseTopic;
+            const sameCat = baseCat && String(cand.category || '').trim().toLowerCase() === baseCat;
+            if (sameTopic) score += 0.15;
+            if (sameCat) score += 0.08;
+            if (score >= 0.16) {
+                scored.push({ item: cand, score, sameTopic, overlap });
+            }
+        });
+        scored.sort((a, b) => (b.score - a.score) || (b.overlap - a.overlap));
+        let picked = scored.slice(0, maxCount).map(x => x.item);
+        if (picked.length < 2 && baseTopic) {
+            const seen = new Set([baseId, ...picked.map(x => String(x.id))]);
+            _morningNewsItemMap.forEach((cand, cid) => {
+                if (picked.length >= maxCount || seen.has(cid)) return;
+                if (String(cand.topic_tag || '').trim().toLowerCase() === baseTopic) {
+                    picked.push(cand);
+                    seen.add(cid);
+                }
+            });
+        }
+        return picked;
+    }
+
+    function ensureStoryPopoverEl() {
+        let pop = document.getElementById('np-story-popover');
+        if (pop) return pop;
+        pop = document.createElement('div');
+        pop.id = 'np-story-popover';
+        pop.setAttribute('role', 'dialog');
+        pop.setAttribute('aria-label', 'Story details');
+        document.body.appendChild(pop);
+
+        pop.addEventListener('mouseenter', () => {
+            clearTimeout(_storyPopCloseTimer);
+        });
+        pop.addEventListener('mouseleave', () => {
+            if (_storyPopPinned || _storyPopDragging) return;
+            clearTimeout(_storyPopCloseTimer);
+            _storyPopCloseTimer = setTimeout(() => closeStoryPopover(false), 240);
+        });
+
+        // Drag support via header handle (auto-pins when moved)
+        let dragOffX = 0;
+        let dragOffY = 0;
+        pop.addEventListener('mousedown', (e) => {
+            const head = e.target.closest('.np-pop-head');
+            if (!head || e.target.closest('button, a')) return;
+            _storyPopDragging = true;
+            _storyPopPinned = true;
+            pop.classList.add('is-pinned');
+            const pinBtn = pop.querySelector('[data-pop-pin="1"]');
+            if (pinBtn) { pinBtn.classList.add('is-on'); pinBtn.textContent = 'Pinned'; }
+            const r = pop.getBoundingClientRect();
+            dragOffX = e.clientX - r.left;
+            dragOffY = e.clientY - r.top;
+            e.preventDefault();
+        });
+        document.addEventListener('mousemove', (e) => {
+            if (!_storyPopDragging) return;
+            const vw = window.innerWidth || 1280;
+            const vh = window.innerHeight || 720;
+            const r = pop.getBoundingClientRect();
+            const nx = Math.max(8, Math.min(vw - r.width - 8, e.clientX - dragOffX));
+            const ny = Math.max(8, Math.min(vh - r.height - 8, e.clientY - dragOffY));
+            pop.style.left = `${nx}px`;
+            pop.style.top = `${ny}px`;
+        });
+        document.addEventListener('mouseup', () => {
+            _storyPopDragging = false;
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && pop.classList.contains('is-open')) {
+                closeStoryPopover(true);
+            }
+        });
+        document.addEventListener('click', (e) => {
+            if (!_storyPopPinned && pop.classList.contains('is-open') && !pop.contains(e.target) && !e.target.closest('[data-news-id]')) {
+                closeStoryPopover(false);
+            }
+        });
+        return pop;
+    }
+
+    function positionStoryPopover(anchorEl, popEl) {
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 720;
+        const rect = anchorEl.getBoundingClientRect();
+        const popW = Math.min(440, vw - 28);
+        const popH = Math.min(popEl.offsetHeight || 360, Math.min(Math.floor(vh * 0.76), 620));
+        let left = rect.right + 14;
+        if (left + popW > vw - 14) {
+            left = rect.left - popW - 14;
+        }
+        if (left < 14) {
+            left = Math.max(14, Math.min(vw - popW - 14, rect.left + (rect.width - popW) / 2));
+        }
+        let top = rect.top - 10;
+        if (top + popH > vh - 14) {
+            top = Math.max(74, vh - popH - 14);
+        }
+        if (top < 74) top = 74;
+        popEl.style.left = `${Math.round(left)}px`;
+        popEl.style.top = `${Math.round(top)}px`;
+    }
+
+    window.closeStoryPopover = function (forceUnpin = false) {
+        clearTimeout(_storyPopOpenTimer);
+        clearTimeout(_storyPopCloseTimer);
+        if (_storyPopPinned && !forceUnpin) return;
+        if (forceUnpin) _storyPopPinned = false;
+        const pop = document.getElementById('np-story-popover');
+        if (pop) {
+            pop.classList.remove('is-open');
+            if (forceUnpin) pop.classList.remove('is-pinned');
+        }
+        _storyPopCurrentId = null;
+    };
+
+    window.toggleStoryPopoverPin = function () {
+        _storyPopPinned = !_storyPopPinned;
+        const pop = document.getElementById('np-story-popover');
+        if (!pop) return;
+        pop.classList.toggle('is-pinned', _storyPopPinned);
+        const btn = pop.querySelector('[data-pop-pin="1"]');
+        if (btn) {
+            btn.classList.toggle('is-on', _storyPopPinned);
+            btn.textContent = _storyPopPinned ? 'Pinned' : 'Pin';
+        }
+    };
+
+    window.saveStoryToAgenda = function (idStr) {
+        const it = _morningNewsItemMap.get(String(idStr || ''));
+        if (!it || typeof getStoredTasks !== 'function' || typeof saveTasks !== 'function') return;
+        const title = String(it.title || 'Saved News Item').trim();
+        const url = String(it.url || '').trim();
+        const taskText = url && url !== '#' ? `Read: ${title} [Inbox: ${url}]` : `Read: ${title}`;
+        const tasks = getStoredTasks().slice();
+        if (tasks.some(t => String(t.text || '').toLowerCase().includes(title.toLowerCase().slice(0, 48)))) {
+            if (typeof showPortalToast === 'function') showPortalToast('Already on your Agenda.');
+            return;
+        }
+        tasks.unshift({ id: Date.now(), text: taskText, priority: 'normal', done: false, source: 'news' });
+        saveTasks(tasks);
+        if (typeof showPortalToast === 'function') showPortalToast('Saved story to Today\'s Agenda.');
+    };
+
+    window.expandStoryPopoverWithAI = async function (idStr) {
+        const key = String(idStr || '');
+        const it = _morningNewsItemMap.get(key);
+        if (!it) return;
+        const apiKey = (localStorage.getItem('gemini_api_key') || '').trim();
+        if (!apiKey || typeof callGeminiJson !== 'function') {
+            if (typeof showPortalToast === 'function') {
+                showPortalToast('Add your Gemini API Key in Settings & Security to expand stories with AI.', 'warn');
+            }
+            return;
+        }
+        const pop = ensureStoryPopoverEl();
+        const btn = pop.querySelector('[data-pop-ai-btn="1"]');
+        if (btn) { btn.disabled = true; btn.textContent = 'Expanding with AI...'; }
+
+        const isAr = it.language === 'ar' || /[\u0600-\u06FF]/.test(String(it.title || ''));
+        const langRule = isAr
+            ? 'Write strictly in MODERN STANDARD ARABIC. Do NOT translate into English.'
+            : 'Write strictly in ENGLISH. Do NOT translate into Arabic.';
+        const prompt = `You are a sharp executive research editor expanding a news brief for Dr. Islam Akef Ebeid (CS Professor, Biomedical AI/GNN researcher, civic & global affairs reader).
+${langRule}
+
+Story headline: ${it.title || ''}
+Source: ${it.source_name || ''}
+Venue/Journal: ${it.venue || ''}
+Published: ${it.published_at || ''}
+Existing summary: ${it.brief_summary || '(none)'}
+
+Return ONLY JSON:
+{
+  "expanded_context": "1 concise paragraph (60-100 words) adding helpful background and broader significance without inventing unsupported quotes or numbers.",
+  "key_points": ["3 concise takeaways or implications"],
+  "follow_up_question": "1 sharp question worth investigating further"
+}`;
+        try {
+            const res = await callGeminiJson(
+                apiKey,
+                prompt,
+                (typeof _stickyWorkingFlashModel !== 'undefined' && _stickyWorkingFlashModel) ? _stickyWorkingFlashModel : 'gemini-3.8-flash',
+                null,
+                { timeoutMs: 28000, maxOutputTokens: 1200 }
+            );
+            if (res && (res.expanded_context || Array.isArray(res.key_points))) {
+                _storyPopAiCache.set(key, {
+                    expanded_context: String(res.expanded_context || '').trim(),
+                    key_points: Array.isArray(res.key_points) ? res.key_points.map(s => String(s || '').trim()).filter(Boolean).slice(0, 4) : [],
+                    follow_up_question: String(res.follow_up_question || '').trim(),
+                });
+                if (_storyPopCurrentId === key && pop.classList.contains('is-open')) {
+                    renderStoryPopoverContent(it, pop);
+                }
+            }
+        } catch (e) {
+            if (btn) { btn.disabled = false; btn.textContent = 'Expand Summary & Context with AI'; }
+            if (typeof showPortalToast === 'function') showPortalToast(`AI expand failed: ${e.message || e}`, 'warn');
+        }
+    };
+
+    function renderStoryPopoverContent(item, popEl) {
+        const idStr = String(item.id || '');
+        const isRtl = Boolean(item.language === 'ar' || /[\u0600-\u06FF]/.test(String(item.title || '')));
+        popEl.setAttribute('dir', isRtl ? 'rtl' : 'ltr');
+        if (isRtl) popEl.setAttribute('lang', 'ar');
+        else popEl.removeAttribute('lang');
+        popEl.classList.toggle('is-pinned', _storyPopPinned);
+
+        const catLabel = _NP_CATEGORY_LABELS[String(item.category || '').toLowerCase()] || 'Morning News';
+        const kicker = [catLabel, item.topic_tag || ''].filter(Boolean).join(' · ');
+        const cites = Number(item.cited_by_count || 0);
+        const rel = Number(item.relevance_score || 0);
+        const isSci = String(item.category || '').startsWith('science');
+        const isSota = Boolean(item.is_sota || item.category === 'science_sota' || cites >= 25);
+
+        const badges = [
+            isSota ? '<span class="np-pop-badge is-sota">State of the Art</span>' : '',
+            item.backfill ? '<span class="np-pop-badge">Recent</span>' : '',
+            rel > 0 ? `<span class="np-pop-badge is-match">${rel}% match</span>` : '',
+            cites > 0 ? `<span class="np-pop-badge">${cites.toLocaleString()} citations</span>` : '',
+        ].filter(Boolean).join('');
+
+        const metaParts = [];
+        if (item.source_name) metaParts.push(`<strong>${escapeHtml(item.source_name)}</strong>`);
+        if (item.venue && String(item.venue).trim().toLowerCase() !== String(item.source_name || '').trim().toLowerCase()) {
+            metaParts.push(escapeHtml(item.venue));
+        }
+        if (item.published_at) metaParts.push(escapeHtml(String(item.published_at)));
+        else if (item.edition_date) metaParts.push(escapeHtml(String(item.edition_date)));
+        const authorsHtml = item.authors ? `<div style="margin-top:3px;color:#d1d5db;">${escapeHtml(item.authors)}</div>` : '';
+
+        const aiData = _storyPopAiCache.get(idStr);
+        let aiHtml = '';
+        if (aiData) {
+            aiHtml = `
+                <div class="np-pop-ai">
+                    <div class="np-pop-kicker" style="margin-bottom:4px;">${isRtl ? 'تحليل موسع بالذكاء الاصطناعي' : 'AI Deep-Dive'}</div>
+                    ${aiData.expanded_context ? `<p class="np-pop-summary" style="font-size:.82rem;">${escapeHtml(aiData.expanded_context)}</p>` : ''}
+                    ${aiData.key_points.length ? `<ul class="np-pop-ai-points">${aiData.key_points.map(p => `<li>${escapeHtml(p)}</li>`).join('')}</ul>` : ''}
+                    ${aiData.follow_up_question ? `<div style="margin-top:6px;font-family:'Inter',sans-serif;font-size:.71rem;color:#93c5fd;"><strong>${isRtl ? 'سؤال للمتابعة:' : 'Follow-up:'}</strong> ${escapeHtml(aiData.follow_up_question)}</div>` : ''}
+                </div>`;
+        } else {
+            aiHtml = `<button type="button" class="np-pop-ai-btn" data-pop-ai-btn="1" onclick="expandStoryPopoverWithAI('${escapeHtml(idStr)}')">&#10024; ${isRtl ? 'توسيع الملخص والسياق بالذكاء الاصطناعي' : 'Expand Summary &amp; Context with AI'}</button>`;
+        }
+
+        const related = findRelatedStoriesForItem(item, 3);
+        const relatedHtml = related.length ? `
+            <div>
+                <div class="np-pop-section-head">${isRtl ? 'أخبار مرتبطة في عدد اليوم' : 'Related in Today&rsquo;s Edition'}</div>
+                <div class="np-pop-related">
+                    ${related.map(r => `
+                        <a class="np-pop-rel-item" href="${escapeHtml(r.url || '#')}" target="_blank" rel="noopener noreferrer">
+                            ${escapeHtml(r.title || '')}
+                            <span class="np-pop-rel-meta">${escapeHtml([r.source_name, r.topic_tag].filter(Boolean).join(' · '))}</span>
+                        </a>`).join('')}
+                </div>
+            </div>` : '';
+
+        const cleanTitle = String(item.title || '').replace(/\s*-\s*[^-]{2,40}$/, '').trim() || String(item.title || '');
+        const gnewsUrl = isRtl
+            ? `https://news.google.com/search?q=${encodeURIComponent(cleanTitle)}&hl=ar&gl=EG&ceid=EG:ar`
+            : `https://news.google.com/search?q=${encodeURIComponent(cleanTitle)}&hl=en-US&gl=US&ceid=US:en`;
+        const scholarUrl = `https://scholar.google.com/scholar?q=${encodeURIComponent(cleanTitle)}`;
+        const ddgUrl = `https://duckduckgo.com/?q=${encodeURIComponent(cleanTitle)}`;
+        const primaryUrl = item.url || '#';
+
+        popEl.innerHTML = `
+            <div class="np-pop-head">
+                <span class="np-pop-kicker" title="${escapeHtml(kicker)}">${escapeHtml(kicker)}</span>
+                <div class="np-pop-actions">
+                    <button type="button" class="np-pop-btn${_storyPopPinned ? ' is-on' : ''}" data-pop-pin="1" onclick="toggleStoryPopoverPin()">${_storyPopPinned ? 'Pinned' : 'Pin'}</button>
+                    <button type="button" class="np-pop-btn" onclick="closeStoryPopover(true)" title="Close (Esc)">&#10005;</button>
+                </div>
+            </div>
+            <div class="np-pop-body">
+                ${badges ? `<div class="np-pop-badges">${badges}</div>` : ''}
+                <a class="np-pop-hl" href="${escapeHtml(primaryUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.title || '')}</a>
+                <div class="np-pop-meta">${metaParts.join(' &middot; ')}${authorsHtml}</div>
+                <p class="np-pop-summary">${escapeHtml(item.brief_summary || (isRtl ? 'لا يتوفر ملخص مفصل لهذا الخبر بعد.' : 'No extended summary stored yet — use the links below or expand with AI.'))}</p>
+                ${aiHtml}
+                ${relatedHtml}
+            </div>
+            <div class="np-pop-links">
+                <a class="np-pop-link is-primary" href="${escapeHtml(primaryUrl)}" target="_blank" rel="noopener noreferrer">${isRtl ? 'قراءة الخبر' : 'Read Story'} &#8599;</a>
+                <a class="np-pop-link" href="${escapeHtml(gnewsUrl)}" target="_blank" rel="noopener noreferrer">${isRtl ? 'تغطية إضافية' : 'More Coverage'} &#8599;</a>
+                ${isSci ? `<a class="np-pop-link" href="${escapeHtml(scholarUrl)}" target="_blank" rel="noopener noreferrer">Scholar &#8599;</a>` : ''}
+                <a class="np-pop-link" href="${escapeHtml(ddgUrl)}" target="_blank" rel="noopener noreferrer">${isRtl ? 'بحث ويب' : 'Web Search'} &#8599;</a>
+                <button type="button" class="np-pop-link" onclick="saveStoryToAgenda('${escapeHtml(idStr)}')">+ ${isRtl ? 'أضف للأجندة' : 'Save to Agenda'}</button>
+            </div>`;
+    }
+
+    function initStoryHoverPopover() {
+        if (_storyHoverWired) return;
+        const tab = document.getElementById('tab-news');
+        if (!tab) return;
+        _storyHoverWired = true;
+        ensureStoryPopoverEl();
+
+        tab.addEventListener('mouseover', (e) => {
+            const card = e.target.closest('[data-news-id]');
+            if (!card || card.closest('#np-measure-sandbox')) return;
+            if (_storyPopPinned) return;
+            const idStr = card.getAttribute('data-news-id') || '';
+            const item = _morningNewsItemMap.get(idStr);
+            if (!item) return;
+            clearTimeout(_storyPopCloseTimer);
+            if (_storyPopCurrentId === idStr) return;
+            clearTimeout(_storyPopOpenTimer);
+            _storyPopOpenTimer = setTimeout(() => {
+                if (_storyPopPinned) return;
+                const pop = ensureStoryPopoverEl();
+                _storyPopCurrentId = idStr;
+                renderStoryPopoverContent(item, pop);
+                pop.classList.add('is-open');
+                requestAnimationFrame(() => positionStoryPopover(card, pop));
+            }, 260);
+        });
+
+        tab.addEventListener('mouseout', (e) => {
+            const card = e.target.closest('[data-news-id]');
+            if (!card || card.closest('#np-measure-sandbox')) return;
+            const toEl = e.relatedTarget;
+            if (toEl && (card.contains(toEl) || toEl.closest('#np-story-popover'))) return;
+            clearTimeout(_storyPopOpenTimer);
+            if (_storyPopPinned) return;
+            clearTimeout(_storyPopCloseTimer);
+            _storyPopCloseTimer = setTimeout(() => closeStoryPopover(false), 240);
+        });
+
+        window.addEventListener('scroll', () => {
+            if (!_storyPopPinned && _storyPopCurrentId) {
+                closeStoryPopover(false);
+            }
+        }, { passive: true });
     }
 
     // Exact Painter's Partition DP: splits ordered weights into k contiguous columns minimizing max column height
@@ -16046,6 +16445,15 @@ ${JSON.stringify(payload)}`;
 
         if (!mn) return;
         const cats = mn.categories || {};
+        _morningNewsItemMap.clear();
+        (Array.isArray(mn.items) ? mn.items : []).forEach((it) => {
+            if (it && it.id !== undefined && it.id !== null) _morningNewsItemMap.set(String(it.id), it);
+        });
+        Object.keys(cats).forEach((ck) => {
+            (Array.isArray(cats[ck]) ? cats[ck] : []).forEach((it) => {
+                if (it && it.id !== undefined && it.id !== null) _morningNewsItemMap.set(String(it.id), it);
+            });
+        });
         if (updEl) {
             if (mn.generated_at) {
                 const t = new Date(mn.generated_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -16851,6 +17259,7 @@ ${JSON.stringify(payload)}`;
     window.__onMorningNewsShown = function () {
         try {
             setNewsDate();
+            initStoryHoverPopover();
             renderNewsAgenda(getStoredTasks());
             initMorningSportsWidget();
             initDailyTrailWidget();
@@ -16861,6 +17270,7 @@ ${JSON.stringify(payload)}`;
     window.__initDashboardIntelWidgets = function () {
         try {
             setNewsDate();
+            initStoryHoverPopover();
             renderNewsAgenda(getStoredTasks());
             initMorningSportsWidget();
             initDailyTrailWidget();
