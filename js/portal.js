@@ -16776,7 +16776,17 @@ Return ONLY JSON:
                     reserveByTopic.set(grp.topic, []);
                 });
 
-                colsCount = Math.max(1, Math.min(getEffectiveCols(maxCols), orderedStream.length));
+                // Adaptively scale columns down when a today-only desk has fewer items
+                const fullCardCount = orderedStream.filter(e => !e.isBrief).length;
+                let maxForCount = getEffectiveCols(maxCols);
+                if (fullCardCount <= 2) {
+                    maxForCount = Math.min(maxForCount, Math.max(1, fullCardCount));
+                } else if (fullCardCount <= 5) {
+                    maxForCount = Math.min(maxForCount, 2);
+                } else if (fullCardCount <= 11 && maxForCount >= 4) {
+                    maxForCount = 3;
+                }
+                colsCount = Math.max(1, Math.min(maxForCount, orderedStream.length));
                 const colWidthPx = calcColW(colsCount);
 
                 // Measure exact rendered heights at the symmetric column width

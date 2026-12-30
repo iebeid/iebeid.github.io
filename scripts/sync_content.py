@@ -838,8 +838,7 @@ def export_public_content(conn: sqlite3.Connection):
                                image_url, image_caption, image_credit, long_brief, why_it_matters,
                                key_takeaways_json, story_arc_json, related_links_json, created_at
                         FROM news_main_story
-                        WHERE edition_date <= ?
-                        ORDER BY edition_date DESC
+                        WHERE edition_date = ?
                         LIMIT 1
                         """,
                         (latest_ed,),
@@ -1087,56 +1086,7 @@ def export_public_content(conn: sqlite3.Connection):
                         if gnn_in_sci >= 14:
                             break
 
-                # Rolling 3-day backfill so reserve pools always stay stocked for gap-filling
-                sparse_cats = [
-                    c for c, lst in morning_news_bundle["categories"].items()
-                    if (c == "science" and len(lst) < 72)
-                    or (c == "personal_admin" and len(lst) < 24)
-                    or (c in ("sports", "faith", "culture", "health", "hiking") and len(lst) < 28)
-                    or (c in ("global", "regional", "local_us", "local_eg", "tech") and len(lst) < 40)
-                ]
-                if sparse_cats:
-                    bf_order = (
-                        "ORDER BY edition_date DESC, CASE WHEN rank_position >= 9999 THEN 9999 ELSE rank_position END ASC, relevance_score DESC, id DESC"
-                        if has_rank_cols
-                        else "ORDER BY edition_date DESC, relevance_score DESC, id DESC"
-                    )
-                    bf_rows = cur.execute(
-                        f"""
-                        SELECT id, source_name, title, url, brief_summary, category, language,
-                               authors, venue, cited_by_count, published_at, relevance_score, edition_date{select_extra}
-                        FROM news_items
-                        WHERE edition_date < ? AND edition_date >= date(?, '-3 days') {where_extra}
-                        {bf_order}
-                        """,
-                        (latest_ed, latest_ed),
-                    ).fetchall()
-                    # Prefer newest calendar day, then highest matching percentage, then title A-Z
-                    bf_rows.sort(
-                        key=lambda nr: (
-                            (lambda ts: (
-                                -int(ts // 86400),
-                                -int(nr[11] or 0),
-                                str(nr[2] or "").strip().lower(),
-                                -int(nr[0] or 0),
-                            ))(
-                                _parse_pub_ts(nr[10], nr[12])
-                            )
-                        ),
-                    )
-                    for nr in bf_rows:
-                        cat = nr[5]
-                        bucket = "science" if cat in ("science", "science_latest", "science_sota") else cat
-                        if bucket not in sparse_cats:
-                            continue
-                        target_bf = (
-                            72 if bucket == "science"
-                            else (28 if bucket in ("sports", "faith", "culture", "health", "hiking")
-                            else (24 if bucket == "personal_admin" else min(cat_caps.get(bucket, 48), 48)))
-                        )
-                        if len(morning_news_bundle["categories"][bucket]) < target_bf:
-                            _push_news_row(nr, is_backfill=True)
-
+                # Strict edition_date = latest_ed only (no rolling multi-day backfill)
                 # Sort every (category, topic_tag) subtopic strictly by date (day DESC), matching % (DESC), then title (A-Z)
                 rebuilt_items = []
                 for bname, blist in list(morning_news_bundle["categories"].items()):
@@ -1220,7 +1170,13 @@ def export_public_content(conn: sqlite3.Connection):
                 for r in hk_rows
             ]
             morning_news_bundle["hiking_history"] = hk_history
-            if hk_history:
+            ed_for_hk = morning_news_bundle.get("edition_date")
+            if ed_for_hk:
+                morning_news_bundle["hiking_feature"] = next(
+                    (h for h in hk_history if h.get("edition_date") == ed_for_hk),
+                    None,
+                )
+            elif hk_history:
                 morning_news_bundle["hiking_feature"] = hk_history[0]
         hk_news = list(morning_news_bundle["categories"].get("hiking") or [])
         hk_news.sort(key=_pub_date_match_key)

@@ -2391,20 +2391,8 @@ def build_main_story(conn: sqlite3.Connection, edition_date: str, profile: dict,
         """,
         (edition_date,),
     ).fetchall()
-    if len(rows) < 10:
-        rows = cur.execute(
-            """
-            SELECT id, source_name, title, url, brief_summary, category, topic_tag, published_at, relevance_score, rank_position, edition_date
-            FROM news_items
-            WHERE edition_date >= date(?, '-2 days') AND rank_position < 9999
-              AND language = 'en'
-              AND category IN ('global', 'regional', 'tech', 'health', 'science_latest', 'science_sota', 'local_us')
-            ORDER BY edition_date DESC, rank_position ASC, relevance_score DESC, id DESC
-            LIMIT 60
-            """,
-            (edition_date,),
-        ).fetchall()
     if not rows:
+        print(f"[INFO] No active English items found for {edition_date}; skipping Main Story.")
         return {}
 
     # Score candidates with relevance weighting, profile/org/click affinity, and multi-source cluster boost
@@ -2632,9 +2620,9 @@ def build_hiking_feature(conn: sqlite3.Connection, edition_date: str, api_key: s
         SELECT id, source_name, title, url, brief_summary, topic_tag, published_at, relevance_score, edition_date
         FROM news_items
         WHERE category = 'hiking'
-          AND edition_date >= date(?, '-14 days')
+          AND edition_date = ?
           AND rank_position < 9999
-        ORDER BY edition_date DESC, relevance_score DESC, id DESC
+        ORDER BY relevance_score DESC, id DESC
         LIMIT 80
         """,
         (edition_date,),
