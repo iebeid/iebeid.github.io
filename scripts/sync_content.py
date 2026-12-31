@@ -912,7 +912,7 @@ def export_public_content(conn: sqlite3.Connection):
                     "culture": 40,
                     "personal_admin": 28,
                     "science": 112,
-                    "sports": 28,
+                    "sports": 40,
                     "hiking": 24,
                 }
                 # Global uniqueness sets across ALL categories & Main Story lead

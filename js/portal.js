@@ -17070,6 +17070,7 @@ Return ONLY JSON:
                     const markLoaded = () => {
                         imgEl.classList.add('is-loaded');
                         if (fbEl) fbEl.style.display = 'none';
+                        if (typeof renderMorningSportsWidget === 'function') renderMorningSportsWidget();
                     };
                     if (imgEl.complete && imgEl.naturalWidth > 0) {
                         markLoaded();
@@ -17081,6 +17082,8 @@ Return ONLY JSON:
         };
 
         renderMainStory(mn.main_story || null);
+        // Re-balance Sports Desk headline count against rendered Main Story height
+        renderMorningSportsWidget();
 
         renderContinuousBroadsheet(
             globalEl,
@@ -17227,6 +17230,8 @@ Return ONLY JSON:
     async function fetchLiveEspnScoreboards() {
         const sources = [
             { url: 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard', sport: 'Basketball', league: 'NBA', limit: 4 },
+            { url: 'https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard', sport: 'American Football', league: 'NFL', limit: 4 },
+            { url: 'https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard', sport: 'American Football', league: 'NCAAF', limit: 3 },
             { url: 'https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard', sport: 'Soccer', league: 'EPL', limit: 3 },
             { url: 'https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard', sport: 'Soccer', league: 'UCL', limit: 3 }
         ];
@@ -17258,64 +17263,116 @@ Return ONLY JSON:
             });
         }
 
-        // 1. Live & recent match scoreboards (Soccer & Basketball)
+        // 1. Live & recent match scoreboards (Soccer, Basketball & American Football)
+        const filteredAllScores = _liveSportScores.filter(m => _morningSportsFilter === 'all' || m.sport === _morningSportsFilter);
+        const renderScoreTile = (m) => {
+            const stCls = m.state === 'in' ? 'is-live' : (m.state === 'post' ? 'is-final' : '');
+            const inner = `
+                <div class="np-score-top">
+                    <span>${escapeHtml(m.league)}</span>
+                    <span class="np-score-status ${stCls}">${escapeHtml(m.statusText)}</span>
+                </div>
+                <div class="np-score-line ${m.awayWin ? 'is-win' : ''}"><span>${escapeHtml(m.awayAbbr)}</span><span class="sc">${escapeHtml(m.state === 'pre' ? '-' : m.awayScore)}</span></div>
+                <div class="np-score-line ${m.homeWin ? 'is-win' : ''}"><span>${escapeHtml(m.homeAbbr)}</span><span class="sc">${escapeHtml(m.state === 'pre' ? '-' : m.homeScore)}</span></div>
+            `;
+            return m.url
+                ? `<a class="np-score-tile" href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:block;">${inner}</a>`
+                : `<div class="np-score-tile">${inner}</div>`;
+        };
+        const showScores = _morningSportsFilter === 'all' || _morningSportsFilter === 'Soccer' || _morningSportsFilter === 'Basketball' || _morningSportsFilter === 'American Football';
         if (scoreWrap && scoreGrid) {
-            const showScores = _morningSportsFilter === 'all' || _morningSportsFilter === 'Soccer' || _morningSportsFilter === 'Basketball';
             scoreWrap.classList.toggle('hidden', !showScores);
             if (showScores) {
-                const filteredScores = _liveSportScores.filter(m => _morningSportsFilter === 'all' || m.sport === _morningSportsFilter).slice(0, 6);
-                if (!filteredScores.length) {
+                const initialScores = filteredAllScores.slice(0, 6);
+                if (!initialScores.length) {
                     scoreGrid.innerHTML = `<div class="np-empty" style="grid-column:1/-1;padding:10px 6px;margin-top:2px;font-size:.74rem;">${_liveScoresFetchedAt ? 'No active match scores right now.' : 'Loading live scoreboards...'}</div>`;
                 } else {
-                    scoreGrid.innerHTML = filteredScores.map(m => {
-                        const stCls = m.state === 'in' ? 'is-live' : (m.state === 'post' ? 'is-final' : '');
-                        const inner = `
-                            <div class="np-score-top">
-                                <span>${escapeHtml(m.league)}</span>
-                                <span class="np-score-status ${stCls}">${escapeHtml(m.statusText)}</span>
-                            </div>
-                            <div class="np-score-line ${m.awayWin ? 'is-win' : ''}"><span>${escapeHtml(m.awayAbbr)}</span><span class="sc">${escapeHtml(m.state === 'pre' ? '-' : m.awayScore)}</span></div>
-                            <div class="np-score-line ${m.homeWin ? 'is-win' : ''}"><span>${escapeHtml(m.homeAbbr)}</span><span class="sc">${escapeHtml(m.state === 'pre' ? '-' : m.homeScore)}</span></div>
-                        `;
-                        return m.url
-                            ? `<a class="np-score-tile" href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:block;">${inner}</a>`
-                            : `<div class="np-score-tile">${inner}</div>`;
-                    }).join('');
+                    scoreGrid.innerHTML = initialScores.map(renderScoreTile).join('');
                 }
             }
         }
 
-        // 2. Headlines & tournament results across Soccer, Basketball, Ping Pong & Karate
+        // 2. Headlines & tournament results across Soccer, Basketball, American Football, Ping Pong & Karate
         if (listEl) {
             const mn = getConsolidatedMorningNews();
             const allSports = (mn && mn.categories && Array.isArray(mn.categories.sports)) ? mn.categories.sports : [];
             let chosen = [];
             if (_morningSportsFilter === 'all') {
-                // Balanced round-robin across all 4 sports so none is crowded out
-                const order = ['Soccer', 'Basketball', 'Ping Pong', 'Karate'];
+                // Balanced round-robin across all 5 sports so none is crowded out
+                const order = ['Soccer', 'Basketball', 'American Football', 'Ping Pong', 'Karate'];
                 const bySport = Object.fromEntries(order.map(s => [s, allSports.filter(x => x.topic_tag === s)]));
-                for (let round = 0; round < 3; round++) {
+                const maxRounds = Math.max(0, ...order.map(s => bySport[s].length));
+                for (let round = 0; round < maxRounds; round++) {
                     order.forEach(s => {
                         if (bySport[s][round]) chosen.push(bySport[s][round]);
                     });
                 }
-                chosen = chosen.slice(0, 10);
             } else {
-                chosen = allSports.filter(x => x.topic_tag === _morningSportsFilter).slice(0, 8);
+                chosen = allSports.filter(x => x.topic_tag === _morningSportsFilter);
             }
+
+            const renderSportRow = (it) => {
+                const meta = [it.source_name, formatNewsDisplayDate(it)].filter(Boolean).join(' · ');
+                const idAttr = (it && it.id !== undefined && it.id !== null && it.id !== '')
+                    ? ` data-news-id="${escapeHtml(String(it.id))}"`
+                    : '';
+                return `
+                    <div class="np-sport-row"${idAttr}>
+                        <span class="np-sport-badge">${escapeHtml(it.topic_tag || 'Sports')}</span>
+                        <a href="${escapeHtml(it.url || '#')}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title || '')}</a>
+                        ${meta ? `<div class="np-sport-meta">${escapeHtml(meta)}</div>` : ''}
+                    </div>`;
+            };
 
             if (!chosen.length) {
                 listEl.innerHTML = `<div class="np-empty" style="padding:10px 6px;margin-top:2px;font-size:.74rem;">No ${_morningSportsFilter === 'all' ? 'sports' : escapeHtml(_morningSportsFilter)} headlines cached yet. Run <code>build_morning_news.py</code>.</div>`;
             } else {
-                listEl.innerHTML = chosen.map(it => {
-                    const meta = [it.source_name, it.published_at ? String(it.published_at).slice(0, 16) : ''].filter(Boolean).join(' · ');
-                    return `
-                        <div class="np-sport-row">
-                            <span class="np-sport-badge">${escapeHtml(it.topic_tag || 'Sports')}</span>
-                            <a href="${escapeHtml(it.url || '#')}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title || '')}</a>
-                            ${meta ? `<div class="np-sport-meta">${escapeHtml(meta)}</div>` : ''}
-                        </div>`;
-                }).join('');
+                const mainDesk = document.getElementById('news-main-story-desk');
+                const sidebar = document.getElementById('news-right-sidebar');
+                const canBalance = Boolean(
+                    mainDesk && sidebar
+                    && window.innerWidth >= 1024
+                    && isMorningNewsVisible()
+                    && mainDesk.getBoundingClientRect().height > 200
+                );
+
+                // Register every sports headline for Story Inspector hover popover
+                chosen.forEach(it => {
+                    if (it && it.id != null && typeof _morningNewsItemMap !== 'undefined') {
+                        _morningNewsItemMap.set(String(it.id), it);
+                    }
+                });
+
+                if (!canBalance) {
+                    listEl.innerHTML = chosen.slice(0, 12).map(renderSportRow).join('');
+                } else {
+                    const targetH = mainDesk.getBoundingClientRect().height;
+                    let idx = Math.min(8, chosen.length);
+                    listEl.innerHTML = chosen.slice(0, idx).map(renderSportRow).join('');
+
+                    // Add extra live scoreboard tiles (up to 10) first if sidebar has significant room
+                    if (showScores && scoreGrid && filteredAllScores.length > 6) {
+                        let sIdx = 6;
+                        while (sIdx < Math.min(10, filteredAllScores.length) && sidebar.getBoundingClientRect().height < targetH - 120) {
+                            // Append in pairs to keep the 2-column scoreboard grid visually balanced
+                            const pairEnd = Math.min(10, filteredAllScores.length, sIdx + 2);
+                            const addedHtml = filteredAllScores.slice(sIdx, pairEnd).map(renderScoreTile).join('');
+                            scoreGrid.insertAdjacentHTML('beforeend', addedHtml);
+                            sIdx = pairEnd;
+                        }
+                    }
+
+                    // Dynamically append sports headlines until right sidebar matches Main Story height
+                    while (idx < chosen.length && sidebar.getBoundingClientRect().height < targetH - 28) {
+                        listEl.insertAdjacentHTML('beforeend', renderSportRow(chosen[idx]));
+                        const newH = sidebar.getBoundingClientRect().height;
+                        if (newH > targetH + 38 && idx >= 6) {
+                            if (listEl.lastElementChild) listEl.lastElementChild.remove();
+                            break;
+                        }
+                        idx++;
+                    }
+                }
             }
         }
     }

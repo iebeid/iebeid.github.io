@@ -109,9 +109,11 @@ CORE_SEED_FEEDS = [
     ("STAT News", "https://www.statnews.com/feed/", "rss", "health", "en", "seed"),
     ("KFF Health News", "https://kffhealthnews.org/feed/", "rss", "health", "en", "seed"),
     ("WHO News", "https://news.google.com/rss/search?q=site:who.int/news+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "health", "en", "seed"),
-    # Local Texas News (DFW, Denton & State)
+    # Local Texas News (DFW, Denton, Austin & State)
     ("DFW & North Texas Local News", "https://news.google.com/rss/search?q=(Denton+OR+Dallas+OR+%22Fort+Worth%22+OR+Plano+OR+Texas)+when:3d&hl=en-US&gl=US&ceid=US:en", "rss", "local_us", "en", "seed"),
     ("The Texas Tribune", "https://news.google.com/rss/search?q=site:texastribune.org+when:7d&hl=en-US&gl=US&ceid=US:en", "rss", "local_us", "en", "seed"),
+    ("KXAN Austin", "https://www.kxan.com/feed/", "rss", "local_us", "en", "seed"),
+    ("The Daily Texan", "https://news.google.com/rss/search?q=site:thedailytexan.com+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "local_us", "en", "seed"),
     # Science Conferences, Events & Publishers News
     ("AI & Bioinformatics Conferences (CFP & News)", "https://news.google.com/rss/search?q=(NeurIPS+OR+ICML+OR+ICLR+OR+AAAI+OR+ISMB+OR+RECOMB+OR+MCBIOS+OR+AMIA)+(conference+OR+workshop+OR+%22call+for+papers%22)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "science_events", "en", "seed"),
     ("Academic Publishers & Peer Review News", "https://news.google.com/rss/search?q=(%22Springer+Nature%22+OR+Elsevier+OR+%22Nature+Portfolio%22+OR+Wiley+OR+Frontiers)+(publishing+OR+%22peer+review%22+OR+%22open+access%22+OR+journal)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "science_events", "en", "seed"),
@@ -121,9 +123,10 @@ CORE_SEED_FEEDS = [
     ("Retraction Watch (Publishing & Integrity)", "https://retractionwatch.com/feed/", "rss", "science_events", "en", "seed"),
     # UTF-8 replacement for legacy windows-1256 IslamWeb RSS stub
     ("إسلام ويب (IslamWeb)", "https://news.google.com/rss/search?q=site:islamweb.net/ar+when:7d&hl=ar&gl=EG&ceid=EG:ar", "rss", "local_eg", "ar", "seed"),
-    # Sports Desk RSS Feeds (Soccer, Basketball, Ping Pong, Karate)
+    # Sports Desk RSS Feeds (Soccer, Basketball, American Football, Ping Pong, Karate)
     ("Soccer News & Match Results", "https://news.google.com/rss/search?q=(%22Premier+League%22+OR+%22Champions+League%22+OR+%22Egyptian+Premier+League%22+OR+Al+Ahly+OR+Liverpool+OR+Real+Madrid)+(match+OR+score+OR+wins+OR+beats+OR+result)+when:3d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
     ("Basketball News & NBA Results", "https://news.google.com/rss/search?q=(NBA+OR+EuroLeague+OR+FIBA)+(game+OR+score+OR+wins+OR+beats+OR+result)+when:3d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
+    ("American Football News & NFL/NCAAF Results", "https://news.google.com/rss/search?q=(NFL+OR+%22college+football%22+OR+%22Texas+Longhorns%22+OR+%22Dallas+Cowboys%22)+(game+OR+score+OR+wins+OR+beats+OR+result+OR+playoff+OR+bowl)+when:3d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
     ("Ping Pong & Table Tennis (WTT/ITTF)", "https://news.google.com/rss/search?q=(%22World+Table+Tennis%22+OR+WTT+OR+ITTF+OR+%22table+tennis%22)+(final+OR+match+OR+result+OR+title+OR+champion+OR+tournament)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
     ("Karate News & Tournament Results (WKF)", "https://news.google.com/rss/search?q=(%22World+Karate+Federation%22+OR+WKF+OR+%22Karate+1%22+OR+%22Karate+Combat%22+OR+karate)+(championship+OR+medal+OR+result+OR+final+OR+tournament)+when:14d&hl=en-US&gl=US&ceid=US:en", "rss", "sports", "en", "seed"),
     # Security, Counter-Terrorism & Official Media Sources

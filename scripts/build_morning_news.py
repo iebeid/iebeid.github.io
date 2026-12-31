@@ -123,6 +123,7 @@ SECTION_TOPICS = {
     "sports": [
         "Soccer",
         "Basketball",
+        "American Football",
         "Ping Pong",
         "Karate",
     ],
@@ -862,7 +863,7 @@ Taxonomy categories for news stories:
 - "faith": Islamic scholarship, Quran/Hadith reflections, ethics, Muslim community life, interfaith & world religion news
 - "culture": poetry, verse, literature, book reviews, essays, museums, visual arts, music, film, TV & cultural criticism
 - "science_latest": scholarly research papers, preprints, math/science discoveries, climate/natural sciences, higher ed policy, conferences, events, academic publishing
-- "sports": soccer, basketball, ping pong, karate
+- "sports": soccer, basketball, american football, ping pong, karate
 - "personal_admin": ONLY for "administrative" emails
 
 Unpacking rules for "news_digest" emails:
@@ -1103,6 +1104,8 @@ def enforce_category_and_topic(item: dict, category: str, topic_tag: str) -> tup
             return "sports", "Ping Pong"
         if re.search(r"\b(karate|wkf|kata|kumite)\b", hay):
             return "sports", "Karate"
+        if re.search(r"\b(nfl|super bowl|touchdown|quarterback|college football|ncaaf|cfb|cfp|bowl game|texas longhorns|dallas cowboys|houston texans|cowboys|texans|chiefs|eagles|bills|ravens|49ers|packers|steelers|american football)\b", hay):
+            return "sports", "American Football"
         if re.search(r"\b(nba|basketball|euroleague|fiba|dunk|lakers|celtics|warriors|mavericks|nuggets|bucks|knicks)\b", hay):
             return "sports", "Basketball"
         return "sports", "Soccer"
@@ -1621,7 +1624,7 @@ PRESELECT_CAPS = {
     "culture": 30,
     "personal_admin": 25,
     "science": 60,
-    "sports": 28,
+    "sports": 40,
     "hiking": 24,
 }
 
@@ -1823,7 +1826,7 @@ CATEGORY_TARGETS = {
     "culture": 40,
     "personal_admin": 28,
     "science": 112,
-    "sports": 28,
+    "sports": 40,
     "hiking": 24,
 }
 
@@ -3753,7 +3756,7 @@ def main():
     parser.add_argument("--fetch-email-only", action="store_true", help="Fetch and process only the Gmail inbox source")
     parser.add_argument("--fetch-gnn-only", action="store_true", help="Fetch only exact-keyword Graph Neural Networks research sources")
     parser.add_argument("--fetch-events-only", action="store_true", help="Fetch only science_events and UTF-8 IslamWeb feeds")
-    parser.add_argument("--fetch-sports-only", action="store_true", help="Fetch only sports feeds (Soccer, Basketball, Ping Pong, Karate)")
+    parser.add_argument("--fetch-sports-only", action="store_true", help="Fetch only sports feeds (Soccer, Basketball, American Football, Ping Pong, Karate)")
     parser.add_argument("--fetch-hiking-only", action="store_true", help="Fetch only hiking/trail/outdoor photography feeds and rebuild today's Hiking Feature")
     parser.add_argument("--fetch-faith-culture-only", action="store_true", help="Fetch only Faith & Religion and Culture & Poetry feeds")
     parser.add_argument("--fetch-new-desks-only", action="store_true", help="Fetch newly added Health, Nature, and Local Texas feeds")
