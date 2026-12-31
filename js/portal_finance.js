@@ -3271,14 +3271,19 @@
         if (pill) pill.textContent = `${state.transactions.length} tx • ${state.accounts.length} acct • ${state.assets.length} asset • ${state.debts.length} debt`;
         const curBadge = document.getElementById('fin-base-currency-badge');
         if (curBadge) curBadge.textContent = `${state.baseCurrency} Base`;
+        const entCount = buildConsolidatedEntities(true).length;
         const acctBadge = document.getElementById('nav-accounts-count');
         if (acctBadge) {
-            const entCount = buildConsolidatedEntities(true).length;
             acctBadge.textContent = entCount;
             acctBadge.classList.toggle('hidden', entCount === 0);
         }
+        const entSubBadge = document.getElementById('fin-subtab-entities-count');
+        if (entSubBadge) {
+            entSubBadge.textContent = entCount;
+            entSubBadge.classList.toggle('hidden', entCount === 0);
+        }
         const emptyEl = document.getElementById('fin-empty-state');
-        if (emptyEl) emptyEl.classList.toggle('hidden', state.transactions.length > 0 || activeSubtab === 'import');
+        if (emptyEl) emptyEl.classList.toggle('hidden', state.transactions.length > 0 || activeSubtab === 'import' || activeSubtab === 'entities' || activeSubtab === 'networth');
         const sampleBtn = document.getElementById('fin-load-sample-btn');
         if (sampleBtn) sampleBtn.classList.toggle('hidden', state.transactions.some(t => t.isSample));
     }
@@ -3288,7 +3293,7 @@
         document.querySelectorAll('#tab-finance .fin-subtab').forEach(btn => {
             btn.classList.toggle('active', btn.getAttribute('data-fin-subtab') === sub);
         });
-        ['overview', 'transactions', 'import', 'budgets', 'accounts'].forEach(p => {
+        ['overview', 'transactions', 'import', 'budgets', 'entities', 'networth', 'accounts'].forEach(p => {
             const el = document.getElementById(`fin-pane-${p}`);
             if (el) el.classList.toggle('hidden', p !== sub);
         });
@@ -3299,6 +3304,8 @@
         else if (sub === 'transactions') window.finRenderTransactions();
         else if (sub === 'import') { renderImportPreview(); renderImportHistory(); }
         else if (sub === 'budgets') renderBudgetsAndRules();
+        else if (sub === 'entities' && typeof window.finRenderAccountsTab === 'function') window.finRenderAccountsTab();
+        else if (sub === 'networth') renderNetWorthTab();
         else if (sub === 'accounts') renderAccountsAndRecurring();
     };
 
@@ -3318,11 +3325,9 @@
         if (activeSubtab === 'overview') renderOverview();
         else if (activeSubtab === 'transactions') window.finRenderTransactions();
         else if (activeSubtab === 'budgets') renderBudgetsAndRules();
+        else if (activeSubtab === 'entities' && typeof window.finRenderAccountsTab === 'function') window.finRenderAccountsTab();
+        else if (activeSubtab === 'networth') renderNetWorthTab();
         else if (activeSubtab === 'accounts') renderAccountsAndRecurring();
-        const acctTab = document.getElementById('tab-accounts');
-        if (acctTab && !acctTab.classList.contains('hidden') && typeof window.finRenderAccountsTab === 'function') {
-            window.finRenderAccountsTab();
-        }
     }
 
     function bindDropzone() {

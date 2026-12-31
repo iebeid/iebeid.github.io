@@ -933,7 +933,82 @@
     // -------------------------------------------------------------------------
     // 4. TAB NAVIGATION
     // -------------------------------------------------------------------------
+    let activeSecuritySubtab = 'settings';
+
+    window.switchSecuritySubtab = function (sub) {
+        const target = (sub === 'vault') ? 'vault' : 'settings';
+        activeSecuritySubtab = target;
+        document.querySelectorAll('#tab-security .sec-subtab').forEach(btn => {
+            btn.classList.toggle('active', btn.getAttribute('data-sec-subtab') === target);
+        });
+        const settingsPane = document.getElementById('sec-pane-settings');
+        const vaultPane = document.getElementById('sec-pane-vault');
+        if (settingsPane) settingsPane.classList.toggle('hidden', target !== 'settings');
+        if (vaultPane) vaultPane.classList.toggle('hidden', target !== 'vault');
+    };
+
+    let activeBcSubtab = 'bookmarks';
+
+    window.switchBookmarksContactsSubtab = function (sub) {
+        const target = (sub === 'contacts') ? 'contacts' : 'bookmarks';
+        activeBcSubtab = target;
+        document.querySelectorAll('#tab-bookmarks-contacts .bc-subtab').forEach(btn => {
+            btn.classList.toggle('active', btn.getAttribute('data-bc-subtab') === target);
+        });
+        const bmPane = document.getElementById('bc-pane-bookmarks');
+        const ctPane = document.getElementById('bc-pane-contacts');
+        if (bmPane) bmPane.classList.toggle('hidden', target !== 'bookmarks');
+        if (ctPane) ctPane.classList.toggle('hidden', target !== 'contacts');
+        if (target === 'contacts' && typeof renderYellowPages === 'function') {
+            renderYellowPages();
+        }
+    };
+
+    let activeWorkSubtab = 'projects';
+
+    window.switchWorkSubtab = function (sub) {
+        const target = (sub === 'scratchpad') ? 'scratchpad' : 'projects';
+        activeWorkSubtab = target;
+        document.querySelectorAll('#tab-work .work-subtab').forEach(btn => {
+            btn.classList.toggle('active', btn.getAttribute('data-work-subtab') === target);
+        });
+        const projPane = document.getElementById('work-pane-projects');
+        const scrPane = document.getElementById('work-pane-scratchpad');
+        if (projPane) projPane.classList.toggle('hidden', target !== 'projects');
+        if (scrPane) scrPane.classList.toggle('hidden', target !== 'scratchpad');
+        if (target === 'projects' && typeof window.__initPortalProjectsHub === 'function') {
+            if (!portalProjectsState.unlocked || !portalProjectsState.projects.length) {
+                window.__initPortalProjectsHub();
+            }
+        }
+    };
+
     window.switchTab = function (tabId) {
+        if (tabId === 'tab-settings') {
+            tabId = 'tab-security';
+            window.switchSecuritySubtab('settings');
+        } else if (tabId === 'tab-vault') {
+            tabId = 'tab-security';
+            window.switchSecuritySubtab('vault');
+        } else if (tabId === 'tab-accounts') {
+            tabId = 'tab-finance';
+            if (typeof window.finSwitchSubtab === 'function') window.finSwitchSubtab('entities');
+        } else if (tabId === 'tab-networth') {
+            tabId = 'tab-finance';
+            if (typeof window.finSwitchSubtab === 'function') window.finSwitchSubtab('networth');
+        } else if (tabId === 'tab-bookmarks') {
+            tabId = 'tab-bookmarks-contacts';
+            window.switchBookmarksContactsSubtab('bookmarks');
+        } else if (tabId === 'tab-yellowpages') {
+            tabId = 'tab-bookmarks-contacts';
+            window.switchBookmarksContactsSubtab('contacts');
+        } else if (tabId === 'tab-projects') {
+            tabId = 'tab-work';
+            window.switchWorkSubtab('projects');
+        } else if (tabId === 'tab-scratchpad') {
+            tabId = 'tab-work';
+            window.switchWorkSubtab('scratchpad');
+        }
         document.querySelectorAll('.tab-btn').forEach(btn => {
             if (btn.getAttribute('data-tab') === tabId) {
                 btn.classList.add('active');
@@ -948,6 +1023,15 @@
                 content.classList.add('hidden');
             }
         });
+        if (tabId === 'tab-security') {
+            window.switchSecuritySubtab(activeSecuritySubtab);
+        }
+        if (tabId === 'tab-bookmarks-contacts') {
+            window.switchBookmarksContactsSubtab(activeBcSubtab);
+        }
+        if (tabId === 'tab-work') {
+            window.switchWorkSubtab(activeWorkSubtab);
+        }
         if (tabId === 'tab-projects' && typeof window.__initPortalProjectsHub === 'function') {
             if (!portalProjectsState.unlocked || !portalProjectsState.projects.length) {
                 window.__initPortalProjectsHub();
@@ -4387,8 +4471,10 @@ ${manifest}`;
         document.addEventListener('keydown', (e) => {
             if ((e.ctrlKey && e.key === 'k') || (e.key === '/' && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA')) {
                 e.preventDefault();
-                const tabBmPane = document.getElementById('tab-bookmarks');
-                if (tabBmPane && !tabBmPane.classList.contains('hidden') && tabBmSearch) {
+                const bcTabPane = document.getElementById('tab-bookmarks-contacts');
+                const bcBmPane = document.getElementById('bc-pane-bookmarks');
+                const bmVisible = bcTabPane && !bcTabPane.classList.contains('hidden') && bcBmPane && !bcBmPane.classList.contains('hidden');
+                if (bmVisible && tabBmSearch) {
                     tabBmSearch.focus();
                     tabBmSearch.select();
                 } else if (bmSearch) {
@@ -6481,6 +6567,8 @@ ${manifest}`;
             unreadBadge.classList.toggle('hidden', unreadCount === 0);
         }
         if (navBmCount) navBmCount.textContent = allBms.length;
+        const bcBmSubCount = document.getElementById('bc-subtab-bm-count');
+        if (bcBmSubCount) bcBmSubCount.textContent = allBms.length;
     }
 
     function escapeHtml(str) {
@@ -7470,10 +7558,15 @@ Return ONLY a JSON array of the "id"s of bookmarks that conceptually or semantic
 
     function updateVaultCountBadges(count) {
         const navBadge = document.getElementById('nav-vault-count');
+        const subBadge = document.getElementById('sec-subtab-vault-count');
         const dbCountEl = document.getElementById('vault-db-blob-count');
         if (navBadge) {
             navBadge.textContent = count;
             navBadge.classList.toggle('hidden', count === 0);
+        }
+        if (subBadge) {
+            subBadge.textContent = count;
+            subBadge.classList.toggle('hidden', count === 0);
         }
         if (dbCountEl) dbCountEl.textContent = count;
     }
