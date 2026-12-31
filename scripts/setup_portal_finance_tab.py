@@ -764,6 +764,9 @@ TABS_AND_MODALS_HTML = """<!-- PORTAL_FINANCE_TAB_START -->
         <p class="text-xs text-slate-400">Automatically identifies every company, vendor, employer, bank, and counterparty from your transactions — consolidating new activity into each entity account with persistent notes, aliases, and reference IDs.</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
+        <button type="button" onclick="window.finAutoConsolidateEntities()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shadow">
+          <i class="fas fa-magic"></i> Auto-Consolidate
+        </button>
         <button type="button" onclick="window.finOpenEntityModal()" class="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center gap-1.5 shadow">
           <i class="fas fa-plus"></i> New Entity
         </button>

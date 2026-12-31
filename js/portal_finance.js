@@ -347,43 +347,101 @@
     function cleanMerchantName(raw) {
         let s = String(raw || '').trim();
         if (!s) return 'Unknown Merchant';
-        // Common payment processor prefixes
-        s = s.replace(/^(POS|DEBIT|CREDIT|ACH|CHECKCARD|PURCHASE|RECURRING|DBT CRD|CRD|VISA|MASTERCARD|SQ\s*\*|TST\s*\*|PAYPAL\s*\*|SP\s+|PP\s*\*|BT\s*\*|IN\s*\*|DD\s*\*)\s*/i, '');
-        // Known noisy giants
-        if (/amzn|amazon\.com|amazon mktp/i.test(s) && !/prime video|amazon prime/i.test(s)) return 'Amazon';
-        if (/amazon prime|prime video/i.test(s)) return 'Amazon Prime';
-        if (/uber\s*\*?\s*eats/i.test(s)) return 'Uber Eats';
-        if (/uber\s*\*?\s*trip|\buber\b/i.test(s)) return 'Uber';
-        if (/lyft/i.test(s)) return 'Lyft';
-        if (/doordash/i.test(s)) return 'DoorDash';
-        if (/wholefds|whole foods/i.test(s)) return 'Whole Foods';
-        if (/trader joe/i.test(s)) return "Trader Joe's";
-        if (/starbucks/i.test(s)) return 'Starbucks';
-        if (/netflix/i.test(s)) return 'Netflix';
-        if (/spotify/i.test(s)) return 'Spotify';
-        if (/apple\.com\/bill/i.test(s)) return 'Apple Services';
-        if (/google\s*\*\s*/i.test(s)) s = s.replace(/^google\s*\*\s*/i, 'Google ');
-        if (/costco\s+gas/i.test(s)) return 'Costco Gas';
-        if (/costco/i.test(s)) return 'Costco';
-        if (/h-?e-?b\b/i.test(s)) return 'H-E-B';
-        if (/kroger/i.test(s)) return 'Kroger';
-        if (/walmart/i.test(s)) return 'Walmart';
-        if (/target\b/i.test(s)) return 'Target';
-        if (/chipotle/i.test(s)) return 'Chipotle';
-        if (/chick-?fil-?a/i.test(s)) return 'Chick-fil-A';
-        if (/t-mobile/i.test(s)) return 'T-Mobile';
-        if (/openai|chatgpt/i.test(s)) return 'OpenAI';
-        if (/anthropic|claude/i.test(s)) return 'Anthropic';
-        // Strip transaction IDs, store numbers, dates, URLs, trailing US state codes
+        // Strip leading bank/ACH/card noise & trailing DES:/ID:/INDN:/CO ID: blocks
+        s = s.replace(/\b(DES|ID|INDN|CO\s*ID|PPD|CCD|WEB|TEL|TRACE|REF|CONF)\s*[:#]\s*[A-Z0-9\-*]+/gi, ' ');
+        s = s.replace(/^(POS|DEBIT|CREDIT|ACH\s+DEBIT|ACH\s+CREDIT|ACH\s+DEPOSIT|ACH|DIRECT\s+DEP(?:OSIT)?|CHECKCARD|PURCHASE|RECURRING\s+PAYMENT|RECURRING|DBT\s+CRD|CRD\s+PURCHASE|CRD|VISA|MASTERCARD|EXTRNL|ONLINE\s+PMT|SQ\s*\*|TST\s*\*|PAYPAL\s*\*|SP\s+|PP\s*\*|BT\s*\*|IN\s*\*|DD\s*\*|IC\s*\*|PMNT\s+SENT)\s*/i, '');
+        const check = s.toLowerCase();
+
+        // Canonical known entities (prevents multi-statement / ACH fragmentation!)
+        if (/\btwu\b|texas\s+woman'?s|texas\s+woman\s+s|tx\s+woman'?s|tx\s+womans|texas\s+womans\s+univ/i.test(check)) return "Texas Woman's University";
+        if (/amzn|amazon\.com|amazon\s+mktp|amazon\s+retail|amazon\s+digital|amazon\s+web|aws\b/i.test(check) && !/prime\s+video|amazon\s+prime/i.test(check)) return 'Amazon';
+        if (/amazon\s+prime|prime\s+video/i.test(check)) return 'Amazon Prime';
+        if (/uber\s*\*?\s*eats/i.test(check)) return 'Uber Eats';
+        if (/uber\s*\*?\s*trip|\buber\b/i.test(check)) return 'Uber';
+        if (/\blyft\b/i.test(check)) return 'Lyft';
+        if (/doordash/i.test(check)) return 'DoorDash';
+        if (/wholefds|whole\s+foods/i.test(check)) return 'Whole Foods';
+        if (/trader\s+joe/i.test(check)) return "Trader Joe's";
+        if (/starbucks/i.test(check)) return 'Starbucks';
+        if (/netflix/i.test(check)) return 'Netflix';
+        if (/spotify/i.test(check)) return 'Spotify';
+        if (/apple\.com\/bill|itunes|icloud/i.test(check)) return 'Apple';
+        if (/google\s*\*?\s*(one|cloud|workspace|fiber|play|store|youtube)?/i.test(check) && /google/i.test(check)) {
+            if (/youtube/i.test(check)) return 'YouTube';
+            if (/google\s+fiber/i.test(check)) return 'Google Fiber';
+            if (/google\s+cloud/i.test(check)) return 'Google Cloud';
+            return 'Google';
+        }
+        if (/costco\s+gas/i.test(check)) return 'Costco Gas';
+        if (/costco/i.test(check)) return 'Costco';
+        if (/sam'?s\s+club/i.test(check)) return "Sam's Club";
+        if (/\bh-?e-?b\b/i.test(check)) return 'H-E-B';
+        if (/kroger/i.test(check)) return 'Kroger';
+        if (/walmart|wal-mart/i.test(check)) return 'Walmart';
+        if (/\btarget\b/i.test(check)) return 'Target';
+        if (/\baldi\b/i.test(check)) return 'Aldi';
+        if (/sprouts/i.test(check)) return 'Sprouts';
+        if (/carrefour/i.test(check)) return 'Carrefour';
+        if (/chipotle/i.test(check)) return 'Chipotle';
+        if (/chick-?fil-?a/i.test(check)) return 'Chick-fil-A';
+        if (/panera/i.test(check)) return 'Panera Bread';
+        if (/mcdonald/i.test(check)) return "McDonald's";
+        if (/dutch\s+bros/i.test(check)) return 'Dutch Bros';
+        if (/t-mobile|tmobile/i.test(check)) return 'T-Mobile';
+        if (/verizon/i.test(check)) return 'Verizon';
+        if (/\bat&t\b|\batt\b/i.test(check)) return 'AT&T';
+        if (/txu\s+energy/i.test(check)) return 'TXU Energy';
+        if (/reliant\s+energy/i.test(check)) return 'Reliant Energy';
+        if (/atmos\s+energy/i.test(check)) return 'Atmos Energy';
+        if (/frontier\s+(comm|fiber|net)/i.test(check) || /\bfrontier\b/i.test(check)) return 'Frontier';
+        if (/spectrum/i.test(check)) return 'Spectrum';
+        if (/city\s+of\s+denton/i.test(check)) return 'City of Denton';
+        if (/openai|chatgpt/i.test(check)) return 'OpenAI';
+        if (/anthropic|claude/i.test(check)) return 'Anthropic';
+        if (/github/i.test(check)) return 'GitHub';
+        if (/microsoft|msft/i.test(check)) return 'Microsoft';
+        if (/adobe/i.test(check)) return 'Adobe';
+        if (/\bchase\b|jpmorgan/i.test(check)) return 'Chase';
+        if (/capital\s*one|capone/i.test(check)) return 'Capital One';
+        if (/bank\s+of\s+america|\bbofa\b|bk\s+of\s+amer/i.test(check)) return 'Bank of America';
+        if (/citibank|citicard|\bciti\s+(autopay|card|bank|epay)/i.test(check)) return 'Citi';
+        if (/\bamex\b|american\s+express/i.test(check)) return 'American Express';
+        if (/wells\s+fargo/i.test(check)) return 'Wells Fargo';
+        if (/discover\s+(e-?payment|card|bank|autopay)/i.test(check)) return 'Discover';
+        if (/national\s+bank\s+of\s+egypt|alahly|\bnbe\b/i.test(check)) return 'National Bank of Egypt';
+        if (/fidelity/i.test(check)) return 'Fidelity';
+        if (/robinhood/i.test(check)) return 'Robinhood';
+        if (/\btiaa\b/i.test(check)) return 'TIAA';
+        if (/upstart/i.test(check)) return 'Upstart';
+        if (/earnin/i.test(check)) return 'Earnin';
+        if (/geico/i.test(check)) return 'GEICO';
+        if (/state\s+farm/i.test(check)) return 'State Farm';
+        if (/progressive/i.test(check)) return 'Progressive';
+        if (/\bcvs\b/i.test(check)) return 'CVS Pharmacy';
+        if (/walgreens/i.test(check)) return 'Walgreens';
+        if (/\bshell\b/i.test(check)) return 'Shell';
+        if (/exxon|mobil/i.test(check)) return 'ExxonMobil';
+        if (/chevron/i.test(check)) return 'Chevron';
+        if (/buc-?ee/i.test(check)) return "Buc-ee's";
+        if (/racetrac/i.test(check)) return 'RaceTrac';
+        if (/quiktrip/i.test(check)) return 'QuikTrip';
+        if (/american\s+air/i.test(check)) return 'American Airlines';
+        if (/united\s+air/i.test(check)) return 'United Airlines';
+        if (/delta\s+air/i.test(check)) return 'Delta Air Lines';
+        if (/southwest\s+air/i.test(check)) return 'Southwest Airlines';
+        if (/egyptair/i.test(check)) return 'EgyptAir';
+
+        // Strip transaction IDs, store numbers, dates, phone numbers, trailing payment suffixes & US states
         s = s.replace(/\b[A-Z0-9]{6,}\*[A-Z0-9]+\b/gi, '');
         s = s.replace(/#\s*\d+/g, '');
         s = s.replace(/\b\d{2}\/\d{2}(\/\d{2,4})?\b/g, '');
         s = s.replace(/\b\d{3}-\d{3}-\d{4}\b/g, '');
-        s = s.replace(/\s+\d{4,}\b/g, '');
+        s = s.replace(/\s+\d{3,}\b/g, '');
+        s = s.replace(/\b(payroll|direct\s+dep(?:osit)?|autopay|e-?payment|mobile\s+pmt|online\s+pmt|bill\s+pay|payment|thank\s+you|pmt|deposit|transfer|credit|debit|ach|pos|mkt|store|branch|denton|dallas|austin|seattle)\b/gi, ' ');
         s = s.replace(/\b(TX|CA|NY|FL|IL|WA|MA|GA|VA|CO|NC|AZ|OH|PA|MI|NJ|US|USA)\s*$/i, '');
-        s = s.replace(/\s{2,}/g, ' ').replace(/^[\s\-*]+|[\s\-*]+$/g, '');
+        s = s.replace(/\.com\b|\.net\b|\.org\b/gi, '');
+        s = s.replace(/\s{2,}/g, ' ').replace(/^[\s\-*.,]+|[\s\-*.,]+$/g, '');
         if (!s) return String(raw).trim().slice(0, 42);
-        // Title case if ALL CAPS
         if (s === s.toUpperCase() && /[A-Z]/.test(s)) {
             s = s.toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase());
         }
@@ -3300,9 +3358,109 @@
         archived: { label: 'Archived', cls: 'bg-slate-900 text-slate-500 border-slate-800' },
     };
 
+    const ENTITY_NOISE_TOKENS = new Set([
+        'the', 'of', 'and', 'inc', 'llc', 'ltd', 'corp', 'co', 'company', 'services', 'service',
+        'payroll', 'direct', 'dep', 'deposit', 'payment', 'pmt', 'autopay', 'epay', 'epayment', 'bill',
+        'online', 'mobile', 'web', 'pos', 'ach', 'debit', 'credit', 'purchase', 'recurring', 'card',
+        'transfer', 'xfer', 'withdraw', 'withdrawal', 'fee', 'refund', 'return', 'bursar', 'parking',
+        'bookstore', 'store', 'branch', 'mkt', 'market', 'shop', 'checkcard', 'visa', 'mastercard',
+        'denton', 'dallas', 'austin', 'houston', 'seattle', 'tx', 'ca', 'ny', 'fl', 'il', 'wa', 'us', 'usa',
+        's', 'u', 'n', 'e', 'w', 'com', 'net', 'org', 'www', 'des', 'id', 'indn', 'ccd', 'ppd', 'tel',
+    ]);
+
+    const ENTITY_TOKEN_ABBR = {
+        univ: 'university',
+        uni: 'university',
+        tx: 'texas',
+        womans: 'woman',
+        womens: 'women',
+        dept: 'department',
+        mgmt: 'management',
+        natl: 'national',
+        intl: 'international',
+        mkt: 'market',
+        st: 'saint',
+        comm: 'communications',
+        ins: 'insurance',
+        insur: 'insurance',
+        elec: 'electric',
+        util: 'utility',
+        pharm: 'pharmacy',
+        med: 'medical',
+        hosp: 'hospital',
+        hlth: 'health',
+        acad: 'academic',
+        assoc: 'association',
+        govt: 'government',
+        tech: 'technology',
+        sys: 'systems',
+        svcs: 'services',
+        grp: 'group',
+        fin: 'financial',
+        bk: 'bank',
+    };
+
+    function extractEntityTokens(rawName) {
+        const cleaned = String(rawName || '')
+            .replace(/['’`]/g, '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim();
+        if (!cleaned) return [];
+        const out = [];
+        const seen = new Set();
+        cleaned.split(/\s+/).forEach(tok => {
+            if (!tok || /^\d+$/.test(tok)) return;
+            const expanded = ENTITY_TOKEN_ABBR[tok] || tok;
+            if (ENTITY_NOISE_TOKENS.has(expanded) || ENTITY_NOISE_TOKENS.has(tok)) return;
+            if (expanded.length < 2) return;
+            if (!seen.has(expanded)) { seen.add(expanded); out.push(expanded); }
+        });
+        return out;
+    }
+
     function slugifyEntityKey(name) {
-        const s = normalizeForFingerprint(name).replace(/\s+/g, '_');
+        const canon = cleanMerchantName(name);
+        const tokens = extractEntityTokens(canon);
+        if (tokens.length) return tokens.slice(0, 4).join('_');
+        const s = normalizeForFingerprint(canon).replace(/\s+/g, '_');
         return s || 'unknown_entity';
+    }
+
+    function entityTokenSimilarity(toksA, toksB) {
+        if (!toksA.length || !toksB.length) return 0;
+        const setA = new Set(toksA);
+        const setB = new Set(toksB);
+        let inter = 0;
+        setA.forEach(t => { if (setB.has(t)) inter++; });
+        if (inter === 0) return 0;
+        const union = setA.size + setB.size - inter;
+        const jaccard = inter / union;
+        const minLen = Math.min(setA.size, setB.size);
+        const subsetRatio = inter / minLen;
+        // Exact subset with 2+ meaningful words (e.g. "texas woman university" ⊂ "texas woman university tuition")
+        if (inter >= 2 && subsetRatio === 1) return Math.max(jaccard, 0.85);
+        // Shared leading brand prefix (e.g. same first 2 tokens)
+        if (inter >= 2 && toksA[0] === toksB[0] && toksA[1] === toksB[1]) return Math.max(jaccard, 0.82);
+        return jaccard;
+    }
+
+    function pickBestEntityName(names) {
+        const clean = names.filter(Boolean).map(n => n.trim()).filter(Boolean);
+        if (!clean.length) return 'Unknown Entity';
+        // Prefer canonical known names with no ALL-CAPS and shortest clean length >= 4
+        clean.sort((a, b) => {
+            const score = s => {
+                let sc = 0;
+                if (s === s.toUpperCase() && /[A-Z]{3}/.test(s)) sc += 20; // penalize ALL CAPS
+                if (/\d{3,}/.test(s)) sc += 15; // penalize long numbers
+                if (/[*#]/.test(s)) sc += 10;
+                sc += s.length * 0.2;
+                return sc;
+            };
+            return score(a) - score(b);
+        });
+        return clean[0];
     }
 
     function inferEntityRole(rec) {
@@ -3318,33 +3476,61 @@
         return 'vendor';
     }
 
-    function matchTxToEntityKey(tx, aliasIndex) {
+    function matchTxToEntityKey(tx, aliasIndex, clusterTokens) {
+        const canonMerch = cleanMerchantName(tx.merchant || tx.originalDescription || tx.description || '');
         const merchNorm = normalizeForFingerprint(tx.merchant || '');
+        const canonNorm = normalizeForFingerprint(canonMerch);
         const descNorm = normalizeForFingerprint(tx.originalDescription || tx.description || '');
 
-        // 1. Exact alias hit (fastest & highest confidence)
-        if (merchNorm && aliasIndex.exact.has(merchNorm)) return aliasIndex.exact.get(merchNorm);
-        if (descNorm && aliasIndex.exact.has(descNorm)) return aliasIndex.exact.get(descNorm);
+        // 1. Exact alias hit on saved profiles (highest priority)
+        if (merchNorm && aliasIndex.exact.has(merchNorm)) return { key: aliasIndex.exact.get(merchNorm), canonMerch };
+        if (canonNorm && aliasIndex.exact.has(canonNorm)) return { key: aliasIndex.exact.get(canonNorm), canonMerch };
+        if (descNorm && aliasIndex.exact.has(descNorm)) return { key: aliasIndex.exact.get(descNorm), canonMerch };
 
-        // 2. Substring alias match for manually configured aliases (longest alias wins)
+        // 2. Substring alias match for manually configured aliases / entity names (longest wins)
         for (const entry of aliasIndex.substrings) {
-            if ((merchNorm && merchNorm.includes(entry.aliasNorm)) || (descNorm && descNorm.includes(entry.aliasNorm))) {
-                return entry.key;
+            if ((merchNorm && merchNorm.includes(entry.aliasNorm)) || (canonNorm && canonNorm.includes(entry.aliasNorm)) || (descNorm && descNorm.includes(entry.aliasNorm))) {
+                return { key: entry.key, canonMerch };
             }
         }
 
-        // 3. Automatic slug from cleaned merchant name
-        return slugifyEntityKey(tx.merchant || tx.originalDescription || 'Unknown Entity');
+        // 3. Canonical slug hit on existing cluster
+        const slug = slugifyEntityKey(canonMerch);
+        if (clusterTokens.has(slug)) return { key: slug, canonMerch };
+
+        // 4. Automatic fuzzy token clustering (groups variants like "Texas Womans Univ" + "Texas Woman's University")
+        const toks = extractEntityTokens(canonMerch);
+        if (toks.length >= 1) {
+            let bestKey = null;
+            let bestSim = 0;
+            clusterTokens.forEach((existingToks, existingKey) => {
+                const sim = entityTokenSimilarity(toks, existingToks);
+                if (sim >= 0.65 && sim > bestSim) {
+                    bestSim = sim;
+                    bestKey = existingKey;
+                }
+            });
+            if (bestKey) return { key: bestKey, canonMerch };
+        }
+
+        clusterTokens.set(slug, toks);
+        return { key: slug, canonMerch };
     }
 
     function buildConsolidatedEntities(includeTransfers) {
         const profiles = state.entities || {};
         const aliasIndex = { exact: new Map(), substrings: [] };
+        const clusterTokens = new Map();
 
         Object.entries(profiles).forEach(([key, prof]) => {
             if (!prof) return;
-            aliasIndex.exact.set(slugifyEntityKey(prof.name || key).replace(/_/g, ' '), key);
-            aliasIndex.exact.set(normalizeForFingerprint(prof.name || key), key);
+            const nameNorm = normalizeForFingerprint(prof.name || key);
+            if (nameNorm) {
+                aliasIndex.exact.set(nameNorm, key);
+                if (nameNorm.length >= 4) aliasIndex.substrings.push({ aliasNorm: nameNorm, key });
+            }
+            aliasIndex.exact.set(key.replace(/_/g, ' '), key);
+            clusterTokens.set(key, extractEntityTokens(prof.name || key));
             (prof.aliases || []).forEach(a => {
                 const norm = normalizeForFingerprint(a);
                 if (!norm) return;
@@ -3374,6 +3560,7 @@
                 notesLog: (prof && Array.isArray(prof.notesLog)) ? [...prof.notesLog] : [],
                 manualAliases: (prof && Array.isArray(prof.aliases)) ? [...prof.aliases] : [],
                 rawAliases: new Set(),
+                cleanNamesSeen: new Set(),
                 spent: 0,
                 received: 0,
                 net: 0,
@@ -3398,11 +3585,11 @@
             if (prof && !prof._deleted) ensureRecord(key, prof.name);
         });
 
-        // Consolidate ALL transactions into entities automatically
+        // Consolidate ALL transactions into entities automatically (canonical + fuzzy token clustering)
         state.transactions.forEach(tx => {
             if (!includeTransfers && tx.type === 'transfer') return;
-            const key = matchTxToEntityKey(tx, aliasIndex);
-            const rec = ensureRecord(key, tx.merchant || cleanMerchantName(tx.originalDescription || tx.description));
+            const { key, canonMerch } = matchTxToEntityKey(tx, aliasIndex, clusterTokens);
+            const rec = ensureRecord(key, canonMerch);
             rec.isManualOnly = false;
             const amt = convertToBase(tx.amount, tx.currency);
             if (amt < 0) rec.spent += Math.abs(amt);
@@ -3422,10 +3609,14 @@
             if (tx.category) rec.categories.add(tx.category);
             (tx.labels || []).forEach(l => rec.labels.add(l));
             if (tx.merchant) rec.rawAliases.add(tx.merchant);
+            if (canonMerch) rec.cleanNamesSeen.add(canonMerch);
             rec.txs.push(tx);
         });
 
         const list = Array.from(map.values()).map(rec => {
+            if (!rec.profile && rec.cleanNamesSeen.size > 0) {
+                rec.name = pickBestEntityName(Array.from(rec.cleanNamesSeen));
+            }
             if (!rec.role) rec.role = inferEntityRole(rec);
             rec.avg = rec.count > 0 ? rec.volume / rec.count : 0;
             rec.isRecurring = rec.months.size >= 2;
@@ -3437,6 +3628,35 @@
 
         return list;
     }
+
+    window.finAutoConsolidateEntities = function () {
+        const beforeCount = new Set(state.transactions.map(t => normalizeForFingerprint(t.merchant || ''))).size;
+        let updatedTx = 0;
+        state.transactions.forEach(tx => {
+            const clean = cleanMerchantName(tx.originalDescription || tx.description || tx.merchant);
+            if (clean && clean !== tx.merchant) {
+                tx.merchant = clean;
+                tx.description = clean;
+                updatedTx++;
+            }
+        });
+        const entities = buildConsolidatedEntities(true);
+        // Save canonical profiles & aliases only for entities with 2+ variants (preserves all existing notes!)
+        let mergedGroups = 0;
+        entities.forEach(ent => {
+            if (ent.allAliases.length > 1) {
+                const prof = ensureEntityProfile(ent.key, ent);
+                if (!prof.name) prof.name = ent.name;
+                prof.aliases = Array.from(new Set([...(prof.aliases || []), ...ent.allAliases]));
+                prof.updatedAt = new Date().toISOString();
+                mergedGroups++;
+            }
+        });
+        saveState();
+        renderAllFinance();
+        window.finRenderAccountsTab();
+        toast(`Auto-consolidated ${beforeCount} raw merchant name(s) → ${entities.length} clean entities (${updatedTx} tx updated, ${mergedGroups} multi-alias group(s) locked in)!`);
+    };
 
     function ensureEntityProfile(key, fallbackRec) {
         if (!state.entities || typeof state.entities !== 'object') state.entities = {};
