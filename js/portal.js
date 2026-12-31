@@ -959,6 +959,12 @@
         if (tabId === 'tab-yellowpages' && typeof renderYellowPages === 'function') {
             renderYellowPages();
         }
+        if (tabId === 'tab-finance' && typeof window.__onFinanceTabShown === 'function') {
+            window.__onFinanceTabShown();
+        }
+        if (tabId === 'tab-networth' && typeof window.__onNetWorthTabShown === 'function') {
+            window.__onNetWorthTabShown();
+        }
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
 
@@ -6349,6 +6355,7 @@ ${manifest}`;
             scratches: JSON.parse(localStorage.getItem(SCRATCHES_DB_KEY) || '[]'),
             active_scratch: localStorage.getItem(SCRATCHPAD_KEY) || '',
             yellow_pages: typeof getYellowPages === 'function' ? getYellowPages() : [],
+            finance_state: typeof window.__getPortalFinanceState === 'function' ? window.__getPortalFinanceState() : null,
         };
         const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -6392,6 +6399,9 @@ ${manifest}`;
             if (Array.isArray(payload.tasks)) localStorage.setItem(TASKS_KEY, JSON.stringify(payload.tasks));
             if (Array.isArray(payload.scratches)) localStorage.setItem(SCRATCHES_DB_KEY, JSON.stringify(payload.scratches));
             if (Array.isArray(payload.yellow_pages)) localStorage.setItem(YELLOW_PAGES_KEY, JSON.stringify(payload.yellow_pages));
+            if (payload.finance_state && typeof window.__setPortalFinanceState === 'function') {
+                window.__setPortalFinanceState(payload.finance_state);
+            }
             if (typeof payload.active_scratch === 'string') {
                 localStorage.setItem(SCRATCHPAD_KEY, payload.active_scratch);
                 localStorage.setItem(BULLETIN_NOTES_KEY, JSON.stringify(parseTextIntoBulletinNotes(payload.active_scratch)));
