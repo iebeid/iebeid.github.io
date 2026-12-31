@@ -156,12 +156,14 @@
             assets: [],
             debts: [],
             netWorthSnapshots: [],
+            entities: {},
             updatedAt: new Date().toISOString(),
         };
     }
 
     let state = loadState();
     let activeSubtab = 'overview';
+    let selectedEntityKey = null;
     let txSortField = 'date';
     let txSortDir = 'desc';
     let txPage = 1;
@@ -189,6 +191,7 @@
                 assets: Array.isArray(parsed.assets) ? parsed.assets : [],
                 debts: Array.isArray(parsed.debts) ? parsed.debts : [],
                 netWorthSnapshots: Array.isArray(parsed.netWorthSnapshots) ? parsed.netWorthSnapshots : [],
+                entities: (parsed.entities && typeof parsed.entities === 'object' && !Array.isArray(parsed.entities)) ? parsed.entities : {},
             });
         } catch (e) {
             console.warn('[FinanceHub] Failed to parse localStorage state:', e);
@@ -3210,6 +3213,12 @@
         if (pill) pill.textContent = `${state.transactions.length} tx • ${state.accounts.length} acct • ${state.assets.length} asset • ${state.debts.length} debt`;
         const curBadge = document.getElementById('fin-base-currency-badge');
         if (curBadge) curBadge.textContent = `${state.baseCurrency} Base`;
+        const acctBadge = document.getElementById('nav-accounts-count');
+        if (acctBadge) {
+            const entCount = buildConsolidatedEntities(true).length;
+            acctBadge.textContent = entCount;
+            acctBadge.classList.toggle('hidden', entCount === 0);
+        }
         const emptyEl = document.getElementById('fin-empty-state');
         if (emptyEl) emptyEl.classList.toggle('hidden', state.transactions.length > 0 || activeSubtab === 'import');
         const sampleBtn = document.getElementById('fin-load-sample-btn');
@@ -3252,6 +3261,10 @@
         else if (activeSubtab === 'transactions') window.finRenderTransactions();
         else if (activeSubtab === 'budgets') renderBudgetsAndRules();
         else if (activeSubtab === 'accounts') renderAccountsAndRecurring();
+        const acctTab = document.getElementById('tab-accounts');
+        if (acctTab && !acctTab.classList.contains('hidden') && typeof window.finRenderAccountsTab === 'function') {
+            window.finRenderAccountsTab();
+        }
     }
 
     function bindDropzone() {
@@ -3266,9 +3279,714 @@
         });
     }
 
+    // -------------------------------------------------------------------------
+    // 14.5 ACCOUNTS & ENTITIES (CORPORATE ACCOUNTS DEPT / AP & AR LEDGER)
+    // -------------------------------------------------------------------------
+    const ENTITY_ROLE_META = {
+        vendor: { label: 'Vendor', color: '#f43f5e', icon: 'fa-store' },
+        employer: { label: 'Employer / Income', color: '#10b981', icon: 'fa-briefcase' },
+        utility: { label: 'Utility / Sub', color: '#38bdf8', icon: 'fa-bolt' },
+        bank: { label: 'Bank / Financial', color: '#a855f7', icon: 'fa-university' },
+        client: { label: 'Client / Customer', color: '#2dd4bf', icon: 'fa-user-tie' },
+        person: { label: 'Person / Family', color: '#f59e0b', icon: 'fa-user' },
+        government: { label: 'Gov / Tax', color: '#6366f1', icon: 'fa-landmark' },
+        other: { label: 'Other', color: '#94a3b8', icon: 'fa-building' },
+    };
+
+    const ENTITY_STATUS_META = {
+        active: { label: 'Active', cls: 'bg-slate-800 text-slate-300 border-slate-700' },
+        vip: { label: 'VIP / Key', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40' },
+        watch: { label: 'Watch', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40' },
+        archived: { label: 'Archived', cls: 'bg-slate-900 text-slate-500 border-slate-800' },
+    };
+
+    function slugifyEntityKey(name) {
+        const s = normalizeForFingerprint(name).replace(/\s+/g, '_');
+        return s || 'unknown_entity';
+    }
+
+    function inferEntityRole(rec) {
+        const cats = Array.from(rec.categories);
+        const hay = `${rec.name} ${cats.join(' ')}`.toLowerCase();
+        if (cats.some(c => c === 'Salary & Payroll') || /payroll|direct dep|university|twu/.test(hay)) return 'employer';
+        if (cats.some(c => c === 'Taxes') || /\birs\b|treasury|city of |dmv|tax/.test(hay)) return 'government';
+        if (cats.some(c => c === 'Transfers & Card Payments' || c === 'Investments & Savings' || c === 'Loan & Debt Payments') || /chase|capital one|bank of america|citi|amex|discover|wells fargo|fidelity|robinhood|tiaa|upstart|nbe|alahly|autopay/.test(hay)) return 'bank';
+        if (cats.some(c => c === 'Utilities & Internet' || c === 'Phone & Mobile' || c === 'Subscriptions & Software' || c === 'Insurance')) return 'utility';
+        if (cats.some(c => c === 'Freelance & Consulting')) return 'client';
+        if (/zelle|venmo|cash app|remit/.test(hay) && rec.received > 0 && rec.spent > 0) return 'person';
+        if (rec.received > 0 && rec.spent === 0) return 'employer';
+        return 'vendor';
+    }
+
+    function matchTxToEntityKey(tx, aliasIndex) {
+        const merchNorm = normalizeForFingerprint(tx.merchant || '');
+        const descNorm = normalizeForFingerprint(tx.originalDescription || tx.description || '');
+
+        // 1. Exact alias hit (fastest & highest confidence)
+        if (merchNorm && aliasIndex.exact.has(merchNorm)) return aliasIndex.exact.get(merchNorm);
+        if (descNorm && aliasIndex.exact.has(descNorm)) return aliasIndex.exact.get(descNorm);
+
+        // 2. Substring alias match for manually configured aliases (longest alias wins)
+        for (const entry of aliasIndex.substrings) {
+            if ((merchNorm && merchNorm.includes(entry.aliasNorm)) || (descNorm && descNorm.includes(entry.aliasNorm))) {
+                return entry.key;
+            }
+        }
+
+        // 3. Automatic slug from cleaned merchant name
+        return slugifyEntityKey(tx.merchant || tx.originalDescription || 'Unknown Entity');
+    }
+
+    function buildConsolidatedEntities(includeTransfers) {
+        const profiles = state.entities || {};
+        const aliasIndex = { exact: new Map(), substrings: [] };
+
+        Object.entries(profiles).forEach(([key, prof]) => {
+            if (!prof) return;
+            aliasIndex.exact.set(slugifyEntityKey(prof.name || key).replace(/_/g, ' '), key);
+            aliasIndex.exact.set(normalizeForFingerprint(prof.name || key), key);
+            (prof.aliases || []).forEach(a => {
+                const norm = normalizeForFingerprint(a);
+                if (!norm) return;
+                aliasIndex.exact.set(norm, key);
+                if (norm.length >= 3) {
+                    aliasIndex.substrings.push({ aliasNorm: norm, key });
+                }
+            });
+        });
+        aliasIndex.substrings.sort((a, b) => b.aliasNorm.length - a.aliasNorm.length);
+
+        const map = new Map();
+        const ensureRecord = (key, fallbackName) => {
+            if (map.has(key)) return map.get(key);
+            const prof = profiles[key] || null;
+            const rec = {
+                key,
+                name: (prof && prof.name) ? prof.name : (fallbackName || key.replace(/_/g, ' ')),
+                profile: prof,
+                role: (prof && prof.role) ? prof.role : null,
+                status: (prof && prof.status) ? prof.status : 'active',
+                refNumber: (prof && prof.refNumber) || '',
+                contact: (prof && prof.contact) || '',
+                website: (prof && prof.website) || '',
+                tags: (prof && Array.isArray(prof.tags)) ? [...prof.tags] : [],
+                notes: (prof && prof.notes) || '',
+                notesLog: (prof && Array.isArray(prof.notesLog)) ? [...prof.notesLog] : [],
+                manualAliases: (prof && Array.isArray(prof.aliases)) ? [...prof.aliases] : [],
+                rawAliases: new Set(),
+                spent: 0,
+                received: 0,
+                net: 0,
+                volume: 0,
+                count: 0,
+                firstDate: '',
+                lastDate: '',
+                months: new Set(),
+                bankAccounts: new Set(),
+                categories: new Set(),
+                labels: new Set(),
+                monthly: {},
+                txs: [],
+                isManualOnly: Boolean(prof),
+            };
+            map.set(key, rec);
+            return rec;
+        };
+
+        // Seed manually created / annotated entities even if 0 transactions yet
+        Object.entries(profiles).forEach(([key, prof]) => {
+            if (prof && !prof._deleted) ensureRecord(key, prof.name);
+        });
+
+        // Consolidate ALL transactions into entities automatically
+        state.transactions.forEach(tx => {
+            if (!includeTransfers && tx.type === 'transfer') return;
+            const key = matchTxToEntityKey(tx, aliasIndex);
+            const rec = ensureRecord(key, tx.merchant || cleanMerchantName(tx.originalDescription || tx.description));
+            rec.isManualOnly = false;
+            const amt = convertToBase(tx.amount, tx.currency);
+            if (amt < 0) rec.spent += Math.abs(amt);
+            else rec.received += amt;
+            rec.net += amt;
+            rec.volume += Math.abs(amt);
+            rec.count += 1;
+            if (!rec.firstDate || tx.date < rec.firstDate) rec.firstDate = tx.date;
+            if (!rec.lastDate || tx.date > rec.lastDate) rec.lastDate = tx.date;
+            const ym = tx.date.slice(0, 7);
+            rec.months.add(ym);
+            if (!rec.monthly[ym]) rec.monthly[ym] = { in: 0, out: 0 };
+            if (amt < 0) rec.monthly[ym].out += Math.abs(amt);
+            else rec.monthly[ym].in += amt;
+            const acc = getAccountById(tx.accountId);
+            if (acc) rec.bankAccounts.add(acc.name);
+            if (tx.category) rec.categories.add(tx.category);
+            (tx.labels || []).forEach(l => rec.labels.add(l));
+            if (tx.merchant) rec.rawAliases.add(tx.merchant);
+            rec.txs.push(tx);
+        });
+
+        const list = Array.from(map.values()).map(rec => {
+            if (!rec.role) rec.role = inferEntityRole(rec);
+            rec.avg = rec.count > 0 ? rec.volume / rec.count : 0;
+            rec.isRecurring = rec.months.size >= 2;
+            rec.hasNotes = Boolean((rec.notes && rec.notes.trim()) || rec.notesLog.length > 0);
+            rec.allAliases = Array.from(new Set([...rec.manualAliases, ...rec.rawAliases].filter(Boolean)));
+            rec.txs.sort((a, b) => b.date.localeCompare(a.date));
+            return rec;
+        });
+
+        return list;
+    }
+
+    function ensureEntityProfile(key, fallbackRec) {
+        if (!state.entities || typeof state.entities !== 'object') state.entities = {};
+        if (!state.entities[key]) {
+            state.entities[key] = {
+                name: fallbackRec ? fallbackRec.name : key,
+                role: fallbackRec ? fallbackRec.role : 'vendor',
+                status: 'active',
+                refNumber: '',
+                contact: '',
+                website: '',
+                aliases: fallbackRec ? Array.from(fallbackRec.rawAliases || []) : [],
+                tags: [],
+                notes: '',
+                notesLog: [],
+                updatedAt: new Date().toISOString(),
+            };
+        }
+        return state.entities[key];
+    }
+
+    window.finRenderAccountsTab = async function () {
+        const badge = document.getElementById('acct-currency-badge');
+        if (badge) badge.textContent = `${state.baseCurrency} Base`;
+
+        const incTransfers = document.getElementById('acct-include-transfers')?.checked ?? true;
+        const allEntities = buildConsolidatedEntities(incTransfers);
+
+        // Top KPIs
+        const totalOut = allEntities.reduce((s, e) => s + e.spent, 0);
+        const totalIn = allEntities.reduce((s, e) => s + e.received, 0);
+        const vendorsCnt = allEntities.filter(e => e.spent > 0).length;
+        const payersCnt = allEntities.filter(e => e.received > 0).length;
+        const withNotesCnt = allEntities.filter(e => e.hasNotes).length;
+        const recurringCnt = allEntities.filter(e => e.isRecurring).length;
+        const multiAliasCnt = allEntities.filter(e => e.allAliases.length > 1).length;
+        const topSpender = [...allEntities].sort((a, b) => b.spent - a.spent)[0];
+
+        const setEl = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+        setEl('acct-summary-pill', `${allEntities.length} entities resolved`);
+        setEl('acct-kpi-total', String(allEntities.length));
+        setEl('acct-kpi-merged', `${multiAliasCnt} consolidated multi-alias`);
+        setEl('acct-kpi-vendors', String(vendorsCnt));
+        setEl('acct-kpi-outflow', `Total paid: ${fmtMoney(totalOut)}`);
+        setEl('acct-kpi-payers', String(payersCnt));
+        setEl('acct-kpi-inflow', `Total received: ${fmtMoney(totalIn)}`);
+        setEl('acct-kpi-top-name', topSpender && topSpender.spent > 0 ? topSpender.name : '—');
+        setEl('acct-kpi-top-val', topSpender && topSpender.spent > 0 ? fmtMoney(topSpender.spent) : fmtMoney(0));
+        setEl('acct-kpi-notes', String(withNotesCnt));
+        setEl('acct-kpi-recurring', `${recurringCnt} recurring account${recurringCnt === 1 ? '' : 's'}`);
+
+        // Filters & Sort
+        const q = (document.getElementById('acct-search')?.value || '').trim().toLowerCase();
+        const roleFilter = document.getElementById('acct-role-filter')?.value || 'all';
+        const flagFilter = document.getElementById('acct-flag-filter')?.value || 'all';
+        const sortBy = document.getElementById('acct-sort')?.value || 'volume';
+        const cutoff90 = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
+
+        let filtered = allEntities.filter(e => {
+            if (roleFilter !== 'all' && e.role !== roleFilter) return false;
+            if (flagFilter === 'notes' && !e.hasNotes) return false;
+            if (flagFilter === 'recurring' && !e.isRecurring) return false;
+            if (flagFilter === 'active90' && (!e.lastDate || e.lastDate < cutoff90)) return false;
+            if (flagFilter === 'vip' && e.status !== 'vip') return false;
+            if (flagFilter === 'watch' && e.status !== 'watch') return false;
+            if (q) {
+                const hay = `${e.name} ${e.refNumber} ${e.contact} ${e.notes} ${e.allAliases.join(' ')} ${e.tags.join(' ')} ${e.notesLog.map(n => n.text).join(' ')}`.toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            return true;
+        });
+
+        filtered.sort((a, b) => {
+            if (sortBy === 'spent') return b.spent - a.spent;
+            if (sortBy === 'received') return b.received - a.received;
+            if (sortBy === 'net') return a.net - b.net;
+            if (sortBy === 'count') return b.count - a.count;
+            if (sortBy === 'recent') return (b.lastDate || '').localeCompare(a.lastDate || '');
+            if (sortBy === 'name') return a.name.localeCompare(b.name);
+            return b.volume - a.volume;
+        });
+
+        setEl('acct-list-count', `${filtered.length} shown`);
+
+        // Ensure valid selection
+        if (selectedEntityKey && !allEntities.some(e => e.key === selectedEntityKey)) {
+            selectedEntityKey = null;
+        }
+        if (!selectedEntityKey && filtered.length) {
+            selectedEntityKey = filtered[0].key;
+        }
+
+        // Render left directory
+        const dirEl = document.getElementById('acct-directory-list');
+        if (dirEl) {
+            if (!filtered.length) {
+                dirEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500">No entities match. Upload bank statements in Finance Hub or click <button type="button" onclick="window.finOpenEntityModal()" class="text-amber-300 underline">+ New Entity</button>.</div>`;
+            } else {
+                dirEl.innerHTML = filtered.map(e => {
+                    const rm = ENTITY_ROLE_META[e.role] || ENTITY_ROLE_META.other;
+                    const active = e.key === selectedEntityKey;
+                    const displayAmt = e.spent > 0 && e.received > 0 ? e.net : (e.received > 0 ? e.received : -e.spent);
+                    return `<button type="button" onclick="window.finSelectEntity('${esc(e.key)}')" class="acct-row ${active ? 'active' : ''} w-full text-left p-2.5 rounded-xl flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <div class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 text-xs" style="background:${rm.color}1f;color:${rm.color};border:1px solid ${rm.color}44">
+                                <i class="fas ${rm.icon}"></i>
+                            </div>
+                            <div class="min-w-0">
+                                <div class="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                                    <span>${esc(e.name)}</span>
+                                    ${e.status === 'vip' ? '<i class="fas fa-star text-amber-400 text-[9px]" title="VIP"></i>' : ''}
+                                    ${e.status === 'watch' ? '<i class="fas fa-flag text-rose-400 text-[9px]" title="Watch"></i>' : ''}
+                                    ${e.hasNotes ? '<i class="fas fa-sticky-note text-sky-400 text-[9px]" title="Has notes"></i>' : ''}
+                                </div>
+                                <div class="text-[10px] text-slate-400 truncate">
+                                    ${e.count} tx${e.isRecurring ? ' • Recurring' : ''}${e.lastDate ? ` • ${esc(e.lastDate)}` : ''}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="text-right flex-shrink-0">
+                            <div class="fin-num text-xs font-bold ${displayAmt > 0 ? 'text-emerald-400' : (displayAmt < 0 ? 'text-rose-400' : 'text-slate-400')}">${fmtMoney(displayAmt, null, true)}</div>
+                            <div class="text-[9px] text-slate-500 uppercase">${esc(rm.label)}</div>
+                        </div>
+                    </button>`;
+                }).join('');
+            }
+        }
+
+        // Render right dossier
+        const selected = allEntities.find(e => e.key === selectedEntityKey) || null;
+        await renderEntityDossier(selected, allEntities);
+    };
+
+    window.finSelectEntity = function (key) {
+        selectedEntityKey = key;
+        window.finRenderAccountsTab();
+    };
+
+    async function renderEntityDossier(ent, allEntities) {
+        const host = document.getElementById('acct-dossier');
+        if (!host) return;
+        if (!ent) {
+            destroyChart('acct-chart-monthly');
+            host.innerHTML = `<div class="py-16 text-center text-slate-400 space-y-2">
+                <i class="fas fa-building text-3xl text-slate-600"></i>
+                <div class="text-sm font-semibold text-slate-300">No entity selected</div>
+                <div class="text-xs text-slate-500">Pick a company from the directory, upload bank statements, or create a manual entity account.</div>
+            </div>`;
+            return;
+        }
+
+        const rm = ENTITY_ROLE_META[ent.role] || ENTITY_ROLE_META.other;
+        const sm = ENTITY_STATUS_META[ent.status] || ENTITY_STATUS_META.active;
+        const bankList = Array.from(ent.bankAccounts);
+        const catList = Array.from(ent.categories);
+        const sortedLog = [...ent.notesLog].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+        host.innerHTML = `
+            <!-- Dossier Header -->
+            <div class="flex flex-col md:flex-row md:items-start justify-between gap-3 pb-4 border-b border-slate-700/70">
+                <div class="flex items-start gap-3 min-w-0">
+                    <div class="w-11 h-11 rounded-xl flex items-center justify-center flex-shrink-0 text-base" style="background:${rm.color}22;color:${rm.color};border:1px solid ${rm.color}55">
+                        <i class="fas ${rm.icon}"></i>
+                    </div>
+                    <div class="min-w-0 space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h3 class="text-lg font-bold text-white">${esc(ent.name)}</h3>
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold" style="background:${rm.color}22;color:${rm.color};border:1px solid ${rm.color}44">${esc(rm.label)}</span>
+                            <span class="px-2 py-0.5 rounded-full text-[10px] border ${sm.cls}">${esc(sm.label)}</span>
+                            ${ent.isRecurring ? '<span class="px-2 py-0.5 rounded-full text-[10px] bg-sky-500/15 text-sky-300 border border-sky-500/30">Recurring</span>' : ''}
+                        </div>
+                        <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                            ${ent.refNumber ? `<span class="font-mono text-amber-300"><i class="fas fa-hashtag mr-1"></i>${esc(ent.refNumber)}</span>` : ''}
+                            ${ent.contact ? `<span><i class="fas fa-address-card mr-1"></i>${esc(ent.contact)}</span>` : ''}
+                            ${ent.website ? `<a href="${esc(ent.website)}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline"><i class="fas fa-external-link-alt mr-1"></i>Billing Portal</a>` : ''}
+                            ${ent.firstDate ? `<span><i class="far fa-calendar mr-1"></i>${esc(ent.firstDate)} → ${esc(ent.lastDate)}</span>` : ''}
+                        </div>
+                        ${ent.tags.length ? `<div class="flex flex-wrap gap-1 pt-0.5">${ent.tags.map(t => `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">#${esc(t)}</span>`).join('')}</div>` : ''}
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 flex-shrink-0">
+                    <button type="button" onclick="window.finOpenEntityModal('${esc(ent.key)}')" class="px-3 py-1.5 rounded-lg fin-surface hover:bg-slate-700 text-xs text-sky-300 font-semibold"><i class="fas fa-pen mr-1"></i>Edit Profile</button>
+                    <button type="button" onclick="window.finOpenMergeEntitiesModal('${esc(ent.key)}')" class="px-3 py-1.5 rounded-lg fin-surface hover:bg-slate-700 text-xs text-purple-300 font-semibold"><i class="fas fa-code-branch mr-1"></i>Merge</button>
+                    ${ent.profile ? `<button type="button" onclick="window.finDeleteEntityProfile('${esc(ent.key)}')" class="px-2.5 py-1.5 rounded-lg fin-surface hover:bg-rose-500/20 text-xs text-rose-400" title="Clear custom profile"><i class="fas fa-trash"></i></button>` : ''}
+                </div>
+            </div>
+
+            <!-- Accumulated KPIs -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div class="fin-surface rounded-xl p-3">
+                    <div class="text-[10px] uppercase tracking-wider text-slate-400">Total Paid Out</div>
+                    <div class="fin-num text-base font-bold text-rose-400">${fmtMoney(ent.spent)}</div>
+                    <div class="text-[10px] text-slate-500">${ent.txs.filter(t => t.amount < 0).length} outflows</div>
+                </div>
+                <div class="fin-surface rounded-xl p-3">
+                    <div class="text-[10px] uppercase tracking-wider text-slate-400">Total Received</div>
+                    <div class="fin-num text-base font-bold text-emerald-400">${fmtMoney(ent.received)}</div>
+                    <div class="text-[10px] text-slate-500">${ent.txs.filter(t => t.amount >= 0).length} inflows</div>
+                </div>
+                <div class="fin-surface rounded-xl p-3">
+                    <div class="text-[10px] uppercase tracking-wider text-slate-400">Net Balance</div>
+                    <div class="fin-num text-base font-bold ${ent.net >= 0 ? 'text-emerald-400' : 'text-white'}">${fmtMoney(ent.net, null, true)}</div>
+                    <div class="text-[10px] text-slate-500">Avg tx: ${fmtMoney(ent.avg)}</div>
+                </div>
+                <div class="fin-surface rounded-xl p-3">
+                    <div class="text-[10px] uppercase tracking-wider text-slate-400">Activity Span</div>
+                    <div class="fin-num text-base font-bold text-sky-300">${ent.count} tx</div>
+                    <div class="text-[10px] text-slate-500">${ent.months.size} active month${ent.months.size === 1 ? '' : 's'}</div>
+                </div>
+            </div>
+
+            <!-- Monthly Chart + Linked Aliases / Bank Accounts -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div class="fin-surface rounded-xl p-4 lg:col-span-7 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <h4 class="text-xs font-bold text-white uppercase tracking-wider">Monthly Activity with ${esc(ent.name)}</h4>
+                        <span class="text-[10px] text-slate-400">${ent.months.size} mo</span>
+                    </div>
+                    <div class="fin-chart-box h-[170px]">
+                        <canvas id="acct-chart-monthly"></canvas>
+                    </div>
+                </div>
+                <div class="fin-surface rounded-xl p-4 lg:col-span-5 space-y-3 text-xs">
+                    <div class="space-y-1.5">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Consolidated Aliases (${ent.allAliases.length})</span>
+                            <button type="button" onclick="window.finAddEntityAlias('${esc(ent.key)}')" class="text-[10px] text-sky-400 hover:text-sky-300 font-semibold">+ Add Alias</button>
+                        </div>
+                        <div class="flex flex-wrap gap-1">
+                            ${ent.allAliases.length
+                                ? ent.allAliases.map(a => `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-mono">${esc(a)}${ent.manualAliases.includes(a) ? `<button type="button" onclick="window.finRemoveEntityAlias('${esc(ent.key)}', '${esc(a)}')" class="text-slate-500 hover:text-rose-400 ml-0.5" title="Split alias">×</button>` : ''}</span>`).join('')
+                                : '<span class="text-[11px] text-slate-500">None yet</span>'}
+                        </div>
+                    </div>
+                    <div class="space-y-1 pt-2 border-t border-slate-700/60">
+                        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Bank Accounts Used</div>
+                        <div class="flex flex-wrap gap-1">${bankList.length ? bankList.map(b => `<span class="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[10px]">${esc(b)}</span>`).join('') : '<span class="text-[11px] text-slate-500">—</span>'}</div>
+                    </div>
+                    <div class="space-y-1 pt-2 border-t border-slate-700/60">
+                        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Categories</div>
+                        <div class="flex flex-wrap gap-1">${catList.length ? catList.map(c => { const cm = getCategoryMeta(c); return `<span class="px-2 py-0.5 rounded-full text-[10px]" style="background:${cm.color}22;color:${cm.color}">${esc(c)}</span>`; }).join('') : '<span class="text-[11px] text-slate-500">—</span>'}</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Account Notes & Dated Activity Log -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div class="fin-surface rounded-xl p-4 lg:col-span-6 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <h4 class="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5"><i class="fas fa-sticky-note text-amber-300"></i> Pinned Account Note</h4>
+                        <span id="acct-note-saved-badge" class="text-[10px] text-emerald-400 hidden">Saved ✓</span>
+                    </div>
+                    <textarea id="acct-pinned-note" rows="4" placeholder="Contract terms, billing cycle, renewal reminders, support PIN, dispute notes..." class="fin-input w-full px-3 py-2 text-xs resize-y">${esc(ent.notes)}</textarea>
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] text-slate-500">Persisted with your finance backup &amp; portal state</span>
+                        <button type="button" onclick="window.finSaveEntityPinnedNote('${esc(ent.key)}')" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold">Save Note</button>
+                    </div>
+                </div>
+
+                <div class="fin-surface rounded-xl p-4 lg:col-span-6 space-y-2.5">
+                    <h4 class="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5"><i class="fas fa-history text-sky-400"></i> Activity &amp; Notes Log (${sortedLog.length})</h4>
+                    <form onsubmit="window.finAddEntityLogNote(event, '${esc(ent.key)}')" class="flex gap-2">
+                        <input type="text" id="acct-log-input" placeholder="Add dated note (e.g. Called billing, waived $15 fee)..." class="fin-input flex-1 px-2.5 py-1.5 text-xs" />
+                        <button type="submit" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex-shrink-0">+ Log</button>
+                    </form>
+                    <div class="space-y-1.5 max-h-[155px] overflow-y-auto pr-1">
+                        ${sortedLog.length
+                            ? sortedLog.map(item => `<div class="p-2 rounded-lg bg-slate-900/60 border border-slate-700/50 flex items-start justify-between gap-2 text-xs">
+                                <div class="min-w-0">
+                                    <div class="text-slate-200 break-words">${esc(item.text)}</div>
+                                    <div class="text-[10px] font-mono text-slate-500 mt-0.5">${esc((item.createdAt || '').slice(0, 16).replace('T', ' '))}</div>
+                                </div>
+                                <button type="button" onclick="window.finDeleteEntityLogNote('${esc(ent.key)}', '${esc(item.id)}')" class="text-slate-500 hover:text-rose-400 text-[10px] flex-shrink-0"><i class="fas fa-times"></i></button>
+                            </div>`).join('')
+                            : '<div class="text-[11px] text-slate-500 py-3 text-center">No dated log entries yet.</div>'}
+                    </div>
+                </div>
+            </div>
+
+            <!-- Consolidated Transactions Ledger -->
+            <div class="space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h4 class="text-xs font-bold text-white uppercase tracking-wider">Consolidated Transactions (${ent.txs.length})</h4>
+                    <span class="text-[11px] text-slate-400">New statement uploads matching this entity accumulate here automatically.</span>
+                </div>
+                ${ent.txs.length === 0
+                    ? '<div class="p-6 rounded-xl fin-surface text-center text-xs text-slate-500">No transactions recorded for this entity yet.</div>'
+                    : `<div class="overflow-x-auto max-h-[340px] overflow-y-auto border border-slate-700/60 rounded-xl">
+                        <table class="w-full text-xs">
+                            <thead class="bg-slate-900/85 text-[10px] uppercase tracking-wider text-slate-400 sticky top-0">
+                                <tr>
+                                    <th class="text-left p-2.5">Date</th>
+                                    <th class="text-left p-2.5">Bank Description</th>
+                                    <th class="text-left p-2.5">Account / Source</th>
+                                    <th class="text-left p-2.5">Category</th>
+                                    <th class="text-right p-2.5">Amount</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-800/70">
+                                ${ent.txs.map(t => {
+                                    const acc = getAccountById(t.accountId);
+                                    const cm = getCategoryMeta(t.category);
+                                    return `<tr class="hover:bg-slate-800/40 cursor-pointer" onclick="window.finOpenTxModal('${esc(t.id)}')">
+                                        <td class="p-2.5 font-mono text-[11px] text-slate-300 whitespace-nowrap">${esc(t.date)}</td>
+                                        <td class="p-2.5"><div class="text-white font-semibold">${esc(t.merchant)}</div><div class="text-[10px] text-slate-500 truncate max-w-[260px]">${esc(t.originalDescription)}</div></td>
+                                        <td class="p-2.5 text-[11px] text-slate-400 whitespace-nowrap">${esc(acc ? acc.name : '—')}<div class="text-[9px] text-slate-600">${esc(t.sourceFile || '')}</div></td>
+                                        <td class="p-2.5 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-[10px]" style="background:${cm.color}22;color:${cm.color}">${esc(t.category)}</span></td>
+                                        <td class="p-2.5 text-right fin-num font-bold whitespace-nowrap ${t.type === 'transfer' ? 'text-slate-400' : (t.amount < 0 ? 'text-rose-400' : 'text-emerald-400')}">${fmtMoney(t.amount, t.currency, true)}</td>
+                                    </tr>`;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>`}
+            </div>`;
+
+        // Render Entity Monthly Chart
+        const ChartLib = await ensureChartJs();
+        if (!ChartLib) return;
+        destroyChart('acct-chart-monthly');
+        const cv = document.getElementById('acct-chart-monthly');
+        if (cv) {
+            const months = Object.keys(ent.monthly).sort();
+            charts['acct-chart-monthly'] = new ChartLib(cv, {
+                type: 'bar',
+                data: {
+                    labels: months.length ? months.map(fmtMonthLabel) : ['No Data'],
+                    datasets: [
+                        { label: 'Paid Out', data: months.length ? months.map(m => round2(ent.monthly[m].out)) : [0], backgroundColor: 'rgba(244,63,94,0.75)', borderRadius: 4 },
+                        { label: 'Received', data: months.length ? months.map(m => round2(ent.monthly[m].in)) : [0], backgroundColor: 'rgba(16,185,129,0.75)', borderRadius: 4 },
+                    ],
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: { grid: { display: false } },
+                        y: { grid: { color: 'rgba(255,255,255,0.06)' }, ticks: { callback: v => fmtCompact(v) } },
+                    },
+                    plugins: {
+                        legend: { position: 'top', labels: { boxWidth: 10, font: { size: 10 } } },
+                        tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${fmtMoney(ctx.parsed.y)}` } },
+                    },
+                },
+            });
+        }
+    }
+
+    window.finSaveEntityPinnedNote = function (key) {
+        const list = buildConsolidatedEntities(true);
+        const rec = list.find(e => e.key === key);
+        const prof = ensureEntityProfile(key, rec);
+        prof.notes = document.getElementById('acct-pinned-note')?.value || '';
+        prof.updatedAt = new Date().toISOString();
+        saveState();
+        const badge = document.getElementById('acct-note-saved-badge');
+        if (badge) { badge.classList.remove('hidden'); setTimeout(() => badge.classList.add('hidden'), 1800); }
+        toast(`Saved note for ${prof.name}.`);
+        window.finRenderAccountsTab();
+    };
+
+    window.finAddEntityLogNote = function (e, key) {
+        e.preventDefault();
+        const input = document.getElementById('acct-log-input');
+        const text = (input?.value || '').trim();
+        if (!text) return;
+        const list = buildConsolidatedEntities(true);
+        const rec = list.find(x => x.key === key);
+        const prof = ensureEntityProfile(key, rec);
+        if (!Array.isArray(prof.notesLog)) prof.notesLog = [];
+        prof.notesLog.unshift({ id: uid('note'), createdAt: new Date().toISOString(), text });
+        prof.updatedAt = new Date().toISOString();
+        saveState();
+        window.finRenderAccountsTab();
+        toast(`Added log entry for ${prof.name}.`);
+    };
+
+    window.finDeleteEntityLogNote = function (key, noteId) {
+        const prof = state.entities && state.entities[key];
+        if (!prof || !Array.isArray(prof.notesLog)) return;
+        prof.notesLog = prof.notesLog.filter(n => n.id !== noteId);
+        prof.updatedAt = new Date().toISOString();
+        saveState();
+        window.finRenderAccountsTab();
+    };
+
+    window.finAddEntityAlias = function (key) {
+        const alias = prompt('Enter an alias / merchant keyword to auto-consolidate into this entity (e.g. "AMZN MKTP" or "Whole Foods Market"):');
+        if (!alias || !alias.trim()) return;
+        const list = buildConsolidatedEntities(true);
+        const rec = list.find(x => x.key === key);
+        const prof = ensureEntityProfile(key, rec);
+        prof.aliases = Array.from(new Set([...(prof.aliases || []), alias.trim()]));
+        prof.updatedAt = new Date().toISOString();
+        saveState();
+        window.finRenderAccountsTab();
+        toast(`Added alias "${alias.trim()}" to ${prof.name}.`);
+    };
+
+    window.finRemoveEntityAlias = function (key, alias) {
+        const prof = state.entities && state.entities[key];
+        if (!prof) return;
+        prof.aliases = (prof.aliases || []).filter(a => a !== alias);
+        prof.updatedAt = new Date().toISOString();
+        saveState();
+        window.finRenderAccountsTab();
+    };
+
+    window.finOpenEntityModal = function (key) {
+        const list = buildConsolidatedEntities(true);
+        const rec = key ? list.find(e => e.key === key) : null;
+        document.getElementById('fin-entity-modal-title').textContent = rec ? `Edit Entity: ${rec.name}` : 'New Entity Account';
+        document.getElementById('fin-ent-key').value = rec ? rec.key : '';
+        document.getElementById('fin-ent-name').value = rec ? rec.name : '';
+        document.getElementById('fin-ent-role').value = rec ? rec.role : 'vendor';
+        document.getElementById('fin-ent-ref').value = rec ? rec.refNumber : '';
+        document.getElementById('fin-ent-status').value = rec ? rec.status : 'active';
+        document.getElementById('fin-ent-contact').value = rec ? rec.contact : '';
+        document.getElementById('fin-ent-website').value = rec ? rec.website : '';
+        document.getElementById('fin-ent-aliases').value = rec ? rec.allAliases.join(', ') : '';
+        document.getElementById('fin-ent-tags').value = rec ? rec.tags.join(', ') : '';
+        document.getElementById('fin-ent-notes').value = rec ? rec.notes : '';
+        document.getElementById('fin-entity-modal').classList.remove('hidden');
+    };
+
+    window.finSaveEntityForm = function (e) {
+        e.preventDefault();
+        const existingKey = document.getElementById('fin-ent-key').value.trim();
+        const name = document.getElementById('fin-ent-name').value.trim();
+        const key = existingKey || slugifyEntityKey(name);
+        if (!state.entities || typeof state.entities !== 'object') state.entities = {};
+        const prev = state.entities[key] || {};
+        const aliases = document.getElementById('fin-ent-aliases').value.split(',').map(s => s.trim()).filter(Boolean);
+        const tags = document.getElementById('fin-ent-tags').value.split(',').map(s => s.trim().toLowerCase().replace(/^#/, '')).filter(Boolean);
+        state.entities[key] = Object.assign({}, prev, {
+            name,
+            role: document.getElementById('fin-ent-role').value,
+            refNumber: document.getElementById('fin-ent-ref').value.trim(),
+            status: document.getElementById('fin-ent-status').value,
+            contact: document.getElementById('fin-ent-contact').value.trim(),
+            website: document.getElementById('fin-ent-website').value.trim(),
+            aliases: Array.from(new Set(aliases)),
+            tags: Array.from(new Set(tags)),
+            notes: document.getElementById('fin-ent-notes').value,
+            notesLog: Array.isArray(prev.notesLog) ? prev.notesLog : [],
+            updatedAt: new Date().toISOString(),
+        });
+        selectedEntityKey = key;
+        window.finCloseModal('fin-entity-modal');
+        saveState();
+        window.finRenderAccountsTab();
+        toast(`Saved entity account "${name}".`);
+    };
+
+    window.finDeleteEntityProfile = function (key) {
+        const prof = state.entities && state.entities[key];
+        if (!prof) return;
+        if (!confirm(`Remove custom profile, aliases, and notes for "${prof.name}"? (Transactions are NOT deleted.)`)) return;
+        delete state.entities[key];
+        saveState();
+        window.finRenderAccountsTab();
+        toast('Cleared entity profile.');
+    };
+
+    window.finOpenMergeEntitiesModal = function (preselectTargetKey) {
+        const entities = buildConsolidatedEntities(true).sort((a, b) => a.name.localeCompare(b.name));
+        if (entities.length < 2) {
+            toast('Need at least 2 entities to merge.', 'warn');
+            return;
+        }
+        const opts = entities.map(e => `<option value="${esc(e.key)}">${esc(e.name)} (${e.count} tx)</option>`).join('');
+        const tSel = document.getElementById('fin-merge-target');
+        const sSel = document.getElementById('fin-merge-source');
+        if (tSel && sSel) {
+            tSel.innerHTML = opts;
+            sSel.innerHTML = opts;
+            if (preselectTargetKey) tSel.value = preselectTargetKey;
+            if (sSel.value === tSel.value) {
+                const other = entities.find(e => e.key !== tSel.value);
+                if (other) sSel.value = other.key;
+            }
+        }
+        document.getElementById('fin-merge-modal').classList.remove('hidden');
+    };
+
+    window.finExecuteEntityMerge = function (e) {
+        e.preventDefault();
+        const targetKey = document.getElementById('fin-merge-target').value;
+        const sourceKey = document.getElementById('fin-merge-source').value;
+        if (!targetKey || !sourceKey || targetKey === sourceKey) {
+            toast('Choose two different entities to merge.', 'warn');
+            return;
+        }
+        const list = buildConsolidatedEntities(true);
+        const tRec = list.find(x => x.key === targetKey);
+        const sRec = list.find(x => x.key === sourceKey);
+        if (!tRec || !sRec) return;
+
+        const targetProf = ensureEntityProfile(targetKey, tRec);
+        const mergedAliases = new Set([
+            ...(targetProf.aliases || []),
+            ...Array.from(tRec.rawAliases || []),
+            sRec.name,
+            ...(sRec.allAliases || []),
+        ]);
+        targetProf.aliases = Array.from(mergedAliases).filter(Boolean);
+        targetProf.tags = Array.from(new Set([...(targetProf.tags || []), ...(sRec.tags || [])]));
+        if (sRec.notes && sRec.notes.trim()) {
+            targetProf.notes = targetProf.notes
+                ? `${targetProf.notes}\n\n[Merged from ${sRec.name}]\n${sRec.notes}`
+                : `[Merged from ${sRec.name}]\n${sRec.notes}`;
+        }
+        if (sRec.notesLog && sRec.notesLog.length) {
+            targetProf.notesLog = [...(targetProf.notesLog || []), ...sRec.notesLog];
+        }
+        if (!targetProf.refNumber && sRec.refNumber) targetProf.refNumber = sRec.refNumber;
+        if (!targetProf.contact && sRec.contact) targetProf.contact = sRec.contact;
+        if (!targetProf.website && sRec.website) targetProf.website = sRec.website;
+        targetProf.updatedAt = new Date().toISOString();
+
+        // Remove source entity profile so it doesn't show up standalone anymore
+        if (state.entities && state.entities[sourceKey]) delete state.entities[sourceKey];
+
+        selectedEntityKey = targetKey;
+        window.finCloseModal('fin-merge-modal');
+        saveState();
+        window.finRenderAccountsTab();
+        toast(`Merged "${sRec.name}" into "${targetProf.name}" — all past & future transactions consolidated!`);
+    };
+
+    window.finExportEntitiesCsv = function () {
+        const list = buildConsolidatedEntities(true);
+        const header = ['Entity', 'Relationship', 'Status', 'Ref / Account #', 'Contact', 'Website', 'Transactions', 'Total Paid Out', 'Total Received', 'Net Balance', 'First Date', 'Last Date', 'Aliases', 'Notes'];
+        const rows = list.map(e => [
+            e.name, e.role, e.status, e.refNumber, e.contact, e.website,
+            e.count, round2(e.spent), round2(e.received), round2(e.net),
+            e.firstDate, e.lastDate, e.allAliases.join('; '), e.notes.replace(/\r?\n/g, ' | '),
+        ]);
+        const csv = [header, ...rows].map(r => r.map(csvCell).join(',')).join('\n');
+        downloadBlob(csv, `accounts_entities_${todayISO()}.csv`, 'text/csv;charset=utf-8');
+        toast(`Exported ${list.length} entity account(s) to CSV.`);
+    };
+
     window.__onFinanceTabShown = function () {
         bindDropzone();
         renderAllFinance();
+    };
+
+    window.__onAccountsTabShown = function () {
+        updateNavBadges();
+        window.finRenderAccountsTab();
     };
 
     window.__onNetWorthTabShown = function () {

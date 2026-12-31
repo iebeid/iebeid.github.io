@@ -16,29 +16,33 @@ NAV_BUTTONS_HTML = """<!-- PORTAL_FINANCE_NAV_START -->
 <button class="tab-btn px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white transition flex items-center gap-2 flex-shrink-0" data-tab="tab-finance">
 <i class="fas fa-wallet text-emerald-400"></i> <span>Finance Hub <span class="ml-1 text-[10px] px-1.5 py-0.2 rounded-full bg-slate-800 text-amber-300 hidden" id="nav-fin-review-count">0</span></span>
 </button>
+<button class="tab-btn px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white transition flex items-center gap-2 flex-shrink-0" data-tab="tab-accounts">
+<i class="fas fa-building text-amber-400"></i> <span>Accounts <span class="ml-1 text-[10px] px-1.5 py-0.2 rounded-full bg-slate-800 text-amber-300 hidden" id="nav-accounts-count">0</span></span>
+</button>
 <button class="tab-btn px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white transition flex items-center gap-2 flex-shrink-0" data-tab="tab-networth">
 <i class="fas fa-balance-scale text-sky-400"></i> <span>Debts &amp; Assets</span>
 </button>
 <!-- PORTAL_FINANCE_NAV_END -->"""
 
 FINANCE_CSS = """/* PORTAL_FINANCE_CSS_START */
-#tab-finance, #tab-networth {
+#tab-finance, #tab-networth, #tab-accounts {
     color: #eceef2;
 }
-#tab-finance .fin-card, #tab-networth .fin-card {
+#tab-finance .fin-card, #tab-networth .fin-card, #tab-accounts .fin-card {
     background-color: #222428;
     border: 1px solid #353942;
     border-radius: 0.9rem;
 }
-#tab-finance .fin-surface, #tab-networth .fin-surface {
+#tab-finance .fin-surface, #tab-networth .fin-surface, #tab-accounts .fin-surface {
     background-color: #2b2e34;
     border: 1px solid #3b404b;
 }
-#tab-finance .fin-input, #tab-networth .fin-input,
+#tab-finance .fin-input, #tab-networth .fin-input, #tab-accounts .fin-input,
 #fin-tx-modal .fin-input, #fin-account-modal .fin-input,
 #fin-rule-modal .fin-input, #fin-asset-modal .fin-input,
 #fin-debt-modal .fin-input, #fin-snapshot-modal .fin-input,
-#fin-backup-modal .fin-input {
+#fin-backup-modal .fin-input, #fin-entity-modal .fin-input,
+#fin-merge-modal .fin-input {
     background-color: #18191c;
     border: 1px solid #3b404b;
     color: #eceef2;
@@ -46,11 +50,12 @@ FINANCE_CSS = """/* PORTAL_FINANCE_CSS_START */
     outline: none;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-#tab-finance .fin-input:focus, #tab-networth .fin-input:focus,
+#tab-finance .fin-input:focus, #tab-networth .fin-input:focus, #tab-accounts .fin-input:focus,
 #fin-tx-modal .fin-input:focus, #fin-account-modal .fin-input:focus,
 #fin-rule-modal .fin-input:focus, #fin-asset-modal .fin-input:focus,
 #fin-debt-modal .fin-input:focus, #fin-snapshot-modal .fin-input:focus,
-#fin-backup-modal .fin-input:focus {
+#fin-backup-modal .fin-input:focus, #fin-entity-modal .fin-input:focus,
+#fin-merge-modal .fin-input:focus {
     border-color: #0284c7;
     box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.22);
 }
@@ -72,16 +77,28 @@ FINANCE_CSS = """/* PORTAL_FINANCE_CSS_START */
     border-color: #10b981 !important;
     background-color: rgba(16, 185, 129, 0.12) !important;
 }
-#tab-finance .fin-num, #tab-networth .fin-num {
+#tab-finance .fin-num, #tab-networth .fin-num, #tab-accounts .fin-num {
     font-variant-numeric: tabular-nums;
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
 }
-#tab-finance .fin-chart-box, #tab-networth .fin-chart-box {
+#tab-finance .fin-chart-box, #tab-networth .fin-chart-box, #tab-accounts .fin-chart-box {
     position: relative;
     width: 100%;
 }
-#tab-finance table th, #tab-networth table th {
+#tab-finance table th, #tab-networth table th, #tab-accounts table th {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
+}
+#tab-accounts .acct-row {
+    border: 1px solid transparent;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+#tab-accounts .acct-row:hover {
+    background-color: #2b2e34;
+    border-color: #3f4552;
+}
+#tab-accounts .acct-row.active {
+    background-color: rgba(2, 132, 199, 0.16);
+    border-color: rgba(56, 189, 248, 0.55);
 }
 /* PORTAL_FINANCE_CSS_END */"""
 
@@ -727,6 +744,229 @@ TABS_AND_MODALS_HTML = """<!-- PORTAL_FINANCE_TAB_START -->
     <div id="nw-snapshots-table" class="overflow-x-auto"></div>
   </section>
 </main>
+
+<!-- ============================================================= -->
+<!-- TAB: ACCOUNTS (Entity / Vendor / Counterparty Accounts Dept)  -->
+<!-- ============================================================= -->
+<main class="tab-content hidden flex-1 max-w-[1520px] mx-auto w-full px-4 sm:px-6 lg:px-8 py-6 space-y-5" id="tab-accounts">
+  <!-- Header & KPI Strip -->
+  <section class="fin-card p-5 shadow-xl space-y-4">
+    <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+      <div class="space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider bg-amber-500/10 text-amber-300 border border-amber-500/30">AP / AR Counterparty Ledger</span>
+          <span id="acct-currency-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">USD Base</span>
+          <span id="acct-summary-pill" class="px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-sky-300 border border-slate-700">0 entities resolved</span>
+        </div>
+        <h2 class="text-xl font-bold text-white flex items-center gap-2.5">
+          <i class="fas fa-building text-amber-400"></i> Accounts &amp; Entities
+        </h2>
+        <p class="text-xs text-slate-400">Automatically identifies every company, vendor, employer, bank, and counterparty from your transactions — consolidating new activity into each entity account with persistent notes, aliases, and reference IDs.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" onclick="window.finOpenEntityModal()" class="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center gap-1.5 shadow">
+          <i class="fas fa-plus"></i> New Entity
+        </button>
+        <button type="button" onclick="window.finOpenMergeEntitiesModal()" class="px-3 py-2 rounded-xl fin-surface hover:bg-slate-700 text-purple-300 text-xs font-semibold flex items-center gap-1.5">
+          <i class="fas fa-code-branch"></i> Merge Duplicates
+        </button>
+        <button type="button" onclick="window.finExportEntitiesCsv()" class="px-3 py-2 rounded-xl fin-surface hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5">
+          <i class="fas fa-file-csv"></i> Export CSV
+        </button>
+        <button type="button" onclick="switchTab('tab-finance')" class="px-3 py-2 rounded-xl fin-surface hover:bg-slate-700 text-emerald-300 text-xs font-semibold flex items-center gap-1.5">
+          <i class="fas fa-wallet"></i> Finance Hub
+        </button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-700/60">
+      <div class="fin-surface rounded-xl p-3 space-y-0.5">
+        <div class="text-[10px] uppercase tracking-wider text-slate-400">Total Entities</div>
+        <div id="acct-kpi-total" class="fin-num text-xl font-bold text-white">0</div>
+        <div id="acct-kpi-merged" class="text-[11px] text-slate-400">0 auto-consolidated</div>
+      </div>
+      <div class="fin-surface rounded-xl p-3 space-y-0.5">
+        <div class="text-[10px] uppercase tracking-wider text-slate-400">Vendors / Payables</div>
+        <div id="acct-kpi-vendors" class="fin-num text-xl font-bold text-rose-400">0</div>
+        <div id="acct-kpi-outflow" class="text-[11px] text-slate-400">Total paid: $0.00</div>
+      </div>
+      <div class="fin-surface rounded-xl p-3 space-y-0.5">
+        <div class="text-[10px] uppercase tracking-wider text-slate-400">Payers / Receivables</div>
+        <div id="acct-kpi-payers" class="fin-num text-xl font-bold text-emerald-400">0</div>
+        <div id="acct-kpi-inflow" class="text-[11px] text-slate-400">Total received: $0.00</div>
+      </div>
+      <div class="fin-surface rounded-xl p-3 space-y-0.5">
+        <div class="text-[10px] uppercase tracking-wider text-slate-400">Top Entity (Spend)</div>
+        <div id="acct-kpi-top-name" class="text-sm font-bold text-amber-300 truncate">—</div>
+        <div id="acct-kpi-top-val" class="fin-num text-[11px] text-slate-400">$0.00</div>
+      </div>
+      <div class="fin-surface rounded-xl p-3 space-y-0.5 col-span-2 lg:col-span-1">
+        <div class="text-[10px] uppercase tracking-wider text-slate-400">Entities With Notes</div>
+        <div id="acct-kpi-notes" class="fin-num text-xl font-bold text-sky-300">0</div>
+        <div id="acct-kpi-recurring" class="text-[11px] text-slate-400">0 recurring accounts</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Toolbar -->
+  <section class="fin-card p-3.5 flex flex-wrap items-center gap-2.5">
+    <div class="relative flex-1 min-w-[210px]">
+      <i class="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
+      <input type="text" id="acct-search" oninput="window.finRenderAccountsTab()" placeholder="Search entity, alias, account #, email, or notes..." class="fin-input w-full pl-8 pr-3 py-1.5 text-xs" />
+    </div>
+    <select id="acct-role-filter" onchange="window.finRenderAccountsTab()" class="fin-input px-2.5 py-1.5 text-xs">
+      <option value="all">All Relationship Types</option>
+      <option value="vendor">Vendor / Merchant</option>
+      <option value="employer">Employer / Income</option>
+      <option value="utility">Utility / Subscription</option>
+      <option value="bank">Bank / Financial</option>
+      <option value="client">Client / Customer</option>
+      <option value="person">Person / Family</option>
+      <option value="government">Government / Tax</option>
+      <option value="other">Other</option>
+    </select>
+    <select id="acct-flag-filter" onchange="window.finRenderAccountsTab()" class="fin-input px-2.5 py-1.5 text-xs">
+      <option value="all">All Accounts</option>
+      <option value="notes">Has Notes</option>
+      <option value="recurring">Recurring (2+ mo)</option>
+      <option value="active90">Active (Last 90d)</option>
+      <option value="vip">VIP / Key</option>
+      <option value="watch">Watch List</option>
+    </select>
+    <select id="acct-sort" onchange="window.finRenderAccountsTab()" class="fin-input px-2.5 py-1.5 text-xs">
+      <option value="volume">Sort: Total Volume</option>
+      <option value="spent">Sort: Total Paid Out</option>
+      <option value="received">Sort: Total Received</option>
+      <option value="net">Sort: Net Balance</option>
+      <option value="count">Sort: # Transactions</option>
+      <option value="recent">Sort: Most Recent</option>
+      <option value="name">Sort: Name (A–Z)</option>
+    </select>
+    <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none px-2 py-1 rounded-lg fin-surface">
+      <input type="checkbox" id="acct-include-transfers" checked onchange="window.finRenderAccountsTab()" class="accent-sky-500" />
+      Include Transfers
+    </label>
+  </section>
+
+  <!-- Master-Detail Directory + Dossier -->
+  <section class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+    <!-- Left: Entity Directory -->
+    <div class="fin-card p-3.5 xl:col-span-4 space-y-2">
+      <div class="flex items-center justify-between px-1 pb-1 border-b border-slate-700/60">
+        <span class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Entity Directory</span>
+        <span id="acct-list-count" class="text-[10px] font-mono text-slate-500">0 shown</span>
+      </div>
+      <div id="acct-directory-list" class="space-y-1.5 max-h-[760px] overflow-y-auto pr-1"></div>
+    </div>
+
+    <!-- Right: Selected Entity Account Dossier -->
+    <div id="acct-dossier" class="fin-card p-5 xl:col-span-8 space-y-5 min-h-[460px]">
+      <div class="py-16 text-center text-slate-400 space-y-2">
+        <i class="fas fa-building text-3xl text-slate-600"></i>
+        <div class="text-sm font-semibold text-slate-300">Select an entity from the directory</div>
+        <div class="text-xs text-slate-500">Or upload bank statements in Finance Hub to automatically build your entity accounts.</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Modal: Create / Edit Entity Profile -->
+<div id="fin-entity-modal" class="fixed inset-0 z-50 hidden bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+  <div class="w-full max-w-lg rounded-2xl bg-[#222428] border border-slate-700 shadow-2xl p-6 space-y-4">
+    <div class="flex items-center justify-between">
+      <h3 id="fin-entity-modal-title" class="text-base font-bold text-amber-300">Edit Entity Account</h3>
+      <button type="button" onclick="window.finCloseModal('fin-entity-modal')" class="text-slate-400 hover:text-white"><i class="fas fa-times"></i></button>
+    </div>
+    <form onsubmit="window.finSaveEntityForm(event)" class="space-y-3 text-xs">
+      <input type="hidden" id="fin-ent-key" />
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Entity / Company Name</label>
+          <input type="text" id="fin-ent-name" required placeholder="e.g. Amazon Web Services" class="fin-input w-full px-3 py-2" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Relationship Type</label>
+          <select id="fin-ent-role" class="fin-input w-full px-3 py-2">
+            <option value="vendor">Vendor / Merchant</option>
+            <option value="employer">Employer / Income</option>
+            <option value="utility">Utility / Subscription</option>
+            <option value="bank">Bank / Financial</option>
+            <option value="client">Client / Customer</option>
+            <option value="person">Person / Family</option>
+            <option value="government">Government / Tax</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Account / Customer ID / Ref #</label>
+          <input type="text" id="fin-ent-ref" placeholder="Optional e.g. ACCT-99412" class="fin-input w-full px-3 py-2 font-mono" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Status</label>
+          <select id="fin-ent-status" class="fin-input w-full px-3 py-2">
+            <option value="active">Active</option>
+            <option value="vip">VIP / Key Account</option>
+            <option value="watch">Watch / Review</option>
+            <option value="archived">Archived</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Contact Email / Phone</label>
+          <input type="text" id="fin-ent-contact" placeholder="billing@company.com or phone" class="fin-input w-full px-3 py-2" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">Website / Billing Portal URL</label>
+          <input type="text" id="fin-ent-website" placeholder="https://..." class="fin-input w-full px-3 py-2" />
+        </div>
+      </div>
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Consolidated Aliases (comma separated — auto-groups matching transactions)</label>
+        <input type="text" id="fin-ent-aliases" placeholder="e.g. AMZN, Amazon, Amazon.com, Whole Foods" class="fin-input w-full px-3 py-2 font-mono" />
+      </div>
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Tags (comma separated)</label>
+        <input type="text" id="fin-ent-tags" placeholder="contract, recurring, tax-relevant" class="fin-input w-full px-3 py-2" />
+      </div>
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Pinned Account Notes</label>
+        <textarea id="fin-ent-notes" rows="3" placeholder="Billing terms, renewal date, account manager, dispute history..." class="fin-input w-full px-3 py-2 resize-y"></textarea>
+      </div>
+      <div class="flex justify-end gap-2 pt-3 border-t border-slate-700/70">
+        <button type="button" onclick="window.finCloseModal('fin-entity-modal')" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold">Cancel</button>
+        <button type="submit" class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold">Save Entity Account</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Merge Duplicate Entities -->
+<div id="fin-merge-modal" class="fixed inset-0 z-50 hidden bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+  <div class="w-full max-w-md rounded-2xl bg-[#222428] border border-slate-700 shadow-2xl p-6 space-y-4">
+    <div class="flex items-center justify-between">
+      <h3 class="text-base font-bold text-purple-300 flex items-center gap-2"><i class="fas fa-code-branch"></i> Merge Duplicate Entities</h3>
+      <button type="button" onclick="window.finCloseModal('fin-merge-modal')" class="text-slate-400 hover:text-white"><i class="fas fa-times"></i></button>
+    </div>
+    <p class="text-xs text-slate-400">Consolidate a duplicate entity into a canonical entity. All aliases, notes, and future matching transactions will automatically roll up into the target account.</p>
+    <form onsubmit="window.finExecuteEntityMerge(event)" class="space-y-3 text-xs">
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Keep / Target Entity (Canonical)</label>
+        <select id="fin-merge-target" required class="fin-input w-full px-3 py-2"></select>
+      </div>
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Merge Into Target (will become an alias)</label>
+        <select id="fin-merge-source" required class="fin-input w-full px-3 py-2"></select>
+      </div>
+      <div class="flex justify-end gap-2 pt-3 border-t border-slate-700/70">
+        <button type="button" onclick="window.finCloseModal('fin-merge-modal')" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold">Cancel</button>
+        <button type="submit" class="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold">Merge &amp; Consolidate</button>
+      </div>
+    </form>
+  </div>
+</div>
 
 <!-- ============================================================= -->
 <!-- FINANCE MODALS                                                -->

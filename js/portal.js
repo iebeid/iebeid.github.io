@@ -962,6 +962,9 @@
         if (tabId === 'tab-finance' && typeof window.__onFinanceTabShown === 'function') {
             window.__onFinanceTabShown();
         }
+        if (tabId === 'tab-accounts' && typeof window.__onAccountsTabShown === 'function') {
+            window.__onAccountsTabShown();
+        }
         if (tabId === 'tab-networth' && typeof window.__onNetWorthTabShown === 'function') {
             window.__onNetWorthTabShown();
         }
