@@ -86,25 +86,26 @@
     // Built-in smart bank keyword rules (lower priority than user's custom rules)
     const BUILTIN_RULES = [
         // Transfers & Card Payments (important to prevent double-counting!)
-        { pattern: 'payment thank you|autopay payment|online payment|credit crd epay|chase credit crd|capital one mobile pmt|citi autopay|amex epayment|discover e-payment|bofa credit card|online transfer|xfer |internal transfer|zelle to self|from checking|to savings|to checking', category: 'Transfers & Card Payments', type: 'transfer', labels: ['transfer'] },
+        { pattern: 'payment thank you|autopay payment|online payment|credit crd epay|chase credit crd|capital one mobile pmt|citi autopay|amex epayment|discover e-payment|bofa credit card|online transfer|xfer |internal transfer|zelle to self|from checking|to savings|to checking|incoming ach transfer|outgoing transfer ipn|incoming transfer ipn', category: 'Transfers & Card Payments', type: 'transfer', labels: ['transfer'] },
+        { pattern: 'outgoing transfer fees|account statement charges|admin fees|account opening.*fees|credit fees|cash withdrawal commission|interest adjustment', category: 'Fees & Interest', type: 'auto', labels: ['fee'] },
         { pattern: 'fidelity|robinhood|vanguard|schwab|wealthfront|betterment|tiaa contrib|403\\(b\\)|401\\(k\\)', category: 'Investments & Savings', type: 'transfer', labels: ['investing'] },
 
         // Income
         { pattern: 'payroll|direct dep|salary|texas woman|twu payroll|state of texas|adp |gusto |workday payroll', category: 'Salary & Payroll', type: 'income', labels: ['payroll'] },
-        { pattern: 'dividend|interest paid|interest earned|apy |cashback|reward credit|cash reward|statement credit', category: 'Dividends & Interest', type: 'income', labels: ['passive'] },
+        { pattern: 'dividend|interest paid|interest earned|credit interest|apy |cashback|reward credit|cash reward|statement credit', category: 'Dividends & Interest', type: 'income', labels: ['passive'] },
         { pattern: 'refund|return credit|merchant credit|reimbursement|expense reimb', category: 'Refunds & Credits', type: 'income', labels: ['refund'] },
         { pattern: 'upwork|fiverr|stripe payout|consulting|honorarium|stipend|freelance', category: 'Freelance & Consulting', type: 'income', labels: ['side-income'] },
 
         // Groceries
-        { pattern: 'wholefds|whole foods|trader joe|kroger|h-e-b|heb |aldi|costco|sam\'s club|sams club|sprouts|target groc|walmart|tom thumb|winco|publix|safeway|albertsons|wegmans|carrefour|hyper one|seoudi|spinneys|metro market', category: 'Groceries', type: 'auto', labels: ['essential', 'food'] },
+        { pattern: 'wholefds|whole foods|trader joe|kroger|h-e-b|heb |aldi|costco|sam\'s club|sams club|sprouts|target groc|walmart|tom thumb|winco|publix|safeway|albertsons|wegmans|carrefour|hyper one|hyper market|elhawary|seoudi|spinneys|metro market|breadfast|kazyon|bim10|bim market|makka market|alban zaher|alarzaq|uladsaid|dar el salam|ncedc', category: 'Groceries', type: 'auto', labels: ['essential', 'food'] },
 
         // Dining & Coffee
-        { pattern: 'starbucks|dutch bros|blue bottle|dunkin|peet\'s|coffee|cafe|espresso|bakery|panera|chipotle|cava|sweetgreen|mcdonald|chick-fil-a|wendy|burger|pizza|sushi|thai|ramen|taco|restaurant|bistro|grill|kitchen|doordash|uber eats|ubereats|grubhub|postmates|talabat|elmenus|instashop|zomato', category: 'Dining & Coffee', type: 'auto', labels: ['dining'] },
+        { pattern: 'starbucks|dutch bros|blue bottle|dunkin|peet\'s|coffee|cafe|espresso|bakery|panera|chipotle|cava|sweetgreen|mcdonald|chick-fil-a|wendy|burger|pizza|sushi|thai|ramen|taco|restaurant|resta\\b|bistro|grill|kitchen|doordash|uber eats|ubereats|grubhub|postmates|talabat|elmenus|instashop|zomato|beano|rubys|damaskino|sham pistachio|tarboush|east asia|elabd|syria for res|nos dasta', category: 'Dining & Coffee', type: 'auto', labels: ['dining'] },
 
         // Housing & Utilities
         { pattern: 'rent |apartment|leasing|breeze|realpage|appfolio|yardi|mortgage|hoa |property mgmt|escrow', category: 'Housing & Rent', type: 'auto', labels: ['essential', 'fixed'] },
-        { pattern: 'electric|txu|reliant|green mountain|oncor|atmos energy|water dept|city of denton|con edison|pge|duke energy|frontier|spectrum|att fiber|comcast|xfinity|google fiber|we internet|telecom egypt|vodafone dsl|orange dsl|utility|power', category: 'Utilities & Internet', type: 'auto', labels: ['essential', 'fixed'] },
-        { pattern: 't-mobile|verizon|at&t|mint mobile|google fi|visible|vodafone|etisalat|orange eg|cellular|wireless', category: 'Phone & Mobile', type: 'auto', labels: ['fixed'] },
+        { pattern: 'electric|txu|reliant|green mountain|oncor|atmos energy|water dept|city of denton|con edison|pge|duke energy|frontier|spectrum|att fiber|comcast|xfinity|google fiber|we internet|telecom egypt|vodafone dsl|orange dsl|orange - home internet|orange egypt|utility|power', category: 'Utilities & Internet', type: 'auto', labels: ['essential', 'fixed'] },
+        { pattern: 't-mobile|verizon|at&t|mint mobile|google fi|visible|vodafone|etisalat|orange\\b|cellular|wireless', category: 'Phone & Mobile', type: 'auto', labels: ['fixed'] },
 
         // Transportation
         { pattern: 'shell|exxon|mobil|chevron|bp |texaco|racetrac|buc-ee|quiktrip|valero|sunoco|murphy usa|costco gas|fuel|gas station|chillout|wataniya', category: 'Gas & Fuel', type: 'auto', labels: ['transport'] },
@@ -347,14 +348,57 @@
     function cleanMerchantName(raw) {
         let s = String(raw || '').trim();
         if (!s) return 'Unknown Merchant';
-        // Strip leading bank/ACH/card noise & trailing DES:/ID:/INDN:/CO ID: blocks
+        // Strip leading bank/ACH/card/NBE Meeza noise & trailing DES:/ID:/INDN:/CO ID: blocks
+        s = s.replace(/domestic\s+purchases\s+refund\s+using\s+meeza\s+debit[\s\-0-9*]*/gi, ' ');
+        s = s.replace(/domestic\s+purchases\s+using\s+meeza\s+debit[\s\-]*/gi, ' ');
+        s = s.replace(/purchases\s+using\s+debit\s+card[\s\-]*/gi, ' ');
+        s = s.replace(/misc\s+customer\s+debit[\s\-]*/gi, ' ');
+        s = s.replace(/(?:paymob|geideae?|fawry(?:pf)?)\s*[\*\-]+\s*/gi, ' ');
+        s = s.replace(/~[A-F0-9]{10,}/gi, ' ');
         s = s.replace(/\b(DES|ID|INDN|CO\s*ID|PPD|CCD|WEB|TEL|TRACE|REF|CONF)\s*[:#]\s*[A-Z0-9\-*]+/gi, ' ');
         s = s.replace(/^(POS|DEBIT|CREDIT|ACH\s+DEBIT|ACH\s+CREDIT|ACH\s+DEPOSIT|ACH|DIRECT\s+DEP(?:OSIT)?|CHECKCARD|PURCHASE|RECURRING\s+PAYMENT|RECURRING|DBT\s+CRD|CRD\s+PURCHASE|CRD|VISA|MASTERCARD|EXTRNL|ONLINE\s+PMT|SQ\s*\*|TST\s*\*|PAYPAL\s*\*|SP\s+|PP\s*\*|BT\s*\*|IN\s*\*|DD\s*\*|IC\s*\*|PMNT\s+SENT)\s*/i, '');
         const check = s.toLowerCase();
 
-        // Canonical known entities (prevents multi-statement / ACH fragmentation!)
+        // Canonical known entities (prevents multi-statement / ACH / NBE fragmentation!)
+        if (/outgoing\s+transfer\s+fees\s+ipn|cash\s+withdrawal\s+commission|account\s+statement\s+charges|admin\s+fees|account\s+opening|credit\s+fees|credit\s+interest|interest\s+adjustment/i.test(check)) return 'National Bank of Egypt';
+        if (/cash\s+withdrawal.*nbe\s+atm|cash\s+withdrawal\s+from\s+(?:debit\s+card|meeza)/i.test(check)) return 'NBE ATM';
+        if (/incoming\s+ach\s+transfer.*islam/i.test(check)) return 'Islam Ebeid (ACH)';
+        if (/orange\s*-?\s*home\s+internet|\borange\b.*\b(giza|mall|nile|eg)\b|fawrypf\*orange|\borange\b/i.test(check) && !/juice/i.test(check)) return 'Orange Egypt';
+        if (/breadfast/i.test(check)) return 'Breadfast';
+        if (/talabat/i.test(check)) return 'Talabat';
+        if (/seoudi/i.test(check)) return 'Seoudi Supermarket';
+        if (/kazyon/i.test(check)) return 'Kazyon';
+        if (/\bbim10|\bbim\s+market/i.test(check)) return 'BIM Market';
+        if (/makka\s+market/i.test(check)) return 'Makka Market';
+        if (/elhawary/i.test(check)) return 'ElHawary Hypermarket';
+        if (/alban\s+zaher/i.test(check)) return 'Alban Zaher';
+        if (/beano'?s|beanosnas/i.test(check)) return "Beano's Cafe";
+        if (/ruby'?s/i.test(check)) return "Ruby's Cafe";
+        if (/coffee\s+berry/i.test(check)) return 'Coffee Berry';
+        if (/damaskino/i.test(check)) return 'Damaskino';
+        if (/sham\s+pistachio/i.test(check)) return 'Sham Pistachio';
+        if (/tarboush/i.test(check)) return 'Tarboush Takeaway';
+        if (/algnani/i.test(check)) return 'Algnani Restaurant';
+        if (/syria\s+for\s+res/i.test(check)) return 'Syria Restaurant';
+        if (/\belabd\b/i.test(check)) return 'El-Abd Patisserie';
+        if (/pizza\s+hut/i.test(check)) return 'Pizza Hut';
+        if (/east\s+asia/i.test(check)) return 'East Asia';
+        if (/future\s+electronics/i.test(check)) return 'Future Electronics';
+        if (/aman\s+electronice/i.test(check)) return 'Aman Electronics';
+        if (/el\s+rashed\s+publisher/i.test(check)) return 'El Rashed Publisher';
+        if (/egyptian\s+customs/i.test(check)) return 'Egyptian Customs Authority';
+        if (/catzy\s+clinic/i.test(check)) return 'Catzy Clinic';
+        if (/eldeep\s+pharmac/i.test(check)) return 'Eldeep Pharmacy';
+        if (/nile\s+pharam?cy/i.test(check)) return 'Nile Pharmacy';
+        if (/azzam\s+pha/i.test(check)) return 'Azzam Pharmacy';
+        if (/dr\s+wael\s+ph/i.test(check)) return 'Dr. Wael Pharmacy';
+        if (/dr\s+sara\s+elsobk/i.test(check)) return 'Dr. Sara Elsobky';
+        if (/ncedc\s+nasr/i.test(check)) return 'NCEDC Nasr City';
+        if (/flash\s+technologies/i.test(check)) return 'Flash Technologies';
+        if (/petco/i.test(check)) return 'Petco';
+        if (/cash\s+deposit/i.test(check)) return 'Cash Deposit';
         if (/\btwu\b|texas\s+woman'?s|texas\s+woman\s+s|tx\s+woman'?s|tx\s+womans|texas\s+womans\s+univ/i.test(check)) return "Texas Woman's University";
-        if (/amzn|amazon\.com|amazon\s+mktp|amazon\s+retail|amazon\s+digital|amazon\s+web|aws\b/i.test(check) && !/prime\s+video|amazon\s+prime/i.test(check)) return 'Amazon';
+        if (/\bamazon\b|amzn|amazon\.com|amazon\s+mktp|amazon\s+retail|amazon\s+digital|amazon\s+web|aws\b/i.test(check) && !/prime\s+video|amazon\s+prime/i.test(check)) return 'Amazon';
         if (/amazon\s+prime|prime\s+video/i.test(check)) return 'Amazon Prime';
         if (/uber\s*\*?\s*eats/i.test(check)) return 'Uber Eats';
         if (/uber\s*\*?\s*trip|\buber\b/i.test(check)) return 'Uber';
@@ -593,7 +637,7 @@
             const dt = new Date(Date.UTC(1899, 11, 30) + raw * 86400000);
             return dt.toISOString().slice(0, 10);
         }
-        const s = String(raw).trim().replace(/^"+|"+$/g, '');
+        const s = String(raw).trim().replace(/^"+|"+$/g, '').replace(/\s*-\s*/g, '-').replace(/\s+/g, ' ');
         if (!s) return null;
 
         // OFX YYYYMMDDHHMMSS
@@ -902,27 +946,298 @@
         };
     }
 
+    function normalizePdfTextItemsToRows(items) {
+        // Group positioned PDF.js items into horizontal lines sorted top->bottom, left->right
+        const lines = [];
+        const sorted = items
+            .map(it => ({
+                x: Number(it.transform ? it.transform[4] : it.x) || 0,
+                y: Number(it.transform ? it.transform[5] : it.y) || 0,
+                w: Number(it.width ?? it.w) || 0,
+                str: String(it.str || '').trim(),
+            }))
+            .filter(it => it.str.length > 0)
+            .sort((a, b) => (Math.abs(b.y - a.y) > 3.5 ? b.y - a.y : a.x - b.x));
+
+        sorted.forEach(it => {
+            const last = lines[lines.length - 1];
+            if (last && Math.abs(last.y - it.y) <= 3.5) {
+                last.items.push(it);
+                last.y = (last.y * (last.items.length - 1) + it.y) / last.items.length;
+            } else {
+                lines.push({ y: it.y, items: [it] });
+            }
+        });
+        lines.forEach(l => l.items.sort((a, b) => a.x - b.x));
+        return lines;
+    }
+
+    function detectPdfColumnHeaders(lines) {
+        // Find a header line containing Date + Description + (Debit/Credit or Amount)
+        for (let li = 0; li < lines.length; li++) {
+            const l = lines[li];
+            const text = l.items.map(i => i.str).join(' ').toLowerCase();
+            const hasDate = /\b(transaction\s+date|trans\.?\s+date|posting\s+date|date)\b/.test(text);
+            const hasDesc = /\b(description|narration|details|particulars|memo)\b/.test(text);
+            const hasAmt = /\b(debit|credit|withdrawal|deposit|amount)\b/.test(text);
+            if (!(hasDate && hasDesc && hasAmt)) continue;
+
+            // Merge contiguous tokens that form a single header label (e.g., "Transaction" + "Date" with tiny kerning gap)
+            const merged = [];
+            l.items.forEach(it => {
+                const prev = merged[merged.length - 1];
+                const gap = prev ? (it.x - (prev.x + prev.w)) : 999;
+                const startsNewCol = /^(transaction\b|value\b|posting\b|posted\b|description\b|narration\b|debit\b|credit\b|balance\b|amount\b|withdrawal\b|deposit\b|no\.?$)/i.test(it.str);
+                if (prev && gap >= -2 && gap < 6 && !startsNewCol) {
+                    prev.str = `${prev.str} ${it.str}`;
+                    prev.w = (it.x + it.w) - prev.x;
+                } else {
+                    merged.push({ x: it.x, w: it.w, str: it.str });
+                }
+            });
+
+            // Identify semantic column slots
+            const cols = [];
+            merged.forEach(h => {
+                const low = h.str.toLowerCase().replace(/\s+/g, ' ').trim();
+                let role = null;
+                if (/^transaction\s*date$|^trans\.?\s*date$|^date$/.test(low)) role = 'date';
+                else if (/^value\s*date$|^post(?:ed|ing)?\s*date$/.test(low)) role = 'valueDate';
+                else if (/reference|ref\.?\s*no/.test(low)) role = 'ref';
+                else if (/description|narration|details|particulars/.test(low)) role = 'desc';
+                else if (/debit|withdrawal/.test(low)) role = 'debit';
+                else if (/credit|deposit/.test(low)) role = 'credit';
+                else if (/balance/.test(low)) role = 'balance';
+                else if (/amount/.test(low)) role = 'amount';
+                if (role && !cols.some(c => c.role === role)) {
+                    cols.push({ role, label: h.str, x: h.x });
+                }
+            });
+
+            if (cols.some(c => c.role === 'date') && cols.some(c => c.role === 'desc') && (cols.some(c => c.role === 'debit') || cols.some(c => c.role === 'credit') || cols.some(c => c.role === 'amount'))) {
+                cols.sort((a, b) => a.x - b.x);
+                // Compute generous left-aligned X boundaries (column cells start near header.x)
+                const bounds = cols.map((c, idx) => ({
+                    role: c.role,
+                    label: c.label,
+                    x: c.x,
+                    minX: idx === 0 ? -999 : (c.x - 8),
+                    maxX: idx === cols.length - 1 ? 9999 : (cols[idx + 1].x - 8),
+                }));
+                return { headerLineIdx: li, headerY: l.y, bounds };
+            }
+        }
+        return null;
+    }
+
+    function parseColumnarPdfPages(pagesItems) {
+        const allPageLines = pagesItems.map(items => normalizePdfTextItemsToRows(items));
+        const page1Flat = (allPageLines[0] || []).map(l => l.items.map(i => i.str).join(' ')).join('\n');
+
+        // Detect bank metadata from page 1
+        let isNbe = /national\s+bank\s+of\s+egypt|البنك\s*الأهلي\s*المصري|meeza\s+debit/i.test(page1Flat);
+        let currency = state.baseCurrency || 'USD';
+        let last4 = '';
+        let institution = '';
+
+        if (isNbe) {
+            institution = 'National Bank of Egypt';
+            currency = 'EGP';
+        }
+        // Extract Currency & Account Number from page 1 summary row (e.g., "08721474  6435000872147400013  EGP  0.00  12,692.51")
+        const curMeta = page1Flat.match(/\b(\d{10,24})\s+(EGP|USD|EUR|GBP|CAD|AED|SAR)\b/i);
+        if (curMeta) {
+            last4 = curMeta[1].slice(-4);
+            currency = curMeta[2].toUpperCase();
+        } else {
+            const curOnly = page1Flat.match(/Account\s+Currency[:\s]+(EGP|USD|EUR|GBP|CAD|AED|SAR)/i);
+            if (curOnly) currency = curOnly[1].toUpperCase();
+        }
+
+        const dateStartTokenRe = /^(\d{1,2})\s*[-/]\s*([A-Za-z]{3,9}|\d{1,2})?(?:[-/](\d{2,4}))?$/;
+        const numCellRe = /^[-+]?\(?[\d,]+(?:\.\d{1,2})\)?$/;
+
+        let activeBounds = null;
+        const rawRecords = [];
+
+        allPageLines.forEach((lines, pageIdx) => {
+            const detected = detectPdfColumnHeaders(lines);
+            if (detected) activeBounds = detected.bounds;
+            if (!activeBounds) return;
+
+            const startIdx = detected ? detected.headerLineIdx + 1 : 0;
+            const roleToCol = x => {
+                for (const b of activeBounds) {
+                    if (x >= b.minX && x < b.maxX) return b.role;
+                }
+                return activeBounds[activeBounds.length - 1].role;
+            };
+
+            let current = null;
+            const flush = () => {
+                if (!current) return;
+                const dateStr = current.date.join(' ').replace(/\s*-\s*/g, '-').replace(/\s+/g, ' ').trim();
+                const parsedDate = parseFlexibleDate(dateStr, 'dmy');
+                const valDateStr = current.valueDate.join(' ').replace(/\s*-\s*/g, '-').replace(/\s+/g, ' ').trim();
+                const refStr = current.ref.join(' ').replace(/\s+/g, ' ').trim();
+                const descStr = current.desc.join(' ').replace(/\s{2,}/g, ' ').trim();
+                const debitStr = current.debit.join(' ').trim();
+                const creditStr = current.credit.join(' ').trim();
+                const amtStr = current.amount.join(' ').trim();
+                const balStr = current.balance.join(' ').trim();
+
+                if (parsedDate && (debitStr || creditStr || amtStr || balStr)) {
+                    rawRecords.push({
+                        date: parsedDate,
+                        valueDate: parseFlexibleDate(valDateStr, 'dmy') || '',
+                        ref: refStr,
+                        desc: descStr || 'Bank Entry',
+                        debit: parseFlexibleNumber(debitStr),
+                        credit: parseFlexibleNumber(creditStr),
+                        amount: parseFlexibleNumber(amtStr),
+                        balance: parseFlexibleNumber(balStr),
+                    });
+                }
+                current = null;
+            };
+
+            for (let li = startIdx; li < lines.length; li++) {
+                const l = lines[li];
+                const fullText = l.items.map(i => i.str).join(' ').trim();
+                if (!fullText) continue;
+
+                // Skip standalone page footer number or repeated header continuation ("No.")
+                if (/^\d{1,3}$/.test(fullText) && l.y < 80) continue;
+                if (/^no\.?$/i.test(fullText)) continue;
+                if (/^transaction\s+date\s+value\s+date/i.test(fullText)) continue;
+                if (/^account\s+activity$/i.test(fullText)) continue;
+                if (/^page\s+\d+\s+of\s+\d+$/i.test(fullText)) continue;
+
+                // Bucket items into columns for this Y line
+                const cells = { date: [], valueDate: [], ref: [], desc: [], debit: [], credit: [], amount: [], balance: [] };
+                l.items.forEach(it => {
+                    const role = roleToCol(it.x);
+                    if (cells[role]) cells[role].push(it.str);
+                });
+
+                const dCell = cells.date.join(' ').replace(/\s+/g, ' ').trim();
+                const startsNewDate = dCell && dateStartTokenRe.test(dCell);
+                const hasMoney = cells.debit.length || cells.credit.length || cells.amount.length || cells.balance.length;
+                const hasRefToken = cells.ref.length > 0 && /^[A-Z0-9]{6,}$/i.test(cells.ref[0]);
+
+                // Anchor a new row when Date column starts with DD- or DD-Month-YYYY, OR ref+money starts while previous row already has money
+                if (startsNewDate || (current && (current.debit.length || current.credit.length || current.amount.length || current.balance.length) && hasMoney && hasRefToken)) {
+                    flush();
+                    current = { date: [], valueDate: [], ref: [], desc: [], debit: [], credit: [], amount: [], balance: [] };
+                } else if (!current) {
+                    continue; // ignore noise before first row
+                }
+
+                // Append cell tokens cleanly; guard against accidentally swallowing wrapped header text
+                Object.keys(cells).forEach(k => {
+                    if (!cells[k].length) return;
+                    if (k === 'debit' || k === 'credit' || k === 'amount' || k === 'balance') {
+                        cells[k].forEach(tok => { if (numCellRe.test(tok.replace(/\s+/g, ''))) current[k].push(tok); });
+                    } else {
+                        current[k].push(...cells[k]);
+                    }
+                });
+            }
+            flush();
+        });
+
+        if (!rawRecords.length) return null;
+
+        // Mathematical Running-Balance Verification (detects newest-first vs oldest-first & fixes negative credits / drifted columns!)
+        const withBal = rawRecords.filter(r => r.balance !== null);
+        if (withBal.length >= 2) {
+            let newestFirstVotes = 0, oldestFirstVotes = 0;
+            for (let i = 0; i < rawRecords.length - 1; i++) {
+                const cur = rawRecords[i], nxt = rawRecords[i + 1];
+                if (cur.balance === null || nxt.balance === null) continue;
+                const expectedAmt = cur.debit !== null ? -cur.debit : (cur.credit !== null ? cur.credit : cur.amount);
+                if (expectedAmt === null) continue;
+                const diffNF = Math.round((cur.balance - nxt.balance) * 100) / 100;
+                const diffOF = Math.round((nxt.balance - cur.balance) * 100) / 100;
+                if (Math.abs(diffNF - expectedAmt) < 0.05) newestFirstVotes++;
+                if (Math.abs(diffOF - expectedAmt) < 0.05) oldestFirstVotes++;
+            }
+            const isNewestFirst = newestFirstVotes >= oldestFirstVotes;
+            for (let i = 0; i < rawRecords.length; i++) {
+                const r = rawRecords[i];
+                // Preserve exact signed credit (e.g., NBE interest adjustment Credit: -65.99!)
+                if (r.credit !== null && r.credit < 0) {
+                    r.debit = Math.abs(r.credit);
+                    r.credit = null;
+                }
+                const peer = isNewestFirst ? rawRecords[i + 1] : rawRecords[i - 1];
+                if (r.balance !== null && peer && peer.balance !== null) {
+                    const delta = Math.round((r.balance - peer.balance) * 100) / 100;
+                    const curSigned = r.debit !== null ? -Math.abs(r.debit) : (r.credit !== null ? r.credit : r.amount);
+                    // Only override if current debit/credit is missing or clearly swapped/contradicts running balance
+                    if (curSigned === null && Math.abs(delta) > 0) {
+                        if (delta < 0) { r.debit = Math.abs(delta); r.credit = null; }
+                        else { r.credit = delta; r.debit = null; }
+                    } else if (curSigned !== null && Math.abs(curSigned + delta) < 0.05 && Math.abs(delta) > 0) {
+                        // Exact opposite sign matched the running balance -> swap Debit/Credit!
+                        if (delta < 0) { r.debit = Math.abs(delta); r.credit = null; }
+                        else { r.credit = delta; r.debit = null; }
+                    }
+                }
+            }
+        }
+
+        const dataRows = rawRecords.map(r => [
+            r.date,
+            r.valueDate,
+            r.ref,
+            r.desc,
+            r.debit !== null ? String(r.debit) : '',
+            r.credit !== null ? String(r.credit) : '',
+            r.balance !== null ? String(r.balance) : '',
+        ]);
+
+        const preset = isNbe
+            ? `National Bank of Egypt (${pagesItems.length} pg PDF)`
+            : `Columnar PDF Statement (${pagesItems.length} pg)`;
+
+        return {
+            headers: ['Transaction Date', 'Value Date', 'Reference No.', 'Description', 'Debit', 'Credit', 'Balance'],
+            dataRows,
+            bankPreset: preset,
+            datePref: 'dmy',
+            invertSign: false,
+            currency,
+            last4,
+            institution: institution || '',
+            map: { date: 0, desc: 3, merchant: -1, memo: 2, amount: -1, debit: 4, credit: 5, category: -1, type: -1, currency: -1 },
+        };
+    }
+
     async function parsePdfFile(file) {
         const pdfjs = await ensurePdfJs();
         const buf = await file.arrayBuffer();
         const pdf = await pdfjs.getDocument({ data: buf }).promise;
+        const pagesItems = [];
         const allLines = [];
         for (let p = 1; p <= pdf.numPages; p++) {
             const page = await pdf.getPage(p);
             const tc = await page.getTextContent();
-            const byY = new Map();
-            tc.items.forEach(it => {
-                const y = Math.round(it.transform[5] / 3) * 3;
-                if (!byY.has(y)) byY.set(y, []);
-                byY.get(y).push({ x: it.transform[4], str: it.str });
-            });
-            const ys = Array.from(byY.keys()).sort((a, b) => b - a);
-            ys.forEach(y => {
-                const line = byY.get(y).sort((a, b) => a.x - b.x).map(i => i.str).join(' ').replace(/\s{2,}/g, ' ').trim();
+            pagesItems.push(tc.items);
+            const lines = normalizePdfTextItemsToRows(tc.items);
+            lines.forEach(l => {
+                const line = l.items.map(i => i.str).join(' ').replace(/\s{2,}/g, ' ').trim();
                 if (line) allLines.push(line);
             });
         }
-        // Extract date + description + amount lines
+
+        // 1. Try column-aware multi-line table parser first (NBE, international & standard multi-column bank PDFs)
+        const columnar = parseColumnarPdfPages(pagesItems);
+        if (columnar && columnar.dataRows.length > 0) {
+            return columnar;
+        }
+
+        // 2. Fallback: single-line regex extractor for simpler PDF statements
         const dateStartRe = /^(\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?|\d{4}[\/\-]\d{2}[\/\-]\d{2}|[A-Za-z]{3}\s+\d{1,2}(?:,?\s+\d{4})?)\s+(.+?)\s+([-+]?\$?\(?[\d,]+\.\d{2}\)?(?:\s*(?:CR|DR))?)\s*$/i;
         const yearMatch = allLines.slice(0, 60).join(' ').match(/\b(20\d{2})\b/);
         const fallbackYear = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
@@ -1010,9 +1325,120 @@
         return 'new';
     }
 
+    function extractBankRefCode(desc) {
+        const s = String(desc || '');
+        // Matches typical bank ref tokens like NBE 782NPMP263021Yrj, 643FTID263056149, 599ITEC2630206ZB, 643SA31EGP
+        const m = s.match(/\b(\d{3}[A-Z]{3,5}\d{5,}[A-Za-z0-9]{0,6})\b/);
+        return m ? m[1].toUpperCase() : '';
+    }
+
+    function dateDiffDays(d1, d2) {
+        if (!d1 || !d2) return 999;
+        const a = Date.parse(`${d1}T00:00:00Z`);
+        const b = Date.parse(`${d2}T00:00:00Z`);
+        if (isNaN(a) || isNaN(b)) return 999;
+        return Math.round(Math.abs(a - b) / 86400000);
+    }
+
+    function sameAmount(a, b) {
+        return Math.abs((Number(a) || 0) - (Number(b) || 0)) < 0.005;
+    }
+
+    function findMatchingTransaction(cand, existingList, usedIds, targetAccId) {
+        const candDescNorm = normalizeForFingerprint(cand.originalDescription || cand.description || '');
+        const candMerchNorm = normalizeForFingerprint(cand.merchant || cleanMerchantName(cand.originalDescription || ''));
+        const candRef = (cand.ref || extractBankRefCode(cand.originalDescription) || '').toUpperCase();
+        const candCur = (cand.currency || state.baseCurrency || 'USD').toUpperCase();
+
+        // Tier 1: Exact FITID (OFX) or exact bank reference + exact amount + exact date
+        for (const ex of existingList) {
+            if (usedIds.has(ex.id)) continue;
+            if (!sameAmount(ex.amount, cand.amount)) continue;
+            if ((ex.currency || state.baseCurrency || 'USD').toUpperCase() !== candCur) continue;
+            if (cand.fitId && ex.fitId && cand.fitId === ex.fitId) return { tx: ex, reason: 'FITID' };
+            const exRef = (ex.ref || extractBankRefCode(ex.originalDescription) || '').toUpperCase();
+            if (candRef && exRef && candRef === exRef && ex.date === cand.date) return { tx: ex, reason: 'ref' };
+        }
+
+        // Tier 2: Exact date + exact amount + exact currency + exact normalized description (account-agnostic!)
+        for (const ex of existingList) {
+            if (usedIds.has(ex.id)) continue;
+            if (ex.date !== cand.date) continue;
+            if (!sameAmount(ex.amount, cand.amount)) continue;
+            if ((ex.currency || state.baseCurrency || 'USD').toUpperCase() !== candCur) continue;
+            const exDescNorm = normalizeForFingerprint(ex.originalDescription || ex.description || '');
+            if (candDescNorm && exDescNorm && candDescNorm === exDescNorm) {
+                return { tx: ex, reason: 'exact' };
+            }
+        }
+
+        // Tier 3: Cross-export fuzzy match (same account or same merchant, exact amount, date within ±3 days)
+        for (const ex of existingList) {
+            if (usedIds.has(ex.id)) continue;
+            if (!sameAmount(ex.amount, cand.amount)) continue;
+            if ((ex.currency || state.baseCurrency || 'USD').toUpperCase() !== candCur) continue;
+            const dayGap = dateDiffDays(ex.date, cand.date);
+            if (dayGap > 3) continue;
+            // Do NOT merge two rows on the same day if they carry DIFFERENT explicit bank reference codes!
+            const exRef = (ex.ref || extractBankRefCode(ex.originalDescription) || '').toUpperCase();
+            if (candRef && exRef && candRef !== exRef) continue;
+
+            const exMerchNorm = normalizeForFingerprint(ex.merchant || cleanMerchantName(ex.originalDescription || ''));
+            const exDescNorm = normalizeForFingerprint(ex.originalDescription || ex.description || '');
+            const sameMerchant = candMerchNorm && exMerchNorm && candMerchNorm === exMerchNorm;
+            const descOverlap = candDescNorm && exDescNorm && (candDescNorm.includes(exDescNorm) || exDescNorm.includes(candDescNorm));
+            const sameAccount = targetAccId && targetAccId !== 'new' && ex.accountId === targetAccId;
+
+            if (dayGap === 0 && (sameMerchant || descOverlap)) return { tx: ex, reason: 'merchant' };
+            if (dayGap <= 3 && sameAccount && sameMerchant && !candRef && !exRef) return { tx: ex, reason: 'date-shift' };
+        }
+        return null;
+    }
+
+    function mergeTransactionRecords(existing, incoming, sourceFile) {
+        let changed = false;
+        // Keep richer original description
+        const inDesc = String(incoming.originalDescription || '').trim();
+        const exDesc = String(existing.originalDescription || '').trim();
+        if (inDesc.length > exDesc.length) {
+            existing.originalDescription = inDesc;
+            changed = true;
+        }
+        // Preserve bank ref / FITID
+        if (incoming.ref && !existing.ref) { existing.ref = incoming.ref; changed = true; }
+        if (incoming.fitId && !existing.fitId) { existing.fitId = incoming.fitId; changed = true; }
+        // Upgrade weak/generic merchant name
+        if ((!existing.merchant || existing.merchant === 'Unknown Merchant' || existing.merchant === 'Statement Entry') && incoming.merchant) {
+            existing.merchant = incoming.merchant;
+            existing.description = incoming.merchant;
+            changed = true;
+        }
+        // Upgrade Uncategorized / generic category
+        const isGenericCat = c => !c || c === 'Uncategorized' || c === 'Other Income';
+        if (isGenericCat(existing.category) && incoming.category && !isGenericCat(incoming.category)) {
+            existing.category = incoming.category;
+            if (incoming.type) existing.type = incoming.type;
+            changed = true;
+        }
+        // Merge labels
+        const mergedLabels = Array.from(new Set([...(existing.labels || []), ...(incoming.labels || [])]));
+        if (mergedLabels.length !== (existing.labels || []).length) {
+            existing.labels = mergedLabels;
+            changed = true;
+        }
+        // Track all contributing source statement files
+        const sources = new Set(Array.isArray(existing.mergedSources) ? existing.mergedSources : (existing.sourceFile ? [existing.sourceFile] : []));
+        if (sourceFile && !sources.has(sourceFile)) {
+            sources.add(sourceFile);
+            existing.mergedSources = Array.from(sources);
+            changed = true;
+        }
+        return changed;
+    }
+
     function resolveStagedBatch(batch) {
-        const existingFps = new Set(state.transactions.map(t => t.fingerprint));
-        const seenBatchFps = new Set();
+        const usedExistingIds = new Set();
+        const batchSeen = []; // tracks rows within THIS same batch to handle genuine duplicate lines while allowing distinct refs
         const m = batch.map;
         const acc = batch.accountId !== 'new' ? getAccountById(batch.accountId) : null;
         const accountName = acc ? acc.name : batch.newAccountName;
@@ -1037,8 +1463,8 @@
             if (amount === null && (m.debit >= 0 || m.credit >= 0)) {
                 const debit = m.debit >= 0 ? parseFlexibleNumber(row[m.debit]) : null;
                 const credit = m.credit >= 0 ? parseFlexibleNumber(row[m.credit]) : null;
-                if (debit !== null && debit !== 0) amount = -Math.abs(debit);
-                else if (credit !== null && credit !== 0) amount = Math.abs(credit);
+                if (debit !== null && debit !== 0) amount = -debit;
+                else if (credit !== null && credit !== 0) amount = credit;
             }
             if (amount === null) return;
 
@@ -1056,15 +1482,14 @@
                 if (CURRENCIES[rc]) currency = rc;
             }
             const fitId = (m.fitId >= 0 && row[m.fitId]) ? String(row[m.fitId]).trim() : '';
-            const fp = computeTxFingerprint(date, amount, desc, batch.accountId === 'new' ? batch.newAccountName : batch.accountId, fitId);
-            const isDup = existingFps.has(fp) || seenBatchFps.has(fp);
-            seenBatchFps.add(fp);
+            const ref = extractBankRefCode(memo || desc);
+            const roundedAmt = Math.round(amount * 100) / 100;
 
             const rawCat = m.category >= 0 ? String(row[m.category] || '').trim() : '';
             const mappedBankCat = mapBankCategory(rawCat);
             const draft = {
                 date,
-                amount: Math.round(amount * 100) / 100,
+                amount: roundedAmt,
                 currency,
                 description: desc,
                 originalDescription: desc,
@@ -1073,10 +1498,50 @@
                 labels: [],
             };
             const auto = autoResolveTransaction(draft, accountName);
+            const fp = computeTxFingerprint(date, roundedAmt, desc, batch.accountId, fitId);
+
+            // Check against existing saved transactions (1-to-1 match for smart merge!)
+            const candidate = {
+                date,
+                amount: roundedAmt,
+                currency,
+                originalDescription: desc,
+                merchant: auto.merchant,
+                ref,
+                fitId,
+            };
+            const existingMatch = findMatchingTransaction(candidate, state.transactions, usedExistingIds, batch.accountId);
+            let isDuplicate = false;
+            let mergeTargetId = null;
+            let mergeReason = '';
+
+            if (existingMatch) {
+                isDuplicate = true;
+                mergeTargetId = existingMatch.tx.id;
+                mergeReason = existingMatch.reason;
+                usedExistingIds.add(existingMatch.tx.id);
+            } else {
+                // Check exact duplicate within THIS SAME statement batch (different ref codes stay separate!)
+                const intraHit = batchSeen.find(s =>
+                    s.date === date &&
+                    sameAmount(s.amount, roundedAmt) &&
+                    s.currency === currency &&
+                    ((fitId && s.fitId && fitId === s.fitId) ||
+                     (ref && s.ref && ref === s.ref) ||
+                     (!ref && !s.ref && normalizeForFingerprint(s.originalDescription) === normalizeForFingerprint(desc)))
+                );
+                if (intraHit) {
+                    isDuplicate = true;
+                    mergeReason = 'batch-dup';
+                } else {
+                    batchSeen.push(candidate);
+                }
+            }
+
             resolved.push({
                 idx,
                 date,
-                amount: draft.amount,
+                amount: roundedAmt,
                 currency,
                 originalDescription: desc,
                 merchant: auto.merchant,
@@ -1084,9 +1549,13 @@
                 type: auto.type,
                 labels: auto.labels,
                 ruleMatchedId: auto.ruleMatchedId,
+                fitId,
+                ref,
                 fingerprint: fp,
-                isDuplicate: isDup,
-                include: !isDup,
+                isDuplicate,
+                mergeTargetId,
+                mergeReason,
+                include: !isDuplicate,
             });
         });
 
@@ -1223,8 +1692,8 @@
                             <div class="flex flex-wrap items-center gap-2">
                                 <span class="text-xs font-bold text-white"><i class="fas fa-file-csv text-sky-400 mr-1.5"></i>${esc(b.fileName)}</span>
                                 <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30">${esc(b.bankPreset)}</span>
-                                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/15 text-emerald-300">${addCnt} to import</span>
-                                ${dupCnt ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/15 text-amber-300">${dupCnt} dup skipped</span>` : ''}
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/15 text-emerald-300">${addCnt} new</span>
+                                ${dupCnt ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-300">${dupCnt} will merge</span>` : ''}
                             </div>
                             <button type="button" onclick="window.finRemoveStaged(${bi})" class="text-[11px] text-rose-400 hover:text-rose-300"><i class="fas fa-times mr-1"></i>Remove</button>
                         </div>
@@ -1288,7 +1757,7 @@
                                         ${previewRows.map(r => {
                                             const cm = getCategoryMeta(r.category);
                                             return `<tr class="${r.isDuplicate ? 'opacity-45' : ''}">
-                                                <td class="p-2">${r.isDuplicate ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-mono">DUP</span>' : `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">${esc(r.type.toUpperCase())}</span>`}</td>
+                                                <td class="p-2">${r.isDuplicate ? `<span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[9px] font-mono" title="Matched existing (${esc(r.mergeReason || 'dup')})">MERGE</span>` : `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">${esc(r.type.toUpperCase())}</span>`}</td>
                                                 <td class="p-2 font-mono text-slate-300 whitespace-nowrap">${esc(r.date)}</td>
                                                 <td class="p-2"><div class="text-white font-semibold">${esc(r.merchant)}</div><div class="text-[10px] text-slate-500 truncate max-w-[260px]">${esc(r.originalDescription)}</div></td>
                                                 <td class="p-2"><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px]" style="background:${cm.color}22;color:${cm.color};border:1px solid ${cm.color}55">${esc(r.category)}</span> ${r.labels.map(l => `<span class="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">#${esc(l)}</span>`).join(' ')}</td>
@@ -1329,33 +1798,66 @@
     };
 
     window.finCommitAllStaged = function () {
-        let totalAdded = 0, totalDup = 0;
+        let totalAdded = 0, totalMerged = 0, totalEnriched = 0;
+        const usedExistingIds = new Set();
+
         stagedImports.forEach(b => {
             let accId = b.accountId;
             if (accId === 'new') {
-                const newAcc = {
-                    id: uid('acc'),
-                    name: b.newAccountName || 'Bank Account',
-                    institution: b.bankPreset.replace(/\s*\(.*\)$/, ''),
-                    type: b.newAccountType || 'checking',
-                    currency: b.currency || state.baseCurrency || 'USD',
-                    last4: b.last4 || '',
-                    invertSign: Boolean(b.invertSign),
-                    createdAt: new Date().toISOString(),
-                };
-                state.accounts.push(newAcc);
-                accId = newAcc.id;
+                // Reuse existing matching account by last4 + currency before creating a duplicate account!
+                const reuse = (b.last4 && state.accounts.find(a => a.last4 && a.last4 === b.last4 && a.currency === (b.currency || state.baseCurrency)))
+                    || state.accounts.find(a => normalizeForFingerprint(a.name) === normalizeForFingerprint(b.newAccountName || '') && a.currency === (b.currency || state.baseCurrency));
+                if (reuse) {
+                    accId = reuse.id;
+                } else {
+                    const newAcc = {
+                        id: uid('acc'),
+                        name: b.newAccountName || 'Bank Account',
+                        institution: b.bankPreset.replace(/\s*\(.*\)$/, ''),
+                        type: b.newAccountType || 'checking',
+                        currency: b.currency || state.baseCurrency || 'USD',
+                        last4: b.last4 || '',
+                        invertSign: Boolean(b.invertSign),
+                        createdAt: new Date().toISOString(),
+                    };
+                    state.accounts.push(newAcc);
+                    accId = newAcc.id;
+                }
             }
             const impId = uid('imp');
-            let added = 0, skipped = 0;
+            let added = 0, merged = 0;
             let dateMin = '', dateMax = '';
 
             b.resolved.forEach(r => {
-                if (!r.include) { skipped++; return; }
+                // Re-match against live state so overlapping staged files in the SAME drop ALSO merge cleanly!
+                let targetTx = r.mergeTargetId ? state.transactions.find(t => t.id === r.mergeTargetId) : null;
+                if (!targetTx && r.isDuplicate && r.mergeReason === 'batch-dup') {
+                    merged++;
+                    return;
+                }
+                if (!targetTx) {
+                    const liveMatch = findMatchingTransaction(r, state.transactions, usedExistingIds, accId);
+                    if (liveMatch) targetTx = liveMatch.tx;
+                }
+
+                if (targetTx) {
+                    usedExistingIds.add(targetTx.id);
+                    const enriched = mergeTransactionRecords(targetTx, r, b.fileName);
+                    if (enriched) totalEnriched++;
+                    merged++;
+                    return;
+                }
+
+                if (!r.include) { merged++; return; }
+
+                // Compute fingerprint with the REAL resolved accId (never 'new' or raw account name!)
+                const finalFp = computeTxFingerprint(r.date, r.amount, r.originalDescription, accId, r.fitId);
                 const tx = {
                     id: uid('tx'),
                     importId: impId,
-                    fingerprint: r.fingerprint,
+                    fingerprint: finalFp,
+                    fitId: r.fitId || '',
+                    ref: r.ref || '',
                     date: r.date,
                     description: r.merchant,
                     originalDescription: r.originalDescription,
@@ -1369,10 +1871,12 @@
                     reviewed: false,
                     notes: '',
                     sourceFile: b.fileName,
+                    mergedSources: [b.fileName],
                     ruleMatchedId: r.ruleMatchedId,
                     createdAt: new Date().toISOString(),
                 };
                 state.transactions.push(tx);
+                usedExistingIds.add(tx.id);
                 added++;
                 if (!dateMin || r.date < dateMin) dateMin = r.date;
                 if (!dateMax || r.date > dateMax) dateMax = r.date;
@@ -1386,20 +1890,59 @@
                 importedAt: new Date().toISOString(),
                 rowsTotal: b.resolved.length,
                 rowsAdded: added,
-                rowsSkippedDup: skipped,
+                rowsSkippedDup: merged,
                 dateMin,
                 dateMax,
             });
             totalAdded += added;
-            totalDup += skipped;
+            totalMerged += merged;
         });
 
         stagedImports = [];
         saveState();
         renderImportPreview();
         renderAllFinance();
-        toast(`Imported ${totalAdded} transaction(s)${totalDup ? `, skipped ${totalDup} duplicate(s)` : ''}!`);
+        toast(`Imported ${totalAdded} new transaction(s)${totalMerged ? ` and merged ${totalMerged} existing (${totalEnriched} enriched)` : ''}!`);
         if (totalAdded > 0) window.finSwitchSubtab('overview');
+    };
+
+    window.finDeduplicateExisting = function () {
+        if (state.transactions.length < 2) { toast('Not enough transactions to deduplicate.', 'info'); return; }
+        const kept = [];
+        const usedIds = new Set();
+        let mergedCount = 0;
+
+        // Sort reviewed/annotated/oldest first so user edits win as the canonical record
+        const ordered = [...state.transactions].sort((a, b) => {
+            if (Boolean(b.reviewed) !== Boolean(a.reviewed)) return (b.reviewed ? 1 : 0) - (a.reviewed ? 1 : 0);
+            if (Boolean(b.notes) !== Boolean(a.notes)) return (b.notes ? 1 : 0) - (a.notes ? 1 : 0);
+            return (a.createdAt || '').localeCompare(b.createdAt || '');
+        });
+
+        ordered.forEach(tx => {
+            // Only merge across DIFFERENT import batches OR identical ref/description with exact amount
+            const match = findMatchingTransaction(
+                { date: tx.date, amount: tx.amount, currency: tx.currency, originalDescription: tx.originalDescription, merchant: tx.merchant, ref: tx.ref || extractBankRefCode(tx.originalDescription), fitId: tx.fitId || '' },
+                kept.filter(k => k.importId !== tx.importId || (tx.ref && k.ref && tx.ref === k.ref) || normalizeForFingerprint(k.originalDescription) === normalizeForFingerprint(tx.originalDescription)),
+                usedIds,
+                tx.accountId
+            );
+            if (match) {
+                mergeTransactionRecords(match.tx, tx, tx.sourceFile || 'import');
+                if (tx.notes && !match.tx.notes) match.tx.notes = tx.notes;
+                if (tx.reviewed) match.tx.reviewed = true;
+                mergedCount++;
+            } else {
+                // Ensure fingerprint is normalized with real accountId
+                tx.fingerprint = computeTxFingerprint(tx.date, tx.amount, tx.originalDescription || tx.description, tx.accountId, tx.fitId);
+                kept.push(tx);
+            }
+        });
+
+        state.transactions = kept;
+        saveState();
+        renderAllFinance();
+        toast(mergedCount ? `Resolved & merged ${mergedCount} duplicate transaction(s) → ${kept.length} unique entries!` : 'All transactions are already unique — no duplicates found.');
     };
 
     window.finUndoImport = function (impId) {
